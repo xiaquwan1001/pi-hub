@@ -55,7 +55,7 @@ export class Registry {
   /**
    * 给一个刚 open 的 lived 会话挂状态观察（不占它的 seq 空间）：
    * - 一 open 就报 `live:true` 当前快照；
-   * - `status` / `settled` / `ready` 变化时按 (status,isStreaming,isCompacting) 去重后报 delta；
+   * - `status` / `settled` / `ready` 变化时按前台状态、后台租约与 cwd 去重后报 delta；
    * - `closed` 时报 `live:false`（cwd 用会话自己的 cwd，reap/evict 后 registry 已删也还在）。
    * 没有 subscribe/snapshot 的测试 stub 跳过（旧单测注入的 stubs 不带订阅面）。
    * @param {any} session
@@ -68,7 +68,7 @@ export class Registry {
     const snapshot = () => (typeof session.snapshot === "function" ? session.snapshot() : {});
     const push = (live, reason = null) => {
       const snap = snapshot();
-      const key = `${live}|${snap.status ?? ""}|${Boolean(snap.isStreaming)}|${Boolean(snap.isCompacting)}|${snap.cwd ?? fallbackCwd}`;
+      const key = `${live}|${snap.status ?? ""}|${Boolean(snap.isStreaming)}|${Boolean(snap.isCompacting)}|${session.hasBackgroundWork === true}|${snap.cwd ?? fallbackCwd}`;
       if (reason === null && key === lastKey) return;
       lastKey = key;
       // live 帧的 `updatedAt` 只给内容时间（文件 mtime / 内容钟 / 会话创建时间）——
@@ -108,7 +108,7 @@ export class Registry {
 
   /**
    * 本轮最终正文汇报完成（`settled`：pi `agent_settled` / attach 终态）后的主要释放路径：
-   * 进入 idle 且无进行中工具/流式/压缩 ⇒ 立刻走既有回收通道 stop("idle") 并移出 live
+   * 进入 idle 且无后台保活/进行中工具/流式/压缩 ⇒ 立刻走既有回收通道 stop("idle") 并移出 live
    * （SSE 仍用既有 `reap` reason 词）。用 microtask 延后到当前 emit 的后代全部收完后执行，
    * 并在执行前重查状态（防止同 tick 又开新轮）与是否已被其他路径关闭。
    * attach 会话不在此停止（它没有 hub 侧 pi 子进程，跟随外部主人，owner_gone 自行收口）。
@@ -118,9 +118,7 @@ export class Registry {
     queueMicrotask(() => {
       if (session.closed) return;
       if (this.live.get(session.id) !== session) return;
-      if (workingStateOf(session) || workingStateOf(session.state)) return;
-      const snap = typeof session.snapshot === "function" ? session.snapshot() : null;
-      if (workingStateOf(snap)) return;
+      if (!this.#isEvictableIdle(session)) return;
       this.log("release", session.id, "settled");
       try {
         session.stop("idle");
@@ -132,11 +130,12 @@ export class Registry {
   }
 
   /**
-   * 空闲即可淘汰：不在跑、不在压缩、无进行中工具。
+   * settled、reap、evictIdle 共用：不在跑、不在压缩、无进行中工具或后台保活。
    * 注意真实 `LiveSession` 把状态放在 `this.state` 里（`pi-session.mjs`），没有同名实例属性；
    * 这里走 `workingStateOf` 同一口径，避免漏判 activeTools 等活跃信号。
    */
   #isEvictableIdle(session) {
+    if (session.hasBackgroundWork === true) return false;
     const st = session.state ?? session;
     if (workingStateOf(session) || workingStateOf(st)) return false;
     if (typeof session.snapshot === "function" && workingStateOf(session.snapshot())) return false;
@@ -281,7 +280,7 @@ export class Registry {
 
   /**
    * 空闲回退回收：长时间无活动的**可回收空闲**会话子进程退出，历史留在会话文件里。返回淘汰数量。
-   * 与 evictIdle 同一口径（`#isEvictableIdle`）：活跃（流式中 / 压缩中 / 工具在跑）即使
+   * 与 evictIdle 同一口径（`#isEvictableIdle`）：前台活跃或有后台租约时，即使
    * lastActivity 陈旧也永不回收；本轮 settled 的即时释放走 `#releaseOnSettled`（同一 stop("idle")）。
    */
   reap(idleMs) {

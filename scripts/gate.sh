@@ -401,7 +401,8 @@ case "$MODE" in
     # 分组交互统一（user-todo-20261222-r2 R1）：气泡右键/长按锚定菜单 + 内联重命名 + 新建弹层只留表单
     run_step "web-group-menu" 180 node "$HUB/test/web-group-menu.mjs"
     run_step "web-group-menu:selftest" 240 node "$HUB/test/web-group-menu.mjs" --selftest
-    # hub 本地判活（插件侧保活已退役）：active 永不回收 + settled 即时释放 + 协议字段形状兼容 + 5 类阴控
+    # 宿主保活：active/parked 不回收，无待办的 settled 即时释放；旧 pi-auto 契约仍退役
+    run_step "host-liveness" 60 node "$HUB/test/host-liveness.mjs"
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
     run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
     # 判活回收 × 交棒血缘联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handedOffTo + 阴控

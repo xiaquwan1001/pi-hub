@@ -180,7 +180,7 @@
 
 | 方法 | 路径 | 鉴权 | 客户端 | 状态 | 说明 |
 |---|---|---|---|---|---|
-| GET | `/v1/health` | device | web,android,cli | stable | `{ok, protocolVersion, capabilities:[string], version, liveSessions, parkedLive, waitingLive, liveByLiveness:{active,parked,inactive}, autoStatus, idleMs, listen:{host,port}, sessionLock, piVersion}`（`parkedLive`/`waitingLive` 为只增兼容字段（插件侧保活已退役 ⇒ 恒 0），`autoStatus` 固定 `"retired"`，`liveByLiveness` 键集合不变（`parked` 恒 0）；`capabilities` = 能力协商清单（E7，契约 `connection.negotiation.capabilities`，如 `queue-rewrite`/`bridge-answer`/`session-inactive`/`global-sse`/`handoff`/`session-create-idempotency`/`prompt-idempotency`/`error-retry`/`attach-relay`/`attach-rewind`）） |
+| GET | `/v1/health` | device | web,android,cli | stable | `{ok, protocolVersion, capabilities:[string], version, liveSessions, parkedLive, waitingLive, liveByLiveness:{active,parked,inactive}, autoStatus, idleMs, listen:{host,port}, sessionLock, piVersion}`（`parkedLive` = 宿主后台工作保活的 live 会话数，`waitingLive` 为只增兼容字段（旧插件等待件已退役 ⇒ 恒 0），`autoStatus` 固定 `"retired"`，`liveByLiveness` 键集合不变（`parked` 计宿主保活）；`capabilities` = 能力协商清单（E7，契约 `connection.negotiation.capabilities`，如 `queue-rewrite`/`bridge-answer`/`session-inactive`/`global-sse`/`handoff`/`session-create-idempotency`/`prompt-idempotency`/`error-retry`/`attach-relay`/`attach-rewind`）） |
 | POST | `/v1/web/login` | none | web | stable | 主令牌换网页会话 cookie：`{token, totp?}` → `{ok,expiresAt}` + `Set-Cookie: pihub_session=…`（`HttpOnly; SameSite=Strict; Path=/`，https 加 `Secure`）；`AUTH_DISABLED` 时直接放行并回 `{ok,authDisabled:true}`；错令牌 `401 invalid_token`（≥250 ms 失败延迟），设了 `PI_HUB_TOTP_SECRET` 而缺/错 `totp` → `401 bad_totp`，每 IP 10 次/分 → `429 rate_limited` |
 | GET | `/v1/web/session` | none | web | stable | 网页启动自检：`{ok,expiresAt}`（cookie 有效或带主令牌 Bearer 都算 `ok:true`；未登录也回 200，`ok:false`） |
 | GET | `/v1/web/sessions` | web-cookie | cli | stable | 网页会话列表（cookie 会话，或主令牌/可信代理身份）：`{ok,sessions:[{id,createdAt,lastSeenAt,expiresAt,ip,uaHash}],currentId}` |
@@ -382,7 +382,7 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 会话行（`/v1/sessions`、`/v1/sessions/:id`）**只在存在血缘时**加 `parentId` / `handedOffTo`，没有交接过的行
 不出现这两个键（行形状对老客户端不变）。**只有 `relation=handoff` 才写 `handedOffTo` 并在 `session-state`
 强制 inactive**；`spawn`/`relay`/`fork`（含 `linkFork`）保留 `parentId` 与 `lineage.childIds` 血缘但不写
-`handedOffTo`、不强制 inactive（fork 父会话保持原判据（active/inactive））。血缘落 `~/.config/pi-hub/handoffs.json`
+`handedOffTo`、不强制 inactive（fork 父会话保持原判据（active/parked/inactive））。血缘落 `~/.config/pi-hub/handoffs.json`
 （0600、原子写、坏文件当空表），hub 重启后仍能串起来；同 id 既是子又是父（链式 `A→B→C`）时**合并落盘**
 （`parentId`/`handedOffTo`/`kind`/`goal` 各自保留，不互相覆盖），每边带 `parentRelation`/`childRelation` 与兼容键
 `relation`；它**只记 id 对应关系**，幂等表仍只放内存。
@@ -411,24 +411,37 @@ mailbox 投递经 `pi-mailbox/contract`（唯一薄调用 `contracts.mjs#sendMai
 两份契约包只在 `package.json#devDependencies` 以宽松 `>=` 下限声明（当前 `pi-mailbox >=0.18.0`、`pi-session-integrity >=0.12.0`），
 不随 hub 发布安装，运行期零 npm 依赖；详见 [docs/PLUGIN-BRIDGE.md](PLUGIN-BRIDGE.md)。
 
-**空闲回收与 lease 口径**：保活/回收已简化成两条（插件侧 pi-auto 判活策略已退役，`auto-status.mjs` 不再加载
-`pi-auto-unattended/contract`，hub 自己判 active/inactive；旧 `OFF_IDLE_MS`/`PARKED_GRACE_MS`/`WAITING_GRACE_MS`/
-`STALE_ACTIVE_MS` 已清理；阈值可注入面只剩 `createHubServer({idleMs, reaperIntervalMs})`）：
+**空闲回收与 lease 口径**：旧插件侧 pi-auto 判活策略保持退役（`auto-status.mjs` 不再加载
+`pi-auto-unattended/contract`，`autoStatus` 固定 `"retired"`；旧 `OFF_IDLE_MS`/`PARKED_GRACE_MS`/`WAITING_GRACE_MS`/
+`STALE_ACTIVE_MS` 已清理；阈值可注入面只剩 `createHubServer({idleMs, reaperIntervalMs})`）。
+判活由「前台活跃 + 通用宿主后台保活租约」两部分组成，即时释放、周期回收、容量淘汰与自动更新共用同一判据：
 
+- **宿主后台保活（parked）**：hub 自带扩展（`extensions/hub-tree.js` 装载 `src/plugin-boundary/session-liveness.mjs`）
+  在 pi 进程内安装通用 `Symbol.for("@agegr/pi-web/session-liveness/v1")` v1 registry；扩展（如 `pi-subagents`）
+  注册当前 sessionId 的 `isActive()` provider，表示「后台任务排队/运行、结果待投递或等待唤醒」。扩展在
+  `session_start`/`agent_settled` 及周期轮询（5s）时通过现有有序 RPC `extension_ui_request(setStatus)` 私有键
+  向 hub 发 `hold:<sessionId>` / `clear:<sessionId>`；hub 在 `touch()`/事件投影之前按序消费，**不进 ring/SSE/seq/`ui_notify`/未读**。
+  租约有效期 `BACKGROUND_LEASE_MS=60s`（单调时钟）；忽略抛错或不属于当前会话的 provider。失联后租约自行过期。
+  `session_shutdown` 清理注册表和定时器，fork `rekey` 清旧租约。每次 `agent_settled` 都显式上报当前结果，避免重载后沿用旧租约。
 - **活跃就保持不杀**：hub 运行时判定正在干活（`status ∈ {running,thinking,compacting}` 或 `isStreaming` 或
-  `isCompacting` 或 `activeTools`/`activeToolEvents` 非空）⇒ 永不因空闲阈值、`MAX_LIVE` 淘汰、周期 reaper 或
-  任何超时被 stop（生成中超时 `reapStaleActive` 已移除；`session_live` 旧词 `"stale"` 保留兼容但不再发出）；
-  显式 `stop`（`DELETE` / 会话不活跃标记 / handoff `stopOld:true`）照常。
+  `isCompacting` 或 `activeTools`/`activeToolEvents` 非空）⇒ 永不因空闲阈值、`MAX_LIVE` 淘汰、周期 reaper、
+  自动更新重启或任何超时被 stop（生成中超时 `reapStaleActive` 已移除；`session_live` 旧词 `"stale"` 保留兼容但不再发出）；
+  显式停止（`DELETE`）照常。
+- **后台保活免回收并显示 `parked`**：非活跃、未交棒且 `hasBackgroundWork` 为真 ⇒ `liveness:"parked"`/`parked:true`，
+  `reap`/`evictIdle`/即时释放都不能选中（`#isEvictableIdle` 同一口径；自动更新也视为忙碌）。
 - **本轮最终正文汇报完成即释放**：pi `agent_settled` 归一为 `settled`（`agent_end` 之后还可能有重试，以
-  `settled` 为准）且会话进入 `idle` 无进行中工具/流式/压缩时，`registry` 立即 `stop("idle")` 并移出 live，
+  `settled` 为准）且会话进入 `idle`、无进行中工具/流式/压缩/后台保活时，`registry` 立即 `stop("idle")` 并移出 live，
   `session_live` 的 `live:false` 帧给既有 reason `"reap"`（`stop`/`evict` 旧词不变）。attach 会话不在此停
   （没有 hub 侧 pi 子进程，跟随外部主人，由 owner 掉线自行收口）。
-- **兜底空闲回收**：没有 `settled` 事件的空闲会话（如刚打开未发问）按 `PI_HUB_IDLE_MS`（默认 10 min）
-  由周期 reaper（默认 60s）回收；撞 `MAX_LIVE` 时按 `EVICT_IDLE_MS`（30s）淘汰最久空闲的一个
-  （`registry.reap`/`evictIdle` 共用同一 `#isEvictableIdle` 口径，活跃永不入选）。
-- **不再有插件等待件豁免**：`keepAlive`/pending timer/bg/`waiting`/`expectWake` 无限期豁免全部退役；
-  **等待件/租约持有者**仍应周期性调**通用会话续租端点** `POST /v1/sessions/:id/lease`（非插件能力，只续 `lastActivity`；
-  会话内窄令牌 `PI_HUB_TOKEN` 放行该端点；非 live 会话回 200 `{ok:true,live:false}` 不 spawn）。
+- **兜底空闲回收**：没有 `settled` 事件的空闲会话（如刚打开未发问）、或后台租约已清除但没有后继 `settled` 的空闲会话，
+  按 `PI_HUB_IDLE_MS`（默认 10 min）由周期 reaper（默认 60s）回收；撞 `MAX_LIVE` 时按 `EVICT_IDLE_MS`（30s）
+  淘汰最久空闲的一个。
+- **旧插件等待件语义不恢复**：`keepAlive`/pending timer/bg/`waiting`/`expectWake` 无限期豁免保持退役，
+  `waiting`/`expectWakeCount` 仍恒 `false`/`0`；需要外部续命仍可调通用会话续租端点
+  `POST /v1/sessions/:id/lease`（非插件能力，只续 `lastActivity`；会话内窄令牌 `PI_HUB_TOKEN` 放行该端点；
+  非 live 会话回 200 `{ok:true,live:false}` 不 spawn）。
+- **降级**：`PI_HUB_EXTENSIONS=off/none` 不加载 hub 扩展时无后台租约，回退为 active/inactive；attach 会话没有
+  hub 侧扩展桥，同样不产生宿主租约。
 
 ### 离线唤醒入口（`POST /v1/sessions` resume，Q3）
 
@@ -488,7 +501,7 @@ boot 端点、`/v1/handoff`、`/v1/subagents*` 与 sudo bridge 路由仍回 `404
 （`contextUsage:null`），`/entries` 读会话文件原始树记录（过滤 `type:"session"` 头行，不含被放弃分支以外的投影）
 返回 `{entries,leafId,nextSince}`（`leafId` = 文件末条树条目 id，无则 `null`；无文件/空文件 → `{entries:[],leafId:null,nextSince:since}`）。
 这些请求**不会 spawn `pi --mode rpc`、不查 owner 指针、不会占用 `MAX_LIVE` 槽位**。
-写接口与 `/events`、`/export`、`/fork` 仍需 live：会话不在内存时会拉起子进程（本轮最终正文汇报完成 `settled` 即释放；没有 settled 的空闲兜底按 `PI_HUB_IDLE_MS` 回收）。
+写接口与 `/events`、`/export`、`/fork` 仍需 live：会话不在内存时会拉起子进程（本轮 `settled` 且无前后台工作即释放；其余空闲会话按 `PI_HUB_IDLE_MS` 兜底回收）。
 仍在写会话文件的桌面客户端会触发 `409 session_locked`。
 
 ### 历史里的用量
@@ -659,20 +672,22 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 
 客户端渲染建议：`text_delta` 追加即可；收到 `text_end`/`assistant_message` 时用权威文本替换累计值；`settled` 才把气泡从"生成中"切到完成（`agent_end` 之后还可能有重试）。
 
-**`parked` / `liveness` / `waiting`（只增字段，插件侧保活已退役）**：live 行（`/v1/sessions`、
+**`parked` / `liveness` / `waiting`（只增字段；旧 pi-auto 判活退役，宿主通用后台保活）**：live 行（`/v1/sessions`、
 `/v1/sessions?live=1`、`live_sessions`、`session_live`）只增 `parked:boolean`、`liveness:"active"\|"parked"\|"inactive"`、
 `waiting:boolean`、`expectWakeCount:number` 与 `inactive:boolean` 等字段；`protocolVersion=1` 与字段形状保持不变，
-但插件侧判活策略已退役（不再加载 `pi-auto-unattended/contract`），语义简化为：
-- `liveness` 只反映 `active` / `inactive`：`active` = hub 运行时判定正在干活（`status ∈ {running,thinking,compacting}`
-  或 `isStreaming` 或 `isCompacting` 或 `activeTools` 非空），其余 live 会话为 `inactive`；**`parked` 恒 `false`**
-  （`LIVENESS.parked` 词表仅保留供旧客户端解析，服务端不再产出）、`waiting` 恒 `false`、`expectWakeCount` 恒 `0`；
-- `/v1/health` 只增字段保持形状：`liveByLiveness:{active,parked:0,inactive}`、`parkedLive:0`、`waitingLive:0`、
-  `autoStatus:"retired"`（插件判活已退役的诊断值）；`/v1/admin/status.liveSessions` 的 `waiting`/`expectWakeCount`
-  同样恒 `false`/`0`。
+旧插件判活策略继续退役（不加载 `pi-auto-unattended/contract`、`autoStatus:"retired"`）；语义为：
+- `liveness` 三态：`active` = hub 运行时判定正在干活（`status ∈ {running,thinking,compacting}` 或 `isStreaming`
+  或 `isCompacting` 或 `activeTools` 非空），**active 优先**；非 active、未交棒且宿主后台保活租约有效 ⇒ `parked`
+  （`parked:true`，如 `pi-subagents` 后台任务排队/运行/结果待投递/等待唤醒）；其余 live 会话为 `inactive`；
+  `waiting` 仍恒 `false`、`expectWakeCount` 仍恒 `0`（旧插件等待件字段仅形状兼容）；
+- `/v1/health` 只增字段保持形状：`liveByLiveness` 三键集合不变（`active`/`parked`/`inactive` 为真实计数）、
+  `parkedLive` = parked 数、`waitingLive:0`、`autoStatus:"retired"`；`/v1/admin/status.liveSessions` 的 `waiting`/
+  `expectWakeCount` 同样恒 `false`/`0`，`counts.parked` 计宿主保活；
+- **租约来源与降级**：宿主保活只来自 pi 进程内通用 registry 经私有 `setStatus` 位上报（见上方「宿主后台保活」），
+  不读插件业务状态文件、不解析输出文本；无扩展/attach 外部会话/扩展失联时无租约，回退 `active`/`inactive`。
 - **handoff 联动**：`handedOffTo(id)` 存在（仅 `relation=handoff` 的交棒边）的旧会话非 active 时强制
-  `liveness:"inactive"`（`spawn`/`relay`/`fork` 不算交棒），原 `POST /v1/handoff stopOld:true` 在 kickoff 投递成功后
-  真正 stop 旧 live 并移出 live（旧行 `live:false` + `handedOffTo` 血缘保留）。
-- 服务端默认 ~2 s 对账扫描 live 会话（`livenessScanMs`，`0` 关闭；测试可调 `scanLiveness()`）：active/inactive
+  `liveness:"inactive"`（`spawn`/`relay`/`fork` 不算交棒）。此处仅读取已有血缘，不恢复旧交棒端点。
+- 服务端默认 ~2 s 对账扫描 live 会话（`livenessScanMs`，`0` 关闭；测试可调 `scanLiveness()`）：active/parked/inactive
   变化时广播 `session_live`（不再读取插件状态文件）。
 
 **`session_deleted`（dispatch-r7，只增事件，`protocolVersion` 不升）**：`DELETE /v1/sessions/:id?delete=1`

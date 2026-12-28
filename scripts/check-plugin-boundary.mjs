@@ -33,6 +33,8 @@ const PKG_SPEC_RE = new RegExp(
   `(?:from\\s+|import\\s*\\(\\s*|require\\s*\\(\\s*|createRequire\\s*\\([^)]*\\)\\s*\\(\\s*)["'](${PLUGIN_PACKAGES.join("|")})(?:\\/[^"']*)?["']`,
 );
 const WIRE_LITERALS = [
+  "@agegr/pi-web/session-liveness",
+  "pi-hub:session-liveness",
   "PI_ARCHIMEDES_BRIDGE",
   "PI_ARCHIMEDES_BRIDGE_SOCKET",
   "PI_ARCHIMEDES_BRIDGE_SESSION",

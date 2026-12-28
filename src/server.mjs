@@ -974,7 +974,7 @@ function normalizeSessionCwd(raw) {
 }
 
 /**
- * 行级等待观测（Q10/H-4 只增字段兼容）：插件侧等待/保活已退役，`waiting` 恒 false、
+ * 行级等待观测（Q10/H-4 只增字段兼容）：旧 pi-auto 等待件已退役，`waiting` 恒 false、
  * `expectWakeCount` 恒 0（形状保留，客户端解析不破坏）。
  */
 const WAITING_NONE = Object.freeze({ waiting: false, expectWakeCount: 0 });
@@ -1002,11 +1002,11 @@ function mergedSessions(
   const cutoff = before ? Date.parse(before) : null;
   if (before && !Number.isFinite(cutoff)) throw new HttpError(400, "before must be an ISO timestamp", "invalid_before");
   const live = new Map(registry.list().map((s) => [s.id, s]));
-  /** live 行的判活状态：优先用 server 注入的同一口径（含 sessionStateOfLive）；缺省按 active/inactive 算。 */
+  /** live 行的判活状态：优先用 server 注入的同一口径（含 sessionStateOfLive）；缺省也区分后台保活。 */
   const resolveLiveness = (snap, sessionObj = null) =>
     typeof liveLiveness === "function"
       ? liveLiveness(snap, sessionObj)
-      : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj) });
+      : livenessOf({ active: workingStateOf(snap) || workingStateOf(sessionObj), parked: sessionObj?.hasBackgroundWork });
   // 全量扫描：total/truncated 需要全局计数，且 `before` 游标翻到底时不能被 MAX_SESSIONS_LIMIT 卡住
   // （验收夹具就是 1200 条会话，翻到第 1 条必须能扫过 1000）。limit 只在最后切片时生效。
   const diskRows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
@@ -1035,7 +1035,7 @@ function mergedSessions(
       inactive: inactiveIds instanceof Set ? inactiveIds.has(entry.id) : false,
       // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
       // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
-      // parked（pi-auto 联动，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
+      // parked（宿主保活，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
       ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting } : {}),
       lastStatus: rowLastStatus(session, entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）：平铺 + 嵌套同一份只读派生
@@ -2197,7 +2197,7 @@ export function createHubServer({
   const rowWaiting = () => WAITING_NONE;
   /**
    * live 会话的唯一投影（DESIGN §2.2）：`deriveSessionState()` 是唯一计算点。
-   * 插件侧 parked 已退役：hub 只产 active/inactive（`parked` 恒 false）。
+   * 后台保活只在非 active、未交棒时显示 parked；旧 pi-auto 判活仍退役。
    */
   const sessionStateOfLive = (snap, sessionObj = null, inactiveIds = null) => {
     const id = snap?.id ?? sessionObj?.id ?? null;
@@ -2210,7 +2210,7 @@ export function createHubServer({
       live: true,
       attached: sessionObj?.mode === "attached",
       working: active,
-      parked: false,
+      parked: sessionObj?.hasBackgroundWork === true,
       inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false,
       handedOffTo: handoff,
       cwd: snap?.cwd ?? sessionObj?.cwd ?? null,
@@ -2401,7 +2401,7 @@ export function createHubServer({
     });
   }
 
-  /** 判活对账扫描：auto 状态文件（auto_switch off / bg 完成 / timer 增删）变化不一定伴随 pi RPC status 事件。 */
+  /** 判活对账扫描：宿主保活续期、失效等不一定伴随 pi RPC status 事件。 */
   const scanLiveness = () => {
     const changed = [];
     for (const [id, session] of registry.live) {
@@ -2634,7 +2634,7 @@ export function createHubServer({
   // pi 版本可见性（PLAN 约束 5）：后台探测一次并每 10 min 刷新，`/v1/health` 读快照。
   // 不 await：pi 挂死时 health 不能跟着挂；拿不到版本就只是字段为 null。
   startPiVersionRefresh(PI_BIN);
-  // 周期回收兜底（60s）：活跃永不回收；本轮 settled 已在 registry 即时释放，这里只清没有 settled 的空闲会话。
+  // 周期回收兜底（60s）：只清没有 settled 或后台租约结束后没有下一轮的空闲会话。
   const reaper = setInterval(() => {
     try {
       registry.reap(idleMs);
@@ -2725,7 +2725,8 @@ export function createHubServer({
     intervalMs: autoUpdateIntervalMs,
     hubStartedAt: autoUpdateNow(),
     checkVersionsImpl: autoUpdateOptions.checkVersions,
-    isBusyRow: (row) => workingStateOf(row),
+    // 自动更新会重启整个服务，不能打断后台工作或待投递的唤醒。
+    isBusyRow: (row) => workingStateOf(row) || sessionObjectFor(row.id)?.hasBackgroundWork === true,
   });
   autoUpdateScheduler.start();
 

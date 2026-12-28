@@ -46,8 +46,8 @@ export const HOST = LISTEN.host;
 export const LISTEN_SOURCE = LISTEN.source;
 /**
  * 空闲回退回收阈值（env `PI_HUB_IDLE_MS`，默认 10 min）：主路径是会话本轮 `settled`
- * （最终正文汇报完成）即释放（`registry` 的 settled 释放钩子）；只在没有 settled 事件的空闲会话上
- * 走这个兜底。**活跃（streaming/compacting/工具在跑）永不被它回收**。
+ * 且无前后台工作即释放。没有 settled 或租约结束后无新一轮才走兜底。
+ * 活跃会话和持有有效后台租约的会话都不回收。
  */
 export const IDLE_MS = Number(process.env.PI_HUB_IDLE_MS || 10 * 60 * 1000);
 /**

@@ -66,13 +66,15 @@ try {
     assert.equal(oldOwner.mailboxRoot, mailboxContract.mailboxRoot);
   });
 
-  await test("auto-status：hub 本地判活（只产 active/inactive，插件契约面已移除）", () => {
+  await test("auto-status：hub 本地判活（active > parked > inactive，旧插件契约面已移除）", () => {
     assert.equal(autoStatusMod.AUTO_STATUS, "retired");
     assert.equal(typeof autoStatusMod.createAutoStatus, "undefined");
     assert.equal(autoStatusMod.workingStateOf({ status: "running" }), true);
     assert.equal(autoStatusMod.workingStateOf({ status: "idle", isStreaming: false, isCompacting: false }), false);
     assert.equal(autoStatusMod.livenessOf({ active: true }), "active");
-    assert.equal(autoStatusMod.livenessOf({ active: false, parked: true }), "inactive");
+    assert.equal(autoStatusMod.livenessOf({ active: false, parked: true }), "parked");
+    assert.equal(autoStatusMod.livenessOf({ active: true, parked: true }), "active");
+    assert.equal(autoStatusMod.livenessOf({ active: false, parked: false }), "inactive");
   });
 
   // ---------------------------------------------------------------- 2) env 组装

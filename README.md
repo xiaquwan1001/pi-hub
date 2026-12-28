@@ -97,7 +97,8 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 `pi-mailbox` / `pi-session-integrity` 两份在役插件契约包自 T4 退回插件侧，只声明在
 `package.json#devDependencies`（开发/测试/契约对拍时安装），**不再随 hub 发布安装**；缺包时 hub fail-open
 （写保护退回 CLI/无指针判定、attach 投递信箱给出明确错误）。插件侧判活契约 `pi-auto-unattended` 已退役
-（hub 自己判 active/inactive：活跃不杀、本轮 `settled` 最终正文汇报完成即释放），`pi-auto-boot` 契约随服务端去插件化退场
+（hub 本地判 active/parked/inactive：活跃不杀；宿主通用后台工作租约期间保活并显示 `parked`，无待办且本轮 `settled` 即释放；
+不恢复旧 pi-auto 业务面），`pi-auto-boot` 契约随服务端去插件化退场
 （boot 4 legacy 端点路由删除），均不再声明依赖。网页 SPA 自带在 `packages/web/dist`
 （不再依赖 npm `pi-hub-web`）。
 

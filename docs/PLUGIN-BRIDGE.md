@@ -3,7 +3,7 @@
 **状态**：repo-slim-r1 G2 起，所有 hub ↔ 插件接缝统一从 `pi-hub-server/src/plugin-boundary/` 进出；
 2026-12-27 起 `pi-hub-live-relay` 从 `pi-plugins-src` 吸收并入 `packages/live-relay/`（与 ingress 同仓；`pi-hub-server` 根 `pi.extensions` 暴露扩展入口），`serve` 默认启用 relay ingress；
 maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，插件管理不再 spawn）；T9 起契约曾扩至四份；
-2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（hub 自己判 active/inactive，不再加载/不再声明 devDependency）；
+2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（不再加载或声明该依赖）；**2026-12-28 宿主保活轮**新增通用 `session-liveness.mjs` 桥：由 hub 自带扩展在 pi 内安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` registry，经私有 RPC 位向 hub 报后台工作租约（`parked`），不恢复任何插件的业务面/契约；
 **2026-12-27 去插件化收口（unbind-plugin-server）**：服务端删除 per-plugin 运行时能力，边界只余 `contracts.mjs`（mailbox / integrity core 两份契约）/ `env.mjs`（历史 wire env 卫生 + `PI_HUB*` 注入）/ `attach-relay*.mjs` / `http.mjs`（`GET /v1/plugins` 只读清单 + health 插件字段）/ `http-error.mjs`：
 `sudo-bridge*.mjs`、`/bridge/:reqId`、4 个 bridge env 注入、`extensions/hub-sudo-gate.js`、`boot-config.mjs`（boot 4 路由）、`handoff.mjs`（`/v1/handoff`）、`subagent-runs.mjs`（`/v1/subagents*`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）与对应测试全部物理删除；这些端点/事件/错误码在 `packages/protocol/endpoints.json` 与 `docs/PROTOCOL.md` 按冻结保留（`protocolVersion=1` 不变，`check-protocol` 按 `SERVER_UNBOUND_ENDPOINTS` / `SERVER_UNBOUND_ERROR_CODES` 记 WARN）；通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request(masked/sensitive)`/`ui_notify`/回答与 `command-audit` 不退化。
 **`GET /v1/plugins` 是通用 pi 资源只读清单（不是自研插件能力/权限注册表）**：`host` 段只列主机 pi 资源
@@ -35,6 +35,7 @@ src/plugin-boundary/
 |---|---|---|
 | `contracts.mjs` | 两份在役契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`（仅 mailbox/integrityCore）与 core 原语薄包装 | `session-owner.mjs`、`index.mjs` |
 | `env.mjs` | `stripBridgeEnv`/`liveSessionEnv`：无条件剥离继承的历史 bridge/子代理 wire env（不注入）；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入 | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
+| `session-liveness.mjs` | **通用宿主后台保活桥（2026-12-28）**：`installSessionLiveness(pi)` 在扩展 factory 阶段安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` v1 registry，聚合当前 sessionId 的 `isActive()` provider；经既有有序 RPC `extension_ui_request(setStatus)` 私有键（`pi-hub:session-liveness/v1`）发 `hold/clear:<sessionId>`，`BACKGROUND_LEASE_MS=60s`、每 5s 续租，`session_shutdown` 清理不覆盖既有宿主 registry。`backgroundSignal(rec, id)` 严格解码/校验来源会话。**只传递通用布尔保活信号，不读/不猜插件业务状态** | `extensions/hub-tree.js`（factory 安装）、`pi-session.mjs`（消费私有帧）、`index.mjs`（barrel） |
 | `attach-relay.mjs` | **hub 吸收后默认启用**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。`pi-hub serve` 默认启动（POSIX only），`PI_HUB_ATTACH_RELAY=0/off/false` 关闭；owner 侧扩展在 `packages/live-relay/` 同仓发行 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
 | `http.mjs` | `GET /v1/plugins` 通用 pi 资源只读清单（核心 `describePlugins` 注入；不是 per-plugin 能力/权限注册表）与 `/v1/health` 插件相关字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
 | `index.mjs` | 唯一 barrel；`createPluginBoundary(deps)` 绑定核心注入 `describePlugins` 后返回 `{ http }` | `server.mjs`、`pi-session.mjs`、`attached-session.mjs` |
@@ -79,11 +80,20 @@ src/plugin-boundary/
 - **integrity core**：`CORE_API_VERSION` 必须等于 `contracts.mjs#REQUIRED_CORE_API` 才启用；
   解析不到先退回 CLI `pi-session-integrity owner <session> --json`，CLI 也不可用 ⇒ 判「无指针」
   （fail-open 到 spawn）；版本不符 ⇒ 不按旧假设猜协议，同样判「无指针」。
-- **插件侧判活已退役（2026-12-27 保活简化轮）**：`auto-status.mjs` 不再加载/薄调用 `pi-auto-unattended/contract`，
-  只保留 hub 本地判据 `workingStateOf`/`livenessOf`（活跃就保持不杀；本轮 `settled` 最终正文汇报完成即释放）。
-  协议只增字段 `parked`/`liveness`/`waiting`/`expectWakeCount`/`autoStatus` 形状保留（`parked` 恒 false、
-  `waiting` 恒 false、`expectWakeCount` 恒 0、`autoStatus:"retired"`），旧客户端解析不破坏；
-  `pi-auto-unattended` 不再声明于 devDependencies（依赖/契约门不再要求它）。
+- **旧插件侧判活保持退役（2026-12-27）＋ 通用宿主后台保活桥（2026-12-28）**：`auto-status.mjs` 仍不加载/薄调用
+  `pi-auto-unattended/contract`（`autoStatus:"retired"`，`waiting` 恒 false、`expectWakeCount` 恒 0）；
+  新增通用宿主保活：hub 自带扩展 `extensions/hub-tree.js` factory 装载 `session-liveness.mjs`，在 pi 内安装
+  `Symbol.for("@agegr/pi-web/session-liveness/v1")` registry，provider 只返回当前会话是否有后台工作；
+  扩展在 `session_start`/`agent_settled`/5s 轮询时经既有有序 RPC `extension_ui_request(setStatus)` 私有键发
+  `hold/clear:<sessionId>`（`BACKGROUND_LEASE_MS=60s`），hub 在 `touch()` 前消费、不进 ring/SSE/seq/未读。
+  非 active、未交棒且有有效租约 ⇒ `liveness:"parked"`/`parked:true`，免 `settled` 即时释放、`reap`、`evictIdle` 与自动更新；
+  异常或跨会话 provider 不续租，失联后 60s 过期。协议形状与 `protocolVersion=1` 不变；
+  `pi-auto-unattended` 仍不声明于 devDependencies。
+- **宿主保活桥验收（可复跑，无真实模型/凭据）**：`node test/host-liveness.mjs`（真实扩展 factory + LiveSession/Registry，
+  覆盖租约续期/失效、私有帧不入 ring/SSE、错误会话、provider 异常、fork/reload 清理、自动更新忙碌判定）；
+  `node test/host-liveness-rpc.mjs`（隔离 HOME + loopback 假模型，真实 Pi + `pi-subagents` detached 后台派单：
+  第一次 `agent_settled` 后 `held true` → 自动唤醒第二轮 → 最终 `held false` → `release settled`；需设置
+  `PI_HUB_PI_BIN` 与 `PI_HUB_TEST_PROVIDER`，见测试文件头注释；加 `--long` 让真实后台任务等待超过首次租约期限，核验续期）。
 - **sudo bridge / boot 面板 / handoff / 子代理端点已退场（去插件化）**：`sudo-bridge*.mjs`、`boot-config.mjs`、`handoff.mjs`、
   `subagent-runs.mjs`、`ops.mjs` 与对应路由全部删除；密码/确认统一走通用 `ui_request`（`masked`/`sensitive` +
   `POST /v1/sessions/:id/ui/:uiId`，掩码答案仍受 TLS/本机传输门）；`handoff-lineage.mjs` 只读血缘与 `handoffs.json` 口径按冻结保留；
@@ -142,7 +152,7 @@ src/plugin-boundary/
 
 | 能力 | hub 本轮落地（2026-12-27） | 插件侧已发版 | 剩余 / 下一协议批次 |
 |---|---|---|---|
-| auto 判活策略 | **已退役（2026-12-27 保活简化轮）**：`src/auto-status.mjs` 只保留 hub 本地 active/inactive 判据（`workingStateOf`/`livenessOf`），不再加载/薄调用 `pi-auto-unattended/contract`；`OFF_IDLE_MS`/`PARKED_GRACE_MS`/`WAITING_GRACE_MS`/`STALE_ACTIVE_MS` 与 `reapStaleActive` 已清理；活跃永不回收，本轮 `settled` 即释放（沿用 `reap` reason）；`pi-auto-unattended` 从 devDependencies 移除，旧 `auto-waiting`/`pi-auto-contract`/`waiting-grace-param`/`observability-waiting`/`keepalive-crossrepo-fixtures` 测试与 `test/fixtures/keepalive-r2` 夹具移除 | `pi-auto-unattended@7.7.0`（仅历史记录，不再是 hub devDependency） | 协议只增字段形状保留为兼容常量（`parked=false`/`waiting=false`/`expectWakeCount=0`/`autoStatus:"retired"`）；客户端旧解析不受影响；下一协议版本再评估是否清理这些兼容字段 |
+| auto 判活策略 | **旧插件契约已退役（2026-12-27）＋ 通用宿主保活桥（2026-12-28）**：`src/auto-status.mjs` 不加载 `pi-auto-unattended/contract`；`workingStateOf`/`livenessOf` 判 active/parked/inactive；`src/plugin-boundary/session-liveness.mjs` 安装通用 registry + 私有 RPC 租约（60s TTL、5s 续租），活跃/后台保活均不回收，无待办且本轮 `settled` 即释放（沿用 `reap` reason）；`pi-auto-unattended` 仍不在 devDependencies | `pi-auto-unattended@7.7.0`（仅历史记录，不再是 hub devDependency） | 协议只增字段形状保留（`parked` 计宿主保活、`waiting=false`/`expectWakeCount=0`/`autoStatus:"retired"`）；`pi-subagents@0.91.0` 已实现该通用 registry；下一协议版本再评估是否清理兼容字段 |
 | mailbox 入口 | 维持 `contracts.mjs#sendMailboxMessage` 唯一薄调用（`writeMessage` 插件函数本体，`from` 默认 `pi-hub`、`expiresAt=now+10min`）；devDependencies `>=0.18.0`；插件 CLI 已可显式 `--expires-at`（`contractVersion:2` 未变） | `pi-mailbox@0.18.0` | hub 不新增运行时依赖、不改调用形态（继续走 `pi-mailbox/contract` 入口）；无需协议变更 |
 | boot 面板/开机名单 | **【已被去插件化取代：`boot-config.mjs` 与 4 个 boot 路由已删除，契约仅冻结保留】** **已改薄调用 + 端点标 legacy（2026-12-27 续作）**：`src/boot-config.mjs` 不再内嵌 1100 行实现，改为经 `contracts.mjs#requireBootContract` 薄调用插件 `pi-auto-boot/contract`，插件 `HttpError` 映射回 hub `HttpError`；4 个 boot 端点在 `packages/protocol/endpoints.json` 标 `status:"legacy"`（`protocol` 1.21.0；`protocolVersion=1` 不变）；`boot-gui.mjs` 6 个阴控锚点改指向临时复制的插件 contract（语义未减，均红）；`pi-auto-boot` 加入插件边界禁直连面与 devDependencies | `pi-auto-boot@0.2.0`（`./contract` 纯 Node 出口：readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList + BOOT_* 常量） | 下一协议版本再决定 boot 端点只读化/删除；web 侧 boot 面板消费面随后续客户端版本迁移（当前 legacy 仍可用） |
 | handoff/血缘 | **【已被去插件化取代：`handoff.mjs` 与 `/v1/handoff` 路由已删除，`handoff-lineage.mjs` 冻结保留】** **`/v1/handoff` 两端点标 legacy（2026-12-27 续作）**：`GET/POST /v1/handoff` 在 `endpoints.json` 标 `status:"legacy"`（保留一个发布周期）；`handoff.mjs` / `handoff-lineage.mjs` 冻结不动；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | **窄令牌兼容修复（2026-12-28，替代原 D17）**：去插件化删除 `/v1/handoff` 后窄令牌调用通用 `GET/POST /v1/sessions` 回 403 → 回退 `/v1/handoff` 又 404（`hubProvider` 不可用 / `hub_too_old`）。修复 = `src/session-token.mjs` 白名单改为通用会话面：`GET /v1/sessions`（受限探活形状，不回会话行）/ `POST /v1/sessions`（通用建/续会话）+ 既有 `POST /v1/sessions/:id/{prompt,abort,lease}`；仍禁 settings/files/export/login/pair/plugins/commands/`sessions/:id/command` 等宽面。**不恢复 `/v1/handoff`**（仍 404；契约 handoff 两条 `sessionToken:false`）；`handoffs.json` 写侧暂留（仅 fork 路由写，字段面冻结；hub 交接 spawn 不写 pi 头 `parentSession`，停写会丢 `handedOffTo`/`kind`/`goal` 血缘），待 pi 支持 parentSession 或后续协议批次再定收薄/随端点删除 |

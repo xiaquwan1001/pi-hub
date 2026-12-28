@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * hub 会话判活（插件侧保活已退役，hub 自己判 active/inactive）。
+ * hub 会话判活（宿主保活可 parked，旧 pi-auto 保持退役）。
  *
  * 新口径（用户拍板）：
  *   1) 会话在活跃（isStreaming/isCompacting/status running|thinking|compacting/activeTools 非空）
  *      就保持不杀 —— reap/evictIdle/任何阈值/任何插件等待件都不能杀（显式 stop 照常）；
- *   2) 本轮最终正文汇报完成（`settled` 且进入 idle 无进行中工具/流式）⇒ 立即释放
+ *   2) 本轮最终正文汇报完成（`settled` 且进入 idle 无进行中工具/流式/后台工作）⇒ 立即释放
  *      （stop("idle") 移出 live，SSE 沿用既有 reason=`reap`）。
  *
  * 判据（纯单测 + 真 HTTP/SSE，不 spawn pi、不联网、不读真实 auto 状态、不加载 pi-auto 契约）：
  *   ① auto-status：hub 本地判活，AUTO_STATUS=retired，无插件契约解析面；
  *   ② registry：active 永不 reap/evict（含 activeTools/activeToolEvents），idle 可回收；显式 stop 照常；
- *   ③ 协议只增字段形状兼容：parked 恒 false / waiting 恒 false / expectWakeCount 恒 0 /
+ *   ③ 协议只增字段形状兼容：无保活时 parked=false / waiting 恒 false / expectWakeCount 恒 0 /
  *      liveByLiveness 键集合 {active,parked,inactive} / autoStatus=retired；
  *   ④ settled 即时释放 + 活跃（工具仍在跑）时 settled 不杀。
  *
@@ -44,6 +44,7 @@ if (SELFTEST) {
         replaceOnce(
           t,
           `  #isEvictableIdle(session) {
+    if (session.hasBackgroundWork === true) return false;
     const st = session.state ?? session;
     if (workingStateOf(session) || workingStateOf(st)) return false;
     if (typeof session.snapshot === "function" && workingStateOf(session.snapshot())) return false;
@@ -54,6 +55,12 @@ if (SELFTEST) {
   }`,
           "registry active guard",
         ),
+    },
+    {
+      name: "ignore-host-lease",
+      expect: "后台保活：settled 不释放",
+      file: "registry.mjs",
+      apply: (t) => replaceOnce(t, "    if (session.hasBackgroundWork === true) return false;", "    /* mutated: ignore host lease */", "host lease guard"),
     },
     {
       name: "settled-not-released",
@@ -77,7 +84,7 @@ if (SELFTEST) {
       name: "parked-true",
       expect: "live 行：active 干活中 liveness=active/parked=false",
       file: "server.mjs",
-      apply: (t) => replaceOnce(t, "      working: active,\n      parked: false,", "      working: active,\n      parked: true, /* mutated */", "server parked constant"),
+      apply: (t) => replaceOnce(t, "      parked: sessionObj?.hasBackgroundWork === true,", "      parked: true, /* mutated */", "server parked projection"),
     },
     {
       name: "autostatus-not-retired",
@@ -155,8 +162,8 @@ const { workingStateOf, livenessOf, AUTO_STATUS, LIVENESS } = autoStatusMod;
       !workingStateOf({ status: "idle", isStreaming: false, isCompacting: false }),
   );
   check(
-    "livenessOf：只产 active/inactive（parked 仅保留词表，不再产出）",
-    livenessOf({ active: true }) === "active" && livenessOf({ active: false }) === "inactive" && livenessOf({ active: false, parked: true }) === "inactive" && LIVENESS.parked === "parked",
+    "livenessOf：active 优先，后台工作单独显示 parked",
+    livenessOf({ active: true }) === "active" && livenessOf({ active: false }) === "inactive" && livenessOf({ active: false, parked: true }) === LIVENESS.parked && livenessOf({ active: true, parked: true }) === "active",
   );
 }
 
@@ -416,6 +423,27 @@ class FakeLive {
     sBusy.emit({ type: "settled", aborted: false, status: "idle" });
     await new Promise((r) => setTimeout(r, 60));
     check("活跃保护：settled 时仍有 activeTools 不释放（active 永不杀）", sBusy.closed === false && hub.registry.live.has("s-busy-settled"));
+
+    // 后台保活不等于生成中，且不复活已退役的等待件协议。
+    const parent = await hub.registry.open({ id: "s-parent", cwd: "/w/parent" });
+    parent.hasBackgroundWork = true;
+    parent.emit({ type: "settled", status: "idle" });
+    await Promise.resolve();
+    check("后台保活：settled 不释放", hub.registry.get(parent.id) === parent);
+    const parked = await sse.next((e) => e.type === "session_live" && e.id === parent.id && e.parked, 1000);
+    check("后台保活：SSE 增量为 parked，不是 active", parked?.event.liveness === "parked" && !parked.event.isStreaming);
+    for (const url of ["/v1/sessions?live=1", "/v1/sessions"]) {
+      const row = (await api("GET", url)).body.sessions.find((s) => s.id === parent.id);
+      check("后台保活：" + url, row?.live !== false && row?.liveness === "parked" && row.parked && !row.waiting && !row.expectWakeCount);
+    }
+    const summary = (await api("GET", "/v1/health")).body;
+    check("后台保活：health 计数", summary.parkedLive === 1 && summary.liveByLiveness.parked === 1 && summary.waitingLive === 0);
+    const ops = (await api("GET", "/v1/admin/status")).body;
+    check("后台保活：管理面仍为 idle/parked", ops.counts?.parked === 1 && ops.liveSessions?.some((r) => r.id === parent.id && r.parked && r.work === "idle"));
+    parent.lastActivity = Date.now() - STALE;
+    check("后台保活：reap 与 evictIdle 均不可选中", hub.registry.reap(60_000) === 0 && hub.registry.evictIdle(60_000) === null);
+    parent.stop();
+    check("后台保活：显式停止有效", !hub.registry.get(parent.id));
 
     // 对账扫描：无 status 事件的状态漂移也能广播 liveness 变化
     sRunning.state.status = "idle";

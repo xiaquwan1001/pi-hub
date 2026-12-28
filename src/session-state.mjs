@@ -4,7 +4,7 @@
  * 为什么单独成模块：`liveness` / `parked` / `inactive` / `live` 以前在 `/v1/sessions`、
  * `/v1/sessions?live=1`、`session_live` 帧、`/v1/health`、`/v1/admin/status.liveSessions`
  * 五处各自计算/转发（DESIGN §1.7 #5）。这里把它们收成一个纯函数：
- *   输入全部来自真源（registry.live / 外部 owner 指针 / pi-auto / inactive 偏好 / 交接血缘），
+ *   输入全部来自真源（registry.live / 外部 owner 指针 / 后台工作租约 / inactive 偏好 / 交接血缘），
  *   输出 `SessionView` + legacy alias `liveness`；不读盘、不缓存、不落盘。
  *
  * 权威字段（DESIGN §2.2 / P2-3）：`presence/work/owner/revivable/revivableReason/inactive/parked`；
@@ -56,7 +56,7 @@ export function closedRevivableReasonOf({ id = null, cwd = null, sessionFile = n
  *   - attached: boolean      hub 持有的是 AttachedSession（只读跟随）而非 hub 自有 LiveSession
  *   - externalOwnerAlive: boolean  外部 owner 指针存活（仅非 live 行由调用方现算）
  *   - working: boolean       「正在干活」（workingStateOf 的结论；仅 live/attached 有意义）
- *   - parked: boolean        pi-auto 豁免（仅 live/attached && !working 生效）
+ *   - parked: boolean        宿主保活（仅 live/attached && !working 生效）
  *   - inactive: boolean      持久化用户偏好（sessions-inactive / preferences）
  *   - handedOffTo: string|null  交棒血缘（handoffs.json）
  *   - cwd / sessionFile: string|null；meaningful/empty: 是否非空会话

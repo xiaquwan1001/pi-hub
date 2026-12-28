@@ -1,17 +1,9 @@
 /**
- * 会话判活口径（hub 自己判，插件侧保活策略已退役）。
- *
- * 为什么简化：业务收缩后不再依赖 `pi-auto-unattended/contract` 决定 parked/keepAlive/
- * pendingWork/timer/bg/waiting/expectWake；保活/回收只看两条——
- *   1) 会话在活跃（`workingStateOf`）就保持不杀；
- *   2) 本轮最终正文汇报完成（settled）即释放（`registry.mjs` 的 settled 释放钩子）。
- *
- * 协议形状兼容（`protocolVersion=1` 只增不删）：`liveness` 保留 `active|parked|inactive` 词表
- * 供现有客户端解析，但 hub 只产出 `active`/`inactive`（`parked` 恒 false）；`waiting`/
- * `expectWakeCount` 恒 false/0；`autoStatus` 诊断值固定 `AUTO_STATUS`（插件判活已退役）。
+ * 生成/工具执行（active）与后台工作租约（parked）分离：前者决定运行 UI，两者都阻止空闲回收。
+ * 旧 pi-auto 判活仍退役，waiting/expectWakeCount 保持 false/0。
  */
 
-/** 判活词表（只增兼容；hub 不再产出 `parked`）。 */
+/** 协议 v1 判活词表。 */
 export const LIVENESS = Object.freeze({ active: "active", parked: "parked", inactive: "inactive" });
 
 /** `/v1/health.autoStatus` 与 `/v1/admin/diagnostics.autoStatus` 的退役诊断值。 */
@@ -38,7 +30,7 @@ export function workingStateOf(row) {
   return false;
 }
 
-/** 细粒度判活状态（只反映 active/inactive；`parked` 字段仅为旧签名兼容，恒不产出）。 */
-export function livenessOf({ active = false } = {}) {
-  return active === true ? LIVENESS.active : LIVENESS.inactive;
+/** 无血缘信息时与 SessionView 同序：前台活跃优先于后台待唤醒。 */
+export function livenessOf({ active = false, parked = false } = {}) {
+  return active === true ? LIVENESS.active : parked === true ? LIVENESS.parked : LIVENESS.inactive;
 }

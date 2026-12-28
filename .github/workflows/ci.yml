@@ -116,6 +116,8 @@ jobs:
           set -euo pipefail
           node test/events-passthrough.mjs
           node test/registry-evict.mjs
+          node test/host-liveness.mjs
+          node test/hub-auto-liveness.mjs
           node test/pi-spawn.mjs
           node test/lock-fallback.mjs
           node test/listen.mjs

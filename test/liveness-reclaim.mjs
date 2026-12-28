@@ -41,6 +41,7 @@ if (SELFTEST) {
         replaceOnce(
           t,
           `  #isEvictableIdle(session) {
+    if (session.hasBackgroundWork === true) return false;
     const st = session.state ?? session;
     if (workingStateOf(session) || workingStateOf(st)) return false;
     if (typeof session.snapshot === "function" && workingStateOf(session.snapshot())) return false;

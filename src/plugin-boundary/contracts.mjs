@@ -16,8 +16,7 @@
  *   - `pi-mailbox/contract`：根解析 `mailboxRoot` / 投递 `writeMessage`；缺包时调用抛明确错误；
  *   - `pi-session-integrity/core`：`CORE_API_VERSION` 必须等于 `REQUIRED_CORE_API`，否则 fail-open
  *     （core 不可用，核心退回 CLI/no-pointer 口径）；
- *   - 插件侧保活/判活策略（原 `pi-auto-unattended/contract`）已退役：hub 的会话判活只看
- *     自身 active/inactive（`auto-status.mjs`），不再加载该契约，也不再声明其 devDependency；
+ *   - `pi-auto-unattended/contract` 已退役，不再加载或声明依赖；通用宿主后台租约走 `session-liveness.mjs`；
  *   - `pi-auto-boot/contract` 薄调用（boot 路由）已随去插件化退场，不再加载该契约。
  */
 import { createRequire } from "node:module";

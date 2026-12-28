@@ -10,6 +10,7 @@ import { createPluginHttp } from "./http.mjs";
 
 export * from "./contracts.mjs";
 export * from "./env.mjs";
+export { backgroundSignal, BACKGROUND_LEASE_MS } from "./session-liveness.mjs";
 export * from "./attach-relay.mjs";
 export * from "./http.mjs";
 export * from "./http-error.mjs";

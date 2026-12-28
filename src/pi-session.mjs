@@ -4,7 +4,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
-import { liveSessionEnv } from "./plugin-boundary/index.mjs";
+import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
@@ -227,6 +227,7 @@ export class LiveSession {
     this.uiPending = new Map();
     /** 正在执行的工具：toolCallId -> {name, args, startedAt, preview}。用于重连补状态。 */
     this.activeTools = new Map();
+    this.backgroundUntil = 0;
     this.child = null;
     /** 子进程是否已经退出（exit/error 已到）：关闭时不再按 pid 发信号，避免 Windows pid 复用误杀。 */
     this.childExited = false;
@@ -408,6 +409,17 @@ export class LiveSession {
   }
 
   #route(rec) {
+    // user_message 等 entryId 落盘期间保持事件顺序，response 不能被压住（否则命令死锁）。
+    if (this.pendingUserMessage && rec.type !== "response") {
+      this.heldRecs.push(rec);
+      return;
+    }
+    // 私有保活帧与 settled 同序消费；不进 ring/UI，也不刷新活动时间或未读。
+    const signal = backgroundSignal(rec, this.id);
+    if (signal !== undefined) {
+      if (signal !== null) this.backgroundUntil = signal ? performance.now() + BACKGROUND_LEASE_MS : 0;
+      return;
+    }
     this.touch();
     if (rec.type === "response") {
       const key = rec.id;
@@ -422,13 +434,6 @@ export class LiveSession {
       } else {
         waiter.resolve(rec.data ?? null);
       }
-      return;
-    }
-    // user_message 等 entryId 落盘期间，后续 pi 事件（assistant_start/text_delta/...）先保序压住，
-    // 由 #releaseUserMessage 在发出 user_message 之后按原顺序重新 #route（保证先 user 再 assistant）；
-    // response 帧永不压住（否则 get_entries/命令响应会与等待互相死锁）。
-    if (this.pendingUserMessage) {
-      this.heldRecs.push(rec);
       return;
     }
     if (rec.type === "extension_ui_request") {
@@ -727,6 +732,10 @@ export class LiveSession {
     this.lastActivity = Date.now();
   }
 
+  get hasBackgroundWork() {
+    return this.backgroundUntil > performance.now();
+  }
+
   /** 会话扩展口径回显（POST 响应与 snapshot 共用；attach 见 `AttachedSession.extensionsSnapshot`）。 */
   extensionsSnapshot() {
     return {
@@ -808,6 +817,7 @@ export class LiveSession {
   /** fork/clone 后把进程改挂到新会话（保留同一子进程与事件流）。 */
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
+    if (oldId !== id) this.backgroundUntil = 0;
     this.id = id;
     // fork/clone 之后 pi 报的**还是它自己 cwd 下的相对路径**：同样按（新的）cwd 归一。
     this.sessionFile = resolveSessionFile(cwd ?? this.cwd, sessionFile) ?? this.sessionFile;
