@@ -334,7 +334,7 @@ function finishTabDrag(host, commit) {
   clearDropMarks(host);
   host.classList?.remove?.("group-tabs-reordering");
   if (current.pointerId != null) {
-    try { host.releasePointerCapture?.(current.pointerId); } catch { /* no active capture */ }
+    try { current.tab.releasePointerCapture?.(current.pointerId); } catch { /* no active capture */ }
   }
   if (!current.active) return;
   suppressTabClick = true;
@@ -373,7 +373,8 @@ function bindGroupTabDrag(host) {
       dropIndex: null,
     };
     if (event.pointerId != null) {
-      try { host.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
+      // 捕获到标签本身：移出标签仍能冒泡到 host 排序，短按的 click 也不会被重定向到分组栏。
+      try { tab.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
     }
   });
   host.addEventListener("pointermove", (event) => {
@@ -408,6 +409,7 @@ function bindGroupTabDrag(host) {
   host.addEventListener("click", (event) => {
     if (!suppressTabClick) return;
     suppressTabClick = false;
+    if (event.detail === 0) return; // 手势未产生 click 时，不拦截下一次键盘激活。
     event.preventDefault?.();
     event.stopPropagation?.();
   }, true);
@@ -430,6 +432,7 @@ export function bindGroupTabMenu() {
     if (host.hidden) return;
     const hit = groupTabHit({ target: info.target });
     if (!hit) return;
+    suppressTabClick = true; // 长按松手可能仍产生 click，打开菜单不应顺带切组。
     openTabMenu(hit.tab, hit.group.id);
   });
   bindGroupTabDrag(host);

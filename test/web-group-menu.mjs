@@ -489,11 +489,18 @@ async function behaviorChecks() {
     host.fire("pointerup", {});
     await wait(320);
     const shortOpened = menuVisible();
+    const clickBlocked = (id, detail = 1) => {
+      let blocked = false;
+      host.fire("click", { target: tabById(id), detail, stopPropagation() { blocked = true; } });
+      return blocked;
+    };
+    const shortBlocked = clickBlocked("g1");
     host.fire("pointerdown", { target: tabById("g2"), pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
     await wait(440);
     const longOpened = menuVisible();
     const longItems = items().length;
     host.fire("pointerup", {});
+    add("短按允许切组，长按菜单只拦截松手后的那次点击", !shortBlocked && clickBlocked("g2") && !clickBlocked("g2"));
     closeMenu();
     add("长按 >=400ms 弹菜单（3 项）；短按不触发", shortOpened === false && longOpened === true && longItems === 3, `short=${shortOpened} long=${longOpened} items=${longItems}`);
 
@@ -510,12 +517,14 @@ async function behaviorChecks() {
       return { dragging, dropMarked };
     };
     const mouseDrag = dragOne(tabById("g1"), 200, "mouse", 7);
+    add("拖拽结束不误切组", clickBlocked("g1"));
     const afterMouse = state.workspaceGroups.map((g) => g.id).join(",");
     const storedMouse = storedGroups().map((g) => g.id).join(",");
     const labelsAfterMouse = tabLabels().join(",");
     // 触控指针把现在的末组拖到最前
     const lastId = state.workspaceGroups[state.workspaceGroups.length - 1].id;
     const touchDrag = dragOne(tabById(lastId), 2, "touch", 9);
+    add("触摸拖拽未产生 click 时不阻断键盘切组", !clickBlocked("g2", 0));
     const afterTouch = state.workspaceGroups.map((g) => g.id).join(",");
     add(
       "拖拽标签排序（鼠标/触控）：拖动超过阈值才改序 + saveWorkspaceGroups 落盘 + renderDrawer 重画；拖拽态/落点标记可见并清理",

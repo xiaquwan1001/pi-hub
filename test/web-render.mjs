@@ -259,6 +259,20 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
         continue;
       }
       try {
+        // .click() 和合成 PointerEvent 都绕过浏览器的指针捕获及 click 重定向。
+        if (expression?.pointerClick) {
+          const [x, y] = JSON.parse(await evaluate(`(() => {
+            const r = document.querySelector(${JSON.stringify(expression.pointerClick)}).getBoundingClientRect();
+            return JSON.stringify([Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]);
+          })()`));
+          await send("input.performActions", { context, actions: [{
+            type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
+              { type: "pointerMove", x, y }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 },
+            ],
+          }] });
+          stepValues.push(expression);
+          continue;
+        }
         const raw = await evaluate(`(async () => JSON.stringify(await (${expression})))()`);
         stepValues.push(typeof raw === "string" ? JSON.parse(raw) : null);
       } catch (err) {
@@ -5214,6 +5228,20 @@ const SCENARIO_N4 = `(async () => {
   }
 })()`;
 
+// N4 创建 g2 并切回未分组后，必须能用真实鼠标重新选中它并恢复两个工作区。
+const N4_STEPS = [
+  SCENARIO_N4,
+  `(async () => { ${MODULE_URL_HELPER} (await import(modUrl("dialogs.js"))).showDrawer(); })()`,
+  { pointerClick: '[data-group-tab="g2"]' },
+  `(async () => {
+    ${MODULE_URL_HELPER}
+    const active = document.querySelector('#workspace-group-tabs [aria-selected="true"]')?.dataset.groupTab;
+    const cwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+    (await import(modUrl("dialogs.js"))).closeDrawer();
+    return { __n4Click: true, active, cwds };
+  })()`,
+];
+
 function n4RenderChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
@@ -5267,6 +5295,12 @@ function n4RenderChecks(obs) {
     "场景 N4（R7）：不存在的起始路径自动上溯到最近存在父目录（无错误、不选中坏目录），关闭流程干净",
     r?.fallbackPath === n4Root && r?.pickerErrorShown === false && r?.closedAfterBad === true,
     err(r) || `fallback=${r?.fallbackPath} errShown=${r?.pickerErrorShown} closed=${r?.closedAfterBad}`,
+  );
+  const click = obs.steps?.find((step) => step?.__n4Click);
+  add(
+    "场景 N4（R8）：切回未分组后，用鼠标单击新组标签，恢复选中态和两个工作区",
+    Boolean(newGroup) && click?.active === newGroup.id && click.cwds.join(",") === [N4_A, N4_B].join(","),
+    err(r) || `active=${click?.active} cwds=${JSON.stringify(click?.cwds)}`,
   );
   return results;
 }
@@ -7096,7 +7130,7 @@ const RUNTIME_STEPS = [
   // 场景 WG（workspace-groups-r1 X19）：分组切换条真 DOM（建组 → 切 tab → 组内固定 → 未分组 → 搜索跨组 → 删组回落）
   SCENARIO_WG_DRAWER,
   // 场景 N4（user-todo-20261220-r2）：新建分组直接多选添加目录（真 DOM：浏览/多选/校验/落盘/切新组 tab）
-  SCENARIO_N4,
+  ...N4_STEPS,
   // 场景 GROUP-ADD（web-group-ux-r2）：D3/D5/D6 + 添加工作区多选 + 新建分组已有工作区 + 空组引导
   SCENARIO_GROUP_ADD,
   // 场景 QR（queue-reorder-r1 Stage 2）：排队条改序/切 kind/来源徽标/丢失面警告/409 回滚
@@ -9444,7 +9478,7 @@ if (ORCHESTRATE) {
     if (wantControl(c.unit)) {
       let run = { obs: null, error: "" };
       try {
-        run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_N4] });
+        run = await renderWith(c.root, { waitMs: 6000, steps: N4_STEPS });
       } catch (err) {
         run.error = err.message;
       }
