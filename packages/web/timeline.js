@@ -6,7 +6,7 @@ import { patchItem } from "./messages.js";
 import { isPinned } from "./compose.js";
 import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
-import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
+import { closeModal, isModalOpen, openModal, registerModalCloser } from "./modal-focus.js";
 import { observeResize } from "./platform-observe.js";
 // R4 互斥（PLAN web-scroll-anchor-r1）：跳转 / prepend 恢复 / 进度轨手势期间 Restore 与折叠补偿都跳过；「↑ 最早 / ↓ 最新」行判据与 DOM 在 jump-row.js。
 import { anchorGate, followGateTransition, forgetReadAnchor, withoutAnchor } from "./scroll-anchor.js";
@@ -41,6 +41,9 @@ import {
   progressHitTest,
   progressTickMarks,
   statsUsageRows,
+  turnStatsUsageRows,
+  turnUsageStats,
+  usageContextWindow,
   usagePieLitCount,
 } from "./model.js";
 
@@ -279,6 +282,9 @@ async function loadMarkNeighborhood(entryId) {
     state.historyNextBefore = hist?.nextBefore ?? oldestEntryId(page);
     state.historyHasMore = hist?.hasOlder ?? page.length < state.historyTotal;
     renderHistoryPreservingLive({ keepScroll: true });
+    // 跳到历史中段时窗口末轮也可能不完整；仅给这次加载的边界项标记，不污染缓存。
+    const tail = hist?.hasNewer && state.items.findLast(it => !it.live);
+    if (tail?.role === "assistant") tail.usageTruncated = true;
     renderHistoryMore();
     return true;
   } catch (err) {
@@ -484,22 +490,41 @@ export function renderUsagePie(stats = state.stats) {
   segs.forEach((seg, index) => seg.classList.toggle("lit", index < lit));
 }
 
-/**
- * 会话级 `stats` 落地：缓存到 `state.stats` 并重画每轮用量行（上下文占比需要窗口）。
- * 不再有常驻用量条：统计只在「每轮末尾」与「直达条 ◔ 用量」两处出现。
- */
-export function applyStats(stats) {
-  state.stats = stats;
-  renderUsagePie(stats);
-  for (const item of state.items) if (item.role === "assistant" && item.usage) patchItem(item);
-  if ($("usage-stats") && !$("usage-stats").hidden) renderUsageStats();
+/** 换叶、切会话、回空态都要撤销旧请求（包括 A → B → A）并关闭旧明细。 */
+export function resetUsageView() {
+  state.statsRequest++;
+  state.activeAssistant = null;
+  state.usageDetail = null;
+  state.stats = null;
+  renderUsagePie(null);
+  if (isModalOpen("usage-stats")) closeUsageStats();
 }
 
-/** 弹层内容：`state.stats` 的每个字段一行（缺失的不显示，不编数字）。 */
+/** 会话统计只更新顶栏和用量行；弹层选中的历史点位不会被后台刷新覆盖。 */
+export function applyStats(stats) {
+  const windowChanged = state.stats?.contextUsage?.contextWindow !== stats?.contextUsage?.contextWindow;
+  state.stats = stats;
+  renderUsagePie(stats);
+  if (windowChanged) {
+    for (const item of state.items) if (item.role === "assistant" && item.usage) patchItem(item);
+  }
+  if (!state.usageDetail && $("usage-stats") && !$("usage-stats").hidden) renderUsageStats();
+}
+
+/** 合计不把多次请求的上下文相加；选择单次后按该次请求的模型显示窗口。 */
 function renderUsageStats() {
   const box = $("usage-stats-grid");
   box.textContent = "";
-  const rows = statsUsageRows(state.stats);
+  const detail = state.usageDetail;
+  let rows;
+  if (detail) {
+    const selected = detail.calls[Number($("usage-call").value) - 1];
+    const calls = selected ? [selected] : detail.calls;
+    const contextWindow = calls.length === 1 ? usageContextWindow(calls[0].model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow) : null;
+    rows = turnStatsUsageRows(turnUsageStats(calls, contextWindow), !selected);
+  } else {
+    rows = statsUsageRows(state.stats);
+  }
   if (!rows.length) {
     const empty = document.createElement("p");
     empty.className = "hint small";
@@ -521,12 +546,28 @@ function renderUsageStats() {
   }
 }
 
-export function openUsageStats() {
+export function openUsageStats(detail = null) {
+  // 顶栏监听器也会把 click 事件传进来，只有明确给出 calls 才切到本轮。
+  state.usageDetail = detail?.calls?.length ? detail : null;
+  const calls = state.usageDetail?.calls ?? [];
+  const title = $("usage-stats-title");
+  title.textContent = !calls.length ? t("usageStats.title") : detail.partial ? t("usageStats.partial") : t("usageStats.turnTitle");
+  const picker = $("usage-call");
+  picker.textContent = "";
+  picker.hidden = calls.length < 2;
+  if (!picker.hidden) {
+    picker.append(new Option(t("usageStats.allCalls", { count: calls.length }), "0"));
+    calls.forEach((call, i) => {
+      const label = t("usageStats.call", { index: i + 1, model: call.model || t("app.unknown") });
+      picker.append(new Option(label, String(i + 1)));
+    });
+  }
   renderUsageStats();
   openModal("usage-stats");
 }
 
 export function closeUsageStats() {
+  state.usageDetail = null;
   closeModal("usage-stats");
 }
 
@@ -593,7 +634,7 @@ export function bindTimeline() {
   bindJumpRow();
   renderUsagePie();
   $("act-usage").addEventListener("click", openUsageStats);
-  // 用量弹层（◔）的两个关法：右上角叉 / 点背板（Escape 由全局 keydown 统一处理）
+  $("usage-call").addEventListener("change", renderUsageStats);
   $("usage-stats-close").addEventListener("click", closeUsageStats);
   $("usage-stats").addEventListener("click", (event) => {
     if (event.target === $("usage-stats")) closeUsageStats();

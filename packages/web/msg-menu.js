@@ -3,7 +3,7 @@
 
 import { $, state } from "./state.js";
 import { t } from "./i18n.js";
-import { turnKeyOfItem } from "./selection-model.js";
+import { turnKeyOfItem, turnUsageDetail } from "./selection-model.js";
 import { shellMobileActive } from "./platform-shell.js";
 import { bindLongPress, closeAnchoredPopup, openAnchoredPopup } from "./anchored-popup.js";
 // B-27：消息菜单唯一项表在纯模型层（A14：渲染层不得定义与意图表声明同名的纯函数）。
@@ -63,7 +63,7 @@ function msgMenuItems(item, rewindTarget = null) {
   const acts = messageMenuActions({
     role: item.role,
     hasText,
-    hasUsage: Boolean(item.usage),
+    hasUsage: item.role === "assistant" && Boolean(turnUsageDetail(item, state.items, state.historyHasMore)),
     canFork: item.role === "assistant" || item.role === "user",
     canShare: hasTurn,
     canEditResend: item.role === "user",

@@ -6802,8 +6802,8 @@ function usagePieChecks({ html: h, css: c, timeline: tl, sessions: ss, actions: 
   const renderFn = tl.slice(tl.indexOf("export function renderUsagePie("), tl.indexOf("export function applyStats("));
   const applyStart = tl.indexOf("export function applyStats(");
   const applyStatsFn = applyStart >= 0 ? tl.slice(applyStart, tl.indexOf("\n}\n", applyStart) + 3) : "";
-  const clearRefresh = (text) => (text.match(/state\.stats = null;[ \t]*(?:\n[ \t]*)?renderUsagePie\(null\)/g) ?? []).length;
-  const clearAll = (text) => (text.match(/state\.stats = null;/g) ?? []).length;
+  const resetBody = regionOf(tl, "export function resetUsageView()", "\n}");
+  const resets = (src, name) => regionOf(src, "function " + name + "(", "\n}").includes("resetUsageView();");
   add(
     "N2 四个扇区带稳定顺序 data-seg=0..3 且默认无 .lit（会话开始不显示 4/4）",
     segIndexes.length === 4 && segIndexes.every((n, i) => n === i) && !/usage-pie-seg[^"]*\blit\b/.test(svg),
@@ -6824,10 +6824,9 @@ function usagePieChecks({ html: h, css: c, timeline: tl, sessions: ss, actions: 
   add(
     "N2 applyStats 与清会话入口都刷新饼图（无 stats/切会话回 0 格）",
     applyStatsFn.length > 0 && /renderUsagePie\(stats\)/.test(applyStatsFn)
-      && clearAll(ss) > 0 && clearRefresh(ss) === clearAll(ss)
-      && clearAll(ac) > 0 && clearRefresh(ac) === clearAll(ac)
-      && clearAll(sd) > 0 && clearRefresh(sd) === clearAll(sd),
-    `sessions=${clearRefresh(ss)}/${clearAll(ss)} actions=${clearRefresh(ac)}/${clearAll(ac)} delete=${clearRefresh(sd)}/${clearAll(sd)}`,
+      && resetBody.includes("state.stats = null;") && resetBody.includes("renderUsagePie(null);")
+      && resets(ss, "openSession") && resets(ac, "resetNewDraft") && resets(ac, "resetSessionView")
+      && resets(ac, "rewindSessionAt") && resets(sd, "resetToEmptyView"),
   );
   return results;
 }
@@ -6898,7 +6897,7 @@ if (process.argv.includes("--selftest")) {
       label: "清会话不刷新饼图（残留上一会话点亮数）",
       needle: "N2 applyStats 与清会话入口",
       field: "sessions",
-      mutate: (text) => text.replace(" renderUsagePie(null);", ""),
+      mutate: (text) => text.replace(" resetUsageView();", ""),
     },
   ];
   for (const control of controls) {
@@ -7311,6 +7310,7 @@ function n5UiChecks(src) {
     /export const USER_TOOL_ICONS = \{ copy: "content-copy", rewind: "edit" \}/.test(src.icons) &&
       ["content-copy", "volume-up", "stop", "query-stats", "call-split", "edit", "share"].every((name) =>
         src.icons.includes(`"${name}":\n    '<svg`) || src.icons.includes(`  ${name}:\n    '<svg`)) &&
+      // 新增分享键后，计数不能代替对所有图标逐个检查。
       iconTags.length >= 7 && iconTags.every((tag) => tag.includes('aria-hidden="true"') && tag.includes('focusable="false"')),
   );
   add(
@@ -7349,7 +7349,7 @@ function n5UiChecks(src) {
   add(
     "N5 显隐规则不变（空正文隐藏 copy/speak；无 usage 隐藏 usage；无 user 隐藏 fork/rewind）",
     src.messages.includes("if (btn) btn.hidden = !hasText;") &&
-      src.messages.includes("if (usage) usage.hidden = !item.usage;") &&
+      src.messages.includes("if (usage) usage.hidden = !tail.hasUsage;") &&
       src.messages.includes("if (fork) fork.hidden = !tail.user;") &&
       src.messages.includes("rewind.hidden = !tail.user;"),
   );

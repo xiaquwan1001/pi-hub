@@ -116,6 +116,9 @@ import {
   turnModelLabel,
   turnUsageText,
   turnUsageLine,
+  turnUsageStats,
+  turnStatsUsageRows,
+  usageContextWindow,
   usageStatRows,
   usageActionTarget,
   updateBannerView,
@@ -233,6 +236,7 @@ import {
   shareLinesForRawMessage,
   shareToolSummary,
   shareTurnMarkdown,
+  turnUsageDetail,
 } from "../packages/web/selection-model.js";
 import { allReadAt } from "../packages/web/model-status.js";
 import { hotkeyAction, HOTKEY_ACTIONS } from "../packages/web/model-hotkeys.js";
@@ -976,6 +980,46 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
   check("turnModelLabel：首轮（无上一条）出现，空模型永不出现",
     turnModelLabel("ustc-dsf", "") === "ustc-dsf" && turnModelLabel("", "ustc-dsf") === "" && turnModelLabel(undefined, undefined) === "");
   check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
+}
+
+// 顶栏来自 /stats；轮次和单次明细只取所选 user 到下一 user 之前的有效调用。
+{
+  for (const contextUsage of [null, { tokens: null, contextWindow: 1000, percent: null }]) {
+    const rows = usageStatRows({ contextUsage, tokens: { total: 9999 }, cacheHitRate: null });
+    check("未知上下文不能借用累计 tokens，未知命中率不画 0%", rows.some(r => r.field === "tokensTotal") &&
+      !rows.some(r => ["contextPercent", "contextTokens", "cacheHit"].includes(r.field)));
+  }
+  const [user, tool, answer, failed, next, other] = historyToItems([
+    { role: "user", text: "一" },
+    { role: "assistant", model: "group/m", provider: "old", stopReason: "toolUse", durationMs: 500,
+      usage: { input: 10, cacheRead: 80, cacheWrite: 10, output: 5, cost: { total: 0.1 } } },
+    { role: "assistant", model: "group/m", provider: "new", durationMs: 1500, text: "答",
+      usage: { input: 70, cacheRead: 30, output: 15, totalTokens: 115, cost: 0.2 } },
+    { role: "assistant", stopReason: "error", usage: { input: 0, output: 0, totalTokens: 0 } },
+    { role: "user", text: "二" }, { role: "assistant", text: "另答", usage: { totalTokens: 998 } },
+  ]);
+  const items = [user, tool, answer, failed, next, other];
+  const { calls } = turnUsageDetail(answer, items);
+  const sum = turnUsageStats(calls, 200);
+  check("中间工具请求也计量，跳过网关占位和相邻轮；不能相加上下文", calls.length === 2 && calls[0] === tool && calls[1] === answer &&
+    sum.tokens.total === 220 && sum.tokensPerSecond === 10 && sum.cacheHitRate === 0.55 && !sum.contextUsage && !sum.model);
+  check("本轮明细不沿用累计标签", turnStatsUsageRows(sum, true).some(([k, v]) => k === "本轮成本" && v === "$0.300") &&
+    turnStatsUsageRows(sum, true).every(([k]) => !k.includes("累计")));
+  const models = [{ provider: "old", id: "group/m", contextWindow: 200 }, { provider: "new", id: "group/m", contextWindow: 500 }];
+  const win = usageContextWindow(tool.model, models, models[1], 500);
+  const call = turnUsageStats([tool], win);
+  check("单次请求按自己的 provider/model 查窗口，包含缓存写，不把输出塞进上下文", win === 200 &&
+    call.contextUsage.tokens === 100 && call.contextUsage.percent === 50 && call.tokens.total === 105 &&
+    turnStatsUsageRows(call, false).some(([k, v]) => k === "缓存写 tokens" && v === "10") &&
+    usageContextWindow(tool.model, [], models[1], 500) === null);
+  check("已计费的中断可查账，但不报上下文", !turnUsageStats([{ ...tool, stopReason: "error" }], win).contextUsage &&
+    !turnUsageText(tool.usage, { stopReason: "aborted" }).includes("上下文"));
+  check("空尾回复仍能从本轮操作行看中间请求；仅零用量的轮次不显示", turnTails([user, tool, failed])[0].hasUsage &&
+    !turnTails([user, failed])[0].hasUsage && !turnUsageDetail(failed, [user, failed]));
+  check("分页截断轮首时标识部分统计，完整轮不误标", turnUsageDetail(answer, items.slice(1), true).partial &&
+    !turnUsageDetail(other, items.slice(1), true).partial);
+  answer.usageTruncated = true;
+  check("跳到历史中段时标识被截断的末轮", turnUsageDetail(answer, [user, tool, answer], false).partial);
 }
 
 // ---------- 网页块顺序（mobile-r15 #3） ----------
@@ -4435,7 +4479,7 @@ function w2WiringChecks(src, sink) {
   sink("B-13 接线：messages.js#finalizeMessage 用 shouldAutoRead 触发自动朗读",
     /finalizeMessage[\s\S]{0,500}shouldAutoRead\(store\(AUTO_READ_STORE_KEY\)\)/.test(String(src.messages)));
   sink("B-33 接线：dialogs.js#runMsgAction usage 打开统计弹层并定位（usageActionTarget/openUsageStats）",
-    String(src.dialogs).includes("usageActionTarget()") && String(src.dialogs).includes("openUsageStats()") && String(src.dialogs).includes('row?.scrollIntoView'));
+    String(src.dialogs).includes("usageActionTarget()") && String(src.dialogs).includes("openUsageStats(detail)") && String(src.dialogs).includes('row?.scrollIntoView'));
   sink("B-26 接线：dialogs.js share 合并为轮次多选（startTurnSelection；不再单轮直下/分享分支）", String(src.dialogs).includes('if (act === "share") {\n    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。\n    startTurnSelection(item);') && !String(src.dialogs).includes("shareTurnMarkdown(") && !String(src.dialogs).includes("downloadMarkdownText("));
   sink("B-19 接线：dialogs.js 用 w1 冻结 workspaceMenuActions 同步组头菜单 + copy-path/hide 动作",
     String(src.dialogs).includes("workspaceMenuActions(groupMenuCtx())") && String(src.dialogs).includes('act === "copy-path"'));

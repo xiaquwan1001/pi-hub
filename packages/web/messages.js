@@ -8,6 +8,7 @@ import {
   shouldRelocate,
   terminationNotice,
   toolStateText,
+  usageContextWindow,
   turnModelLabel,
   turnUsageText,
   planReplayText,
@@ -73,10 +74,7 @@ export function ensureAssistant(ev) {
       state.byKey.set(key, hit);
       return hit;
     }
-  } else {
-    const last = lastAssistant();
-    if (last) return last;
-  }
+  } else if (state.activeAssistant?.streaming && ev.type !== "assistant_start") return state.activeAssistant;
   const item = {
     role: "assistant",
     key,
@@ -95,6 +93,7 @@ export function ensureAssistant(ev) {
     refs: null,
   };
   if (key) state.byKey.set(key, item);
+  else state.activeAssistant = item;
   state.items.push(item);
   appendItemEl(item);
   return item;
@@ -154,7 +153,21 @@ export function finalizeMessage(item, ev) {
   syncFinalText(item, "thinking", ev.thinking);
   // B-13（U2=A）：自动朗读偏好开着 ⇒ 新回答定稿后自动朗读（默认关）
   if (shouldAutoRead(store(AUTO_READ_STORE_KEY)) && String(item.text ?? "").trim()) runMsgAction?.("speak", item);
+  // 定稿帧带消息身份，断流时即使没有 turn_end 也能回看；模型标识与历史一致。
+  if (ev.model) item.model = ev.provider ? `${ev.provider}/${ev.model}` : ev.model;
+  if (ev.usage) item.usage = ev.usage;
+  if (ev.durationMs != null) item.durationMs = ev.durationMs;
   return item;
+}
+
+/** 无身份的 turn_end 只能给当前请求补缺，不能改写历史或覆盖定稿帧。 */
+export function finishTurn(ev) {
+  const item = state.activeAssistant;
+  state.activeAssistant = null;
+  if (!item || !state.items.includes(item)) return;
+  item.usage ??= ev.usage;
+  item.durationMs ??= ev.durationMs;
+  patchItem(item);
 }
 
 /** 定稿帧的整段文本写回该 kind 的最后一块；没有块（回放/attach 只给定稿）才新建。 */
@@ -591,15 +604,14 @@ export function patchItem(item) {
   placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: foldedAllNow(), foldKeyPrefix: renderOverride?.foldKeyPrefix ?? "", items: renderOverride?.items ?? state.items, turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming) });
   // R5：意外终止/错误收尾条（textContent 纯文本，禁止 innerHTML —— errorMessage 是上游原文，XSS 阴控）。
   patchTermination(item);
-  // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
-  // meta 行不含 stopReason（`toolUse` 那种值只是个流式阶段的内部标记）；R5 终止/错误另走 `.msg-termination`。
-  // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
+  // R4：模型（变化时）和用量行；终止原因另走 patchTermination。
   const shellMeta = shellUiActive();
   const usageText = turnUsageText(item.usage, {
     durationMs: item.durationMs,
     durationPrefix: shellMeta,
     // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
-    contextWindow: renderOverride ? renderOverride.contextWindow : (state.stats?.contextUsage?.contextWindow ?? null),
+    contextWindow: renderOverride ? renderOverride.contextWindow : usageContextWindow(item.model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow),
+    stopReason: item.stopReason,
   });
   const modelName = String(item.model ?? "").trim();
   const modelLabel = shellMeta

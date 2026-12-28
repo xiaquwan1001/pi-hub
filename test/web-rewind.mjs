@@ -236,7 +236,7 @@ async function makeHarness(webRoot) {
   const modelBlocks = await import(url("model-blocks.js"));
 
   net.link({
-    applyStats: noop,
+    applyStats: timeline.applyStats,
     renderHistoryPreservingLive: noop,
     saveHistoryCache: noop,
     handleEvent: noop,
@@ -270,7 +270,7 @@ async function makeHarness(webRoot) {
     setSidebarCollapsed: noop,
     showDrawer: noop,
   });
-  composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop });
+  composer.link({ loadThinking: asyncNoop, downloadBlob: noop, openDrawer: noop, rewindSessionAt: actions.rewindSessionAt });
   dialogs.bindDialogs();
 
   return { state: state.state, net, messages, timeline, sessions, composer, actions, dialogs, modelUi, rewind, inlineEdit, rewindAny, rewindEntry, picker, modelBlocks, webRoot, node };
@@ -435,6 +435,45 @@ async function w2(h) {
   h.node("prompt").value = "第三条";
   await h.composer.send();
   check("W2 之后的普通发送不再 /command", commandRequests().length === 1 && forkRequests().length === 0, `command=${commandRequests().length} fork=${forkRequests().length}`);
+}
+
+async function rewindStats(h) {
+  seed(h);
+  const pending = Promise.withResolvers();
+  const fresh = Promise.withResolvers();
+  let count = 0;
+  route = url => url.endsWith("/stats") ? (++count === 1 ? pending.promise : fresh.promise) : okRoute(url);
+  const stats = tokens => ({ status: 200, body: { stats: { contextUsage: { tokens }, tokens: { total: 999999 } } } });
+  h.state.stats = stats(98000).body.stats;
+  const stale = h.net.refreshStats();
+  const rewind = h.actions.rewindSessionAt({ entryId: "e2" });
+  await flush();
+  check("回退同 id：已清空旧占用并重新取数；不能等下一轮 settled", count === 2 && h.state.stats === null);
+  fresh.resolve(stats(300));
+  await rewind;
+  await flush();
+  pending.resolve(stats(98000));
+  await stale;
+  check("同 id 旧响应晚到不回填旧分支，保留正确的会话累计", h.state.stats?.contextUsage?.tokens === 300 && h.state.stats?.tokens?.total === 999999);
+  const late = Promise.withResolvers();
+  route = () => late.promise;
+  const other = h.net.refreshStats();
+  h.state.sessionId = "s2";
+  h.timeline.resetUsageView();
+  h.state.sessionId = "s1";
+  late.resolve(stats(555));
+  await other;
+  check("切走并重开同一会话后丢弃旧统计回包", h.state.stats === null);
+  seed(h);
+  const oldCommands = h.state.commands;
+  h.state.commands = [{ name: "tree", source: "builtin", supported: true }];
+  h.node("prompt").value = "/tree e1";
+  h.state.stats = stats(98000).body.stats;
+  route = url => url.endsWith("/stats") ? { status: 404, body: {} } : okRoute(url);
+  await h.composer.send();
+  check("手输 /tree 也只换叶一次，重拉历史；统计失败不残留旧值", commandRequests().length === 1 && historyRequests().length === 1 &&
+    requests.some(r => r.url.endsWith("/stats")) && !promptRequests().length && h.state.stats === null);
+  h.state.commands = oldCommands;
 }
 
 async function w2Model(h) {
@@ -885,7 +924,7 @@ async function w10(h) {
   answerConfirm("ok");
   await flush();
   check("W10 服务端 unchanged:true ⇒ toast「已在该点位」、零 /history、仅 1 次 /command、不提示已回退到所选点位",
-    commandRequests().length === 1 && historyRequests().length === 0 && promptRequests().length === 0 &&
+    commandRequests().length === 1 && historyRequests().length === 0 && promptRequests().length === 0 && !requests.some(r => r.url.endsWith("/stats")) &&
       String(h.node("toast").textContent).includes("已在该点位") && !String(h.node("toast").textContent).includes("已回退到所选点位"),
     `${h.node("toast").textContent} / cmds=${commandRequests().length} hist=${historyRequests().length}`);
 
@@ -1421,6 +1460,7 @@ async function runScenario(webRoot) {
   current = [];
   await w1(h);
   await w2(h);
+  await rewindStats(h);
   await w2Model(h);
   await w2Live(h);
   await w3(h);

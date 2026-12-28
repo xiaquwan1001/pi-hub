@@ -27,6 +27,7 @@ import { bindSelectTextModal, openSelectTextModal } from "./select-text.js";
 import { shellHasMethod, shellOnSpeakDone, shellSpeak, shellStopSpeak } from "./platform-shell.js";
 // 朗读结束要复位每轮操作行按钮（图标/aria-pressed）：turn-actions 不反向依赖 dialogs，直接调它的同步出口。
 import { syncTurnActions } from "./turn-actions.js";
+import { turnUsageDetail } from "./selection-model.js";
 import { workspaceMenuActions } from "./model-menu.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 // D11（dispatch-r14 W-MULTI）：消息菜单「选择此轮」→ 轮次多选态；工具条/预览面板绑定在这里接入（app.js 不动）。
@@ -195,13 +196,14 @@ export async function runMsgAction(act, item) {
     return;
   }
   if (act === "usage") {
-    if (!item.usage) {
+    const detail = turnUsageDetail(item, state.items, state.historyHasMore);
+    if (!detail) {
       toast(t("dialogs.noUsage"));
       return;
     }
     // B-33/R-6：统一动作去向 = 打开用量统计弹层并定位本轮（不再只 toast 一行）
     const target = usageActionTarget();
-    if (target.open === "usage-dialog") openUsageStats();
+    if (target.open === "usage-dialog") openUsageStats(detail);
     if (target.focus === "current-turn") {
       const row = item.el?.querySelector?.(".meta");
       row?.scrollIntoView?.({ block: "center" });

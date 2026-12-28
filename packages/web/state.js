@@ -196,7 +196,11 @@ export const state = {
   images: [],
   docs: [],
   stats: null,
-  usage: null,
+  statsRequest: 0,
+  /** 用量弹层：null 为会话累计，否则只显示选中轮有计量的调用。 */
+  usageDetail: null,
+  /** 当前正在生成的 assistant item；turn_end 只能写入它，不能回写上一轮。 */
+  activeAssistant: null,
   /** `/v1/workspaces` 的服务端汇总（组头数字与组序的单一来源；拉不到时为空数组）。 */
   workspaces: [],
   /** 已迁移 / 占位工作区（refresh-migrated-placeholders-r1）：由 `collectMigratedWorkspaces` 收口，抽屉折叠段展示。 */

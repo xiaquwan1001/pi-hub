@@ -4,7 +4,7 @@ import { isWideScreen } from "./platform-viewport.js";
 import { canShareFiles, hasShellShareFile, shareFailureKey, shareFile } from "./platform-share.js";
 import { confirmDialog } from "./confirm-dialog.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
-import { api, showError, stopLease, stopStream, toast } from "./net.js";
+import { api, refreshStats, showError, stopLease, stopStream, toast } from "./net.js";
 import { applyPeek, closeAttachmentOverlays, loadSessions, openSession, renderDrawer, renderSessionCrumbs, renderSessionTopbar, setSubText } from "./sessions.js";
 import { explicitModel, waitForModel } from "./session-model-choice.js";
 import { resetSessionModelUi, restoreRewindModel, setModelSelectorsExpanded } from "./session-model-meta.js";
@@ -16,7 +16,7 @@ import { sessionResumeInfoText } from "./model-format.js";
 import { planLiveEntryIds } from "./rewind-pending.js";
 import { planRewindEditorFill } from "./rewind-points.js";
 import { historyTsFloor } from "./model-view.js";
-import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, renderUsagePie, saveHistoryCache } from "./timeline.js";
+import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, resetUsageView, saveHistoryCache } from "./timeline.js";
 import { renderMessages } from "./messages.js";
 import { clearFoldMemory } from "./fold-memory.js";
 import { refreshRunFoldRow } from "./run-fold.js";
@@ -219,7 +219,13 @@ export async function rewindSessionAt({ id = state.sessionId, entryId = "", fill
   if (state.sessionId !== id) return null;
   lastRewindOutcomeState = outcome;
   setModelSelectorsExpanded(true);
-  if (selected && !outcome.unchanged && !(await restoreRewindModel(id, selected))) return null;
+  if (!outcome.unchanged) {
+    resetUsageView();
+    const restored = !selected || await restoreRewindModel(id, selected);
+    if (state.sessionId !== id) return null;
+    refreshStats(); // 换叶不换 id；统计不阻塞历史刷新或编辑重发。
+    if (!restored) return null;
+  }
   if (fillEditor) {
     const fill = planRewindEditorFill({
       currentText: $("prompt")?.value ?? "",
@@ -244,9 +250,7 @@ async function refreshHistoryAfterRewind(id) {
   const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));
   if (state.sessionId !== id) return;
   const fresh = hist?.messages ?? [];
-  // 回放水位（dispatch-r12 U6）：回滚后活动路径历史变短，但 live 进程环形缓冲里仍留着旧分支事件；
-  // 水位取「新历史 ∪ 被丢弃的旧视图（只算历史来源项，它们带服务端 ts）」的最大 ts ——
-  // 之后刷新/重连的回放里，早于水位的未匹配帧（旧分支）一律丢弃，不会再出现在底部。
+  // 回放水位取新历史与丢弃旧历史的最大 ts，重连时丢掉旧分支的未匹配帧。
   const discardedFloor = historyTsFloor((state.items ?? []).filter((it) => it && it.live !== true));
   state.replayFloorMs = Math.max(Number(state.replayFloorMs) || 0, historyTsFloor(fresh), discardedFloor);
   state.historyRaw = fresh;
@@ -436,9 +440,7 @@ export function resetNewDraft(cwd) {
   state.marksLoading = false;
   state.marksPending = false;
   state.streaming = false;
-  state.stats = null;
-  renderUsagePie(null);
-  state.usage = null;
+  resetUsageView();
   state.claimedFor = null;
   state.replayFloorMs = 0;
   hideSlash();
@@ -625,9 +627,7 @@ export async function resetSessionView() {
   state.byKey.clear();
   state.cardByCallId.clear();
   state.streaming = false;
-  state.stats = null;
-  renderUsagePie(null);
-  state.usage = null;
+  resetUsageView();
   store(STORE_KEYS.session, "");
   $("messages").textContent = "";
   state.peek = null;

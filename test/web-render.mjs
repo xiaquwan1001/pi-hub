@@ -584,6 +584,30 @@ const SCENARIO_E_SETUP = `(async () => {
   for (const it of items) state.items.push(it);
   messages.renderMessages({ keepScroll: true });
   window.__we = { items, messages };
+  // 真实点击回答操作行与顶栏：多次调用合计 → 指定请求 → 会话累计。后台刷新不重置选点。
+  const timeline = await import(modUrl("timeline.js"));
+  const savedStats = state.stats;
+  const close = document.getElementById("usage-stats-close");
+  const picker = document.getElementById("usage-call");
+  const grid = document.getElementById("usage-stats-grid");
+  const readRows = () => Object.fromEntries([...grid.children].map(row => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
+  const stats = { tokens: { total: 789 }, contextUsage: null };
+  timeline.applyStats(stats);
+  document.querySelector('#messages .turn-actions [data-act="usage"]')?.click();
+  const totals = readRows();
+  const pickerShown = !picker.hidden && picker.options.length === 5;
+  picker.value = "2";
+  picker.dispatchEvent(new Event("change"));
+  timeline.applyStats({ ...stats, tokens: { total: 987 } });
+  const point = readRows();
+  close.click();
+  await new Promise(r => setTimeout(r, 50));
+  document.getElementById("act-usage").click();
+  const session = readRows();
+  const pickerGone = picker.hidden;
+  close.click();
+  await new Promise(r => setTimeout(r, 50));
+  timeline.applyStats(savedStats);
   const groups = [...document.querySelectorAll("#messages .process-group")];
   const group = groups[0] ?? null;
   const box = document.getElementById("messages");
@@ -598,6 +622,7 @@ const SCENARIO_E_SETUP = `(async () => {
     bubblesInGroup: group ? group.querySelectorAll(".bubble").length : 0,
     groupAboveText: gi >= 0 && bi >= 0 && gi < bi,
     usageVisible: [...document.querySelectorAll("#messages .turn-usage")].filter(visible).length,
+    usageViews: { totals, pickerShown, point, session, pickerGone },
     // 用户 2026-12-14 16:26 截图的「一大片空白」：正文为空的中间消息不得留下成片的空块高度。
     // 口径：消息列表的直接子块里，高度 > 4px 且既无文字也无可见控件（进程组/正文/图片/按钮）的高度总和。
     blankTall: Math.round([...box.children].reduce((sum, el) => {
@@ -7306,6 +7331,14 @@ function scenarioChecks(obs) {
     "场景 E（B-1）：每轮 usage 行只挂一处（可见 .turn-usage 恰好 1 行，中间消息不挂）",
     eSetup?.usageVisible === 1,
     err(eSetup) || `可见 .turn-usage=${eSetup?.usageVisible}`,
+  );
+  const views = eSetup?.usageViews;
+  add(
+    "场景 E（用量）：四次调用合计可切单次，后台刷新不串到累计，顶栏不把累计当上下文",
+    views?.pickerShown && views?.pickerGone && views.totals["本轮 tokens"] === "440" && !("上下文 tokens" in views.totals) &&
+      views.point["本次 tokens"] === "110" && views.point["上下文 tokens"] === "100" &&
+      views.session["累计 tokens"] === "987" && !("上下文 tokens" in views.session),
+    err(eSetup) || JSON.stringify(views),
   );
   add(
     "场景 E（B-1b）：正文为空的中间消息不留空块高度（用户 16:26 截图的一大片空白）",
