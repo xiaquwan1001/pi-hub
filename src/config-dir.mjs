@@ -5,6 +5,11 @@
 import os from "node:os";
 import path from "node:path";
 
+/** 会话库、owner 指针与插件契约共用同一个 Pi 个人目录。 */
+export function resolveAgentDir(env = process.env) {
+  return env.PI_HUB_AGENT_DIR || env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+}
+
 export function resolveConfigDir(env = process.env) {
   const explicit = typeof env.PI_HUB_CONFIG_DIR === "string" ? env.PI_HUB_CONFIG_DIR.trim() : "";
   if (explicit) return explicit;

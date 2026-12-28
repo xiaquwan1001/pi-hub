@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveListen } from "./listen.mjs";
-import { resolveConfigDir } from "./config-dir.mjs";
+import { resolveAgentDir, resolveConfigDir } from "./config-dir.mjs";
 import { CONNECTION } from "./protocol.mjs";
 
 export const HOME = os.homedir();
@@ -18,10 +18,7 @@ export const UPLOAD_DIR =
  * 以前锁协议、/v1/plugins、扩展路径各算一套，用户设了 `PI_CODING_AGENT_DIR` 而会话库
  * 仍指 `~/.pi/agent/sessions` ⇒ 列表静默变空（审计 E2）。
  */
-export const AGENT_DIR =
-  process.env.PI_HUB_AGENT_DIR ||
-  process.env.PI_CODING_AGENT_DIR ||
-  path.join(HOME, ".pi", "agent");
+export const AGENT_DIR = resolveAgentDir();
 /** 会话库：显式 `PI_CODING_AGENT_SESSION_DIR` 最优先，否则跟 `AGENT_DIR/sessions`（pi 同式）。 */
 export const SESSIONS_DIR =
   process.env.PI_CODING_AGENT_SESSION_DIR || path.join(AGENT_DIR, "sessions");
