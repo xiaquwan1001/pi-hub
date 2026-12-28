@@ -1,5 +1,12 @@
 # 变更记录（pi-hub-web）
 
+## v0.87.1 — 2026-12-28（随 server 同版：P1 边界收口 + 窄令牌通用会话面修复）
+
+> `protocolVersion` 仍 1；与 `pi-hub-server@0.87.1` 同仓同版发布（C6 对齐）；web 业务代码无变化。
+
+- 本版无 web 业务改动：随 server 0.87.1 同步版本号（契约/生成物未变，`dist/` 无需重建）。
+- 边界文档与通用命令桥回归测试同步见根 `CHANGELOG.md`；`GET /v1/plugins` 只读清单口径不变。
+
 ## v0.87.0 — 2026-12-27（随 server 同版：移除 per-plugin GUI + mobile-menu-r1 A）
 
 > `protocolVersion` 仍 1；与 `pi-hub-server@0.87.0` 同仓同版发布（C6 对齐）。

@@ -6,6 +6,10 @@ maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，
 2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（hub 自己判 active/inactive，不再加载/不再声明 devDependency）；
 **2026-12-27 去插件化收口（unbind-plugin-server）**：服务端删除 per-plugin 运行时能力，边界只余 `contracts.mjs`（mailbox / integrity core 两份契约）/ `env.mjs`（历史 wire env 卫生 + `PI_HUB*` 注入）/ `attach-relay*.mjs` / `http.mjs`（`GET /v1/plugins` 只读清单 + health 插件字段）/ `http-error.mjs`：
 `sudo-bridge*.mjs`、`/bridge/:reqId`、4 个 bridge env 注入、`extensions/hub-sudo-gate.js`、`boot-config.mjs`（boot 4 路由）、`handoff.mjs`（`/v1/handoff`）、`subagent-runs.mjs`（`/v1/subagents*`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）与对应测试全部物理删除；这些端点/事件/错误码在 `packages/protocol/endpoints.json` 与 `docs/PROTOCOL.md` 按冻结保留（`protocolVersion=1` 不变，`check-protocol` 按 `SERVER_UNBOUND_ENDPOINTS` / `SERVER_UNBOUND_ERROR_CODES` 记 WARN）；通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request(masked/sensitive)`/`ui_notify`/回答与 `command-audit` 不退化。
+**`GET /v1/plugins` 是通用 pi 资源只读清单（不是自研插件能力/权限注册表）**：`host` 段只列主机 pi 资源
+（`settingsPackages`/`extensions`/`npmPackages`/`localPackages` + `counts`），`hub` 段只列 hub 自己的扩展加载状态，
+`clientIntegrationPoints` 只列 hub 通用接缝；hub 不定义、不存储、不暴露任何 per-plugin 能力/权限/失败语义（per-plugin 能力与失败语义归插件自身）；
+per-plugin 管理路由（`/v1/plugins/{search,install,remove}` 等）已退场并回 `404 no_route`，不得在该端点重新加入能力/权限注册表。
 本文件只描述边界模块、核心禁入规则、允许债与机检门；不再维护「哪个核心文件散落 import 了哪个插件包」的旧表。
 
 ## 1 边界图
@@ -32,7 +36,7 @@ src/plugin-boundary/
 | `contracts.mjs` | 两份在役契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`（仅 mailbox/integrityCore）与 core 原语薄包装 | `session-owner.mjs`、`index.mjs` |
 | `env.mjs` | `stripBridgeEnv`/`liveSessionEnv`：无条件剥离继承的历史 bridge/子代理 wire env（不注入）；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入 | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
 | `attach-relay.mjs` | **hub 吸收后默认启用**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。`pi-hub serve` 默认启动（POSIX only），`PI_HUB_ATTACH_RELAY=0/off/false` 关闭；owner 侧扩展在 `packages/live-relay/` 同仓发行 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
-| `http.mjs` | `GET /v1/plugins` 只读清单（核心 `describePlugins` 注入）与 `/v1/health` 插件相关字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
+| `http.mjs` | `GET /v1/plugins` 通用 pi 资源只读清单（核心 `describePlugins` 注入；不是 per-plugin 能力/权限注册表）与 `/v1/health` 插件相关字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
 | `index.mjs` | 唯一 barrel；`createPluginBoundary(deps)` 绑定核心注入 `describePlugins` 后返回 `{ http }` | `server.mjs`、`pi-session.mjs`、`attached-session.mjs` |
 
 **旧入口薄壳已删除（T6）**：`src/bridge-server.mjs` / `src/attach-relay-server.mjs` / `src/plugin-ops.mjs`
@@ -58,8 +62,8 @@ src/plugin-boundary/
 
 ## 3 契约口径与降级
 
-- **依赖声明（T4/T9 收薄 + 保活简化轮 + 去插件化）**：两份在役插件契约包在 `package.json#devDependencies` 声明（不锁精确版本：当前下限
-  `pi-mailbox >=0.18.0`、`pi-session-integrity >=0.12.0`）；`pi-auto-unattended` 判活契约
+- **依赖声明（T4/T9 收薄 + 保活简化轮 + 去插件化；0.87.1 复核保持）**：两份在役插件契约包在 `package.json#devDependencies` 声明，**保持宽松 `>=` 下限、不钉精确版本**
+  （当前 `pi-mailbox >=0.18.0`、`pi-session-integrity >=0.12.0`，本轮未改下限、未引入新运行时依赖）；`pi-auto-unattended` 判活契约
   **已退役并从 devDependencies 移除**，`pi-auto-boot/contract` 随去插件化退场并移除 devDependencies；
   **不再有 hub 运行时依赖**，不随 `npm i -g pi-hub-server` 安装；`dependencies` 已清空（T6 / D5：协议
   也并入 `packages/protocol/`，不再是 npm 依赖）。
@@ -84,9 +88,18 @@ src/plugin-boundary/
   `subagent-runs.mjs`、`ops.mjs` 与对应路由全部删除；密码/确认统一走通用 `ui_request`（`masked`/`sensitive` +
   `POST /v1/sessions/:id/ui/:uiId`，掩码答案仍受 TLS/本机传输门）；`handoff-lineage.mjs` 只读血缘与 `handoffs.json` 口径按冻结保留；
   契约 legacy/stable 条目与 `protocolVersion=1` 不动。
-- **owner 指针只读**：`session-owner.mjs` 只读不写；锁实现/抢锁/写 owner 归插件侧 `pi-session-integrity`
+- **owner 指针只读（经 `pi-session-integrity/core` 契约读取）**：`session-owner.mjs` 只读不写；owner/owner 指针的路径解析、
+  判活、`mode` 翻译与锁残骸判定全部经 `contracts.mjs` 加载的 `pi-session-integrity/core` 契约（`CORE_API_VERSION === REQUIRED_CORE_API=3` 版本门；
+  缺包/版本不符 fail-open 到 CLI `pi-session-integrity owner --json` 或判「无指针」），核心不自行实现指针格式；锁实现/抢锁/写 owner 归插件侧 `pi-session-integrity`
   （TODO 旧名 `pi-session-lock`）；`mode` 只认小写 `owner`/`viewer`，其余未知值按 `owner` 并在 `reason` 标记；
   锁目录残骸（锁龄 >5 s 或 holder pid 已死）只读判定，不改锁本身。
+- **mailbox 经 `pi-mailbox/contract`**：`mailboxRoot` / `writeMessage` 直接是 `pi-mailbox/contract` 的函数本体；
+  hub 侧唯一信箱调用点是 `contracts.mjs#sendMailboxMessage`（TTL 10min 是 hub 唯一附加口径）；缺包只让投递调用明确报错，启动不受影响。
+- **`GET /v1/plugins` 边界**：该端点（`http.mjs#createPluginHttp` + 核心 `describePlugins` 注入）只返回通用 pi 资源只读清单与 hub 通用接缝，
+  **不是**自研插件能力/权限/失败语义注册表；`GET /v1/plugins` 不声明也不查询任何插件能力或权限。per-plugin 能力与失败语义归插件自身，
+  插件通过通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传与 `ui_request`/`ui_notify` 接入；已退场的 per-plugin 路由仍回 `404 no_route`。
+- **`POST /v1/sessions/:id/lease` 不是插件能力**：它是 hub 核心 `server.mjs` 的**通用会话续租端点**（只续 `lastActivity`/重置空闲回收、绝不 spawn、
+  回 `{ok,live,status}`），不经过 plugin-boundary，也不代表任何插件能力/权限；会话内窄令牌 `PI_HUB_TOKEN` 放行该通用端点。
 
 ## 4 允许债 / 允许例外
 

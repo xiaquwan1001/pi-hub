@@ -320,6 +320,9 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
   `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。服务端去插件化后不再提供
   per-plugin 管理端点（`/v1/plugins/search|install|remove`）、boot 面板端点、`/v1/handoff`、`/v1/subagents*` 与 sudo bridge；通用
   `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request`/`ui_notify`、会话运维面照旧。
+  - **`GET /v1/plugins` 边界**：它是**通用 pi 资源只读清单**（host 的 `settingsPackages`/`extensions`/`npmPackages`/`localPackages` + skills/prompts/themes/mcpServers 计数 + hub 已加载扩展 + 通用 `clientIntegrationPoints`），**不是**自研插件能力/权限注册表；hub 不定义/不存储 per-plugin 能力、权限或失败语义（插件能力归插件自身）。请求只读、不安装/不卸载/不 spawn、不写主机配置；已退场的 per-plugin 管理路由仍回 `404 no_route`。
+  - **owner / mailbox 契约**：owner 指针只读（读取/判活/残骸）经 `src/plugin-boundary/contracts.mjs` 加载 `pi-session-integrity/core`（`CORE_API_VERSION=3` 版本门；缺失/不匹配 fail-open 到 CLI/无指针），核心只读不写；mailbox 投递经 `pi-mailbox/contract`（唯一薄调用 `contracts.mjs#sendMailboxMessage`）。两份契约只在 `devDependencies` 以宽松 `>=` 下限声明（`pi-mailbox >=0.18.0`、`pi-session-integrity >=0.12.0`），运行期零 npm 依赖。
+  - **通用会话续租**：`POST /v1/sessions/:id/lease` 是**通用会话续租端点**（只续活动时间/重置空闲回收、绝不 spawn，回 `{ok,live,status}`），**不是**插件能力；会话内窄令牌 `PI_HUB_TOKEN` 放行该通用端点。
 - **attach 模式**：桌面 `pi` 打开会话 S 时 S 的真正写者是那个 pi 进程，hub 再起一个就是**两个写者**。所以 spawn 前先读 **owner 指针**：
   有活主人且不是 hub 自己 → **attach**（不起子进程，手机只读跟随，`session.mode:"attached"`、`pid` 是桌面那个 pi）；无指针 / 指针已死 /
   指针是 hub 自己 → 正常 spawn 接管。attach 下读接口从 `.jsonl` 投影，`POST /prompt` 回 `202 {mode:"attached", forwarded:true}`（文本投进

@@ -222,7 +222,7 @@
 | POST | `/v1/sessions/:id/name` | device | web,android | stable | `{name}` |
 | POST | `/v1/sessions/:id/compact` | device | web,android | stable | 触发压缩 |
 | POST | `/v1/sessions/:id/command` | device | web,android | stable | `{text}` 执行 pi 内置斜杠命令（`/model`、`/thinking`、`/name`、`/compact`、`/fork <entryId>`、`/tree <entryId>`、`/clone`、`/export`、`/copy`、`/session`、`/clear`、`/abort`、`/help`），**或** `get_commands` 里 `source:"extension"` 的插件命令（`/auto on`、`/foo bar baz` 等，slash-subcommand-r1）→ 内置回 `{ok:true,command,message?,text?,stats?,session?,entryId?,leafId?,path?,size?,removed?,list?}`；插件命令把 trim 后整段文本（参数原样）经 pi `prompt` 透传执行，回 `{ok:true,command,source:"extension",disposition,message}`（不建普通用户消息；插件输出走 `ui_notify` SSE）。错误：不以 `/` 开头 `400 invalid_command_text`、不在 builtin 表且不在插件命令表 `400 unknown_native_command`、只能在 pi 终端用 `400 unsupported_native_command`（带 `hint`）、参数不对 `400 invalid_command_args`；插件命令上游拒绝沿用 `409 prompt_rejected` / `session_locked`。`/help` 不需要 live 会话，其余复用 `requireLive`。**`/tree <entryId>`**（hub-rewind-tree-r1；rewind-any-point-r1 放开任意 entry）：同会话原地换叶（不新建会话），`entryId` 可以是**会话树里任意存在的 entry**（不再限当前活动分支或 user 角色）；落点语义对齐 pi 1.10.0 `resolveTreeNavigationTarget`：`type=="message" && role=="user"` 或 `custom_message` ⇒ `landing:"before"`、`leafId` 移到其 `parentId`（根为 `null`）、`text` 为该条正文；其它任何 entry（assistant/toolResult/aborted/label/model_change 等）⇒ `landing:"at"`、`leafId` 移到该 entry 自身、`text:null`。成功回 `{ok:true,command:"tree",entryId,text,leafId,landing,message}`（幂等时不带 prompt、额外带 `unchanged:true`），`warnings?:["dangling_tool_call"]` 只在 `landing:"at"` 落点且路径上有未配对 toolCall 时出现（不阻断；与客户端口径一致）；当前 leaf 已是目标落点 ⇒ 幂等成功 `unchanged:true` 且不发 prompt。attach 只读会话：无 relay 连接 / 插件未声明 `ops:["rewind"]` / 旧插件 ⇒ `409 attached_read_only` + hint（回滚请在桌面端做）；relay 已连接且 `ops` 含 `"rewind"` 时，`/tree` 改经 Unix socket `control{op:"rewind",entryId}` 转发给桌面 owner（5s 等待 `control_result`；owner 成功并回 `leafId===expectedLeaf` 才 200，读侧先按文件 `pi-undo-pin`/overlay 幂等判定；错误映射：`busy`/`cancelled`→`409 busy`，`not_found`/`bad_request`/未知码→`400 invalid_command_args`，`no_host_api`→`409 attached_read_only`，5s 无结果→`409 busy` + hint「桌面尚未确认回退，结果可能已生效，请刷新历史确认」，同 session 单飞 in-flight 冲突→`409 busy` + hint「上一条回退仍在进行，请稍后重试」（不谎称未确认），等待中掉线→`409 attached_read_only` 不重试不 fork）、流式/压缩中 `409 busy` + hint（live 路径；attach 转发不预拒）、扩展未加载 `409 unsupported_native_command` + hint、entry 不存在 `400 invalid_command_args` + hint、**换叶未生效**（prompt 未被扩展处理 `disposition !== "handled"`，或复核 `leafId` 与目标落点不一致）`409 busy` + hint（hint 写明具体原因：未 handled / leafId 不一致）；`/tree` 与 `/clear`、queue/* 共用 per-session `withQueueLock`（FIFO，不交错）。语义与局限见「会话树与回滚」。**`POST /prompt` 语义不变**（不拦 slash，路由由客户端负责） |
-| POST | `/v1/sessions/:id/lease` | device | web,android | stable | 只续活动时间（重置空闲回收），**绝不 spawn**；回 `{ok,live,status}` |
+| POST | `/v1/sessions/:id/lease` | device | web,android | stable | **通用会话续租端点（非插件能力）**：只续活动时间（重置空闲回收），**绝不 spawn**；回 `{ok,live,status}`；会话内窄令牌 `PI_HUB_TOKEN` 放行该通用端点 |
 | POST | `/v1/sessions/:id/auto-compaction` | device | admin | stable | `{enabled:boolean}` 开关自动压缩 |
 | POST | `/v1/sessions/:id/auto-retry` | device | admin | stable | `{enabled:boolean}` 开关自动重试 |
 | POST | `/v1/sessions/:id/steering-mode` | device | admin | stable | `{mode:"all"\|"one-at-a-time"}` |
@@ -238,7 +238,7 @@
 | GET | `/v1/sessions/:id/entries?since=&limit=N` | device | admin,web,android | stable | live → 追加顺序的原始条目（含压缩前历史与被放弃分支）→ `{entries,leafId,nextSince}`，`since` 传上次的 `nextSince`，游标失效 → `409 {code:"stale_cursor"}`；**attach（AttachedSession）→ 读会话文件原始记录（过滤 `type:"session"` 头行）**，`leafId` 按记录顺序跟踪（普通带 `id` 记录 ⇒ 该 id；`type:"custom" && customType:"pi-undo-pin"` 且 `data.v===1`、`data.at` 为 `null` 或存在的 entry id ⇒ `leafId=data.at`，坏 pin 忽略；control 成功/leaf_changed 的 leaf overlay 在 tail 读到新记录前优先，新记录落盘后回到文件权威），`since` 不在 entries id 中 ⇒ `409 stale_cursor`（命中则回 `since` 之后追加的记录），`nextSince = leafId ?? since`；**非 live → 不 spawn，读会话文件原始记录（过滤 `type:"session"` 头行）→ `{entries,leafId,nextSince}`**（`leafId` = 文件末条树条目 id，无则兜底取最后一条带 `id` 的非 session 记录，再无不 `null`；`nextSince = leafId ?? since`；无文件/空文件 → 空集不 500） |
 | GET | `/v1/commands` | device | web,android | stable | `{commands:[{name,aliases,usage,description,source:"builtin",supported,hint}] + 扩展项}]`：**pi 内置斜杠命令在前**（`source:"builtin"`，`supported:false` 时带中文 `hint`；见 `src/native-commands.mjs` 的 `BUILTIN_COMMANDS`），后面跟原来 `get_commands` 的扩展命令 / prompt 模板 / skill（字段不变；缓存 5 min）。**只增字段 `subcommands`**（slash-subcommand-r1）：宿主 `get_commands` 行若自带 `subcommands:[{value,description?}]` 则原样透传（additive 字段，hub 不附加、不覆盖、不维护任何插件子命令表；宿主不返回则不带该字段）；老客户端忽略即可 |
 | GET | `/v1/extensions` | device | android | stable | `{extensions:[{path,ok,error?}],extras:[...],source,mode}`：`extensions` 是显式 `-e` 列表（真源 `pi-args.extensionPaths()`；`ok` = 路径存在），`extras` 是除扩展外的启动参数，`mode` ∈ `all`（默认，不传 `--no-extensions`）/ `explicit`（白名单）/ `none`（`PI_HUB_EXTENSIONS=off`）；单会话覆盖入口见 `POST /v1/sessions {extensions:"all"|"none"}`（`"none"` 仍加载 hub 自带 hub-tree；原 hub-sudo-gate 已删除） |
-| GET | `/v1/plugins` | device | android | stable | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；字段语义：`settingsPackages` = settings.json `packages[]` 声明的 **pi install 插件**，`extensions` = 本地扩展目录，`localPackages` = 本地包，`npmPackages` = `agentDir/npm/node_modules` 下**未被 settingsPackages 声明**的 **npm 直接装包/依赖**（只读，不是 pi 插件，不计入插件数，不可在此删除；`hasPiManifest` 只认 `package.json` 的 `pi` 字段，`keywords` 含 `pi-package` 不算）；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn |
+| GET | `/v1/plugins` | device | android | stable | **主机插件只读清单**：`{host:{agentDir,settingsPackages,extensions,npmPackages,localPackages,counts:{skills,prompts,themes,mcpServers},errors,truncated?},hub:{loaded,extras,source},clientIntegrationPoints}`；字段语义：`settingsPackages` = settings.json `packages[]` 声明的 **pi install 插件**，`extensions` = 本地扩展目录，`localPackages` = 本地包，`npmPackages` = `agentDir/npm/node_modules` 下**未被 settingsPackages 声明**的 **npm 直接装包/依赖**（只读，不是 pi 插件，不计入插件数，不可在此删除；`hasPiManifest` 只认 `package.json` 的 `pi` 字段，`keywords` 含 `pi-package` 不算）；每段 ≤200 条；`hub.loaded` ≡ `/v1/extensions.extensions`；不写任何主机配置、不安装/卸载、不 spawn。**边界：通用 pi 资源只读清单，不是自研插件能力/权限注册表**；不声明 per-plugin 能力/权限/失败语义（插件能力归插件自身）；已退场的 per-plugin 管理路由仍回 `404 no_route` |
 | GET | `/v1/plugins/search?q=<query>` | device | web,android | stable | **服务端已退场（去插件化；契约行冻结保留，路由已删除）** **插件候选搜索**（只查不装）：`q` trim 后 1..200 字、禁控制字符/换行、禁以 `-` 开头；operator 门（同 `pi-model-config-gateway-put`，未授权 cookie → `403 operator_required`）；回 `{query, results:[{source,name,kind,version,description}]}`（`kind` ∈ `npm`/`github`，最多 10 条，npm 源 `npm:<name>`，GitHub 源 `git:github.com/<owner>/<repo>`，`version` 可为 `null`）；npm view / npm search 与 GitHub `git ls-remote --heads` 全部固定 argv 无 shell；结果仅候选，安装必须走确认后的 `POST /v1/plugins/install`；错误 `400 invalid_plugin_query`、`502 plugin_search_failed` |
 | POST | `/v1/plugins/install` | device | web,android | stable | **服务端已退场（去插件化；契约行冻结保留，路由已删除）** **安装插件/扩展**：body `{source}`（仅 `npm:<pkg>[@ver]` 或 GitHub 源 `git:github.com/owner/repo[@ref]` / `https://github.com/owner/repo`；`github:owner/repo` 规范化为 `git:github.com/owner/repo`）；operator 门 + cookie 写需 `x-pi-csrf` + 主机串行；执行 `pi install <source>`（固定 argv、非交互、`PI_CODING_AGENT_DIR=AGENT_DIR`、硬超时）；回 `{ok:true, source, action:"installed"|"already-installed", outputTail, plugins}`（`plugins` 为 `GET /v1/plugins` 全量快照）；错误 `400 invalid_plugin_source`、`409 plugin_operation_busy`、`500 plugin_install_failed` |
 | POST | `/v1/plugins/remove` | device | web,android | stable | **服务端已退场（去插件化；契约行冻结保留，路由已删除）** **卸载已配置插件/扩展**：body `{source}`（源规则同 install，且必须是当前 `settings.json` packages 已配置项，兼容 string 与 `{source}`）；operator 门 + cookie 写需 `x-pi-csrf` + 主机串行；执行 `pi remove <source>`（固定 argv、非交互、`PI_CODING_AGENT_DIR=AGENT_DIR`、硬超时）；回 `{ok:true, source, action:"removed", outputTail, plugins}`；错误 `400 invalid_plugin_source`、`404 plugin_not_installed`、`409 plugin_operation_busy`、`500 plugin_remove_failed` |
@@ -405,6 +405,12 @@ steerable 恒 true 的阴性控制 / 单行逐字节保真）、`test/subagents-
 attach 的会话不 spawn ⇒ 不 mint，插件读不到 `PI_HUB_TOKEN` 时退回 `~/.config/pi-hub/token`（主令牌）。
 **这不是安全边界**（同一 uid 读得到主令牌），用于把会话内插件的误用/泄漏面收窄。
 
+**插件契约读取边界（owner / mailbox）**：owner 指针的读取/判活/锁残骸判定由 `src/plugin-boundary/contracts.mjs` 加载插件
+`pi-session-integrity/core` 契约承担（`CORE_API_VERSION=3` 版本门；缺包/版本不符 fail-open 退到 CLI / 无指针，hub 只读不写锁）；
+mailbox 投递经 `pi-mailbox/contract`（唯一薄调用 `contracts.mjs#sendMailboxMessage`，TTL 10 min 是 hub 唯一附加口径）。
+两份契约包只在 `package.json#devDependencies` 以宽松 `>=` 下限声明（当前 `pi-mailbox >=0.18.0`、`pi-session-integrity >=0.12.0`），
+不随 hub 发布安装，运行期零 npm 依赖；详见 [docs/PLUGIN-BRIDGE.md](PLUGIN-BRIDGE.md)。
+
 **空闲回收与 lease 口径**：保活/回收已简化成两条（插件侧 pi-auto 判活策略已退役，`auto-status.mjs` 不再加载
 `pi-auto-unattended/contract`，hub 自己判 active/inactive；旧 `OFF_IDLE_MS`/`PARKED_GRACE_MS`/`WAITING_GRACE_MS`/
 `STALE_ACTIVE_MS` 已清理；阈值可注入面只剩 `createHubServer({idleMs, reaperIntervalMs})`）：
@@ -421,7 +427,7 @@ attach 的会话不 spawn ⇒ 不 mint，插件读不到 `PI_HUB_TOKEN` 时退�
   由周期 reaper（默认 60s）回收；撞 `MAX_LIVE` 时按 `EVICT_IDLE_MS`（30s）淘汰最久空闲的一个
   （`registry.reap`/`evictIdle` 共用同一 `#isEvictableIdle` 口径，活跃永不入选）。
 - **不再有插件等待件豁免**：`keepAlive`/pending timer/bg/`waiting`/`expectWake` 无限期豁免全部退役；
-  **等待件/租约持有者**仍应周期性 `POST /v1/sessions/:id/lease` 刷新 `lastActivity`（兜底空闲阈值用；
+  **等待件/租约持有者**仍应周期性调**通用会话续租端点** `POST /v1/sessions/:id/lease`（非插件能力，只续 `lastActivity`；
   会话内窄令牌 `PI_HUB_TOKEN` 放行该端点；非 live 会话回 200 `{ok:true,live:false}` 不 spawn）。
 
 ### 离线唤醒入口（`POST /v1/sessions` resume，Q3）
@@ -460,6 +466,13 @@ attach 的会话不 spawn ⇒ 不 mint，插件读不到 `PI_HUB_TOKEN` 时退�
   两个根取自 `src/config.mjs`（`CONFIG_DIR`、`AGENT_DIR`，后者跟 `PI_HUB_AGENT_DIR` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`）。
 
 ### `/v1/plugins` 的边界（只读，不安装）
+
+**它不是自研插件能力/权限注册表**：该端点只做通用 pi 资源只读清单——`host` 段只描述主机 pi 资源
+（`settingsPackages`/`extensions`/`npmPackages`/`localPackages` 与 skills/prompts/themes/mcpServers 计数），`hub` 段只描述 hub 自己的扩展加载状态，
+`clientIntegrationPoints` 只列 hub 通用接缝（`/v1/commands`、`/v1/sessions/:id/ui/:uiId`、`PI_HUB_EXTENSIONS`）。hub 不定义、不存储、不暴露任何
+per-plugin 能力/权限/失败语义（插件的命令经通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传，交互经通用 `ui_request`/`ui_notify`，
+插件能力与失败语义归插件自身）；不得在此端点重新加入 per-plugin 能力/权限注册表字段。已退场的 `/v1/plugins/{search,install,remove}`、
+boot 端点、`/v1/handoff`、`/v1/subagents*` 与 sudo bridge 路由仍回 `404 no_route`（契约条目冻结保留）。
 
 `host.extensions` 描述的是**用户在 `~/.pi/agent/extensions/` 显式声明的条目**，不是「已证明位于 agentDir 内」：
 用户把扩展目录做成指向仓库的 symlink 是 pi 的正常用法，所以这类条目允许 realpath 出界，但会带

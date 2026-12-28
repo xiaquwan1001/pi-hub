@@ -6,7 +6,9 @@
 // - 失败/拒绝路径：unknown / unsupported / invalid_args / prompt_rejected / unknown_session /
 //   invalid_text 都有 resultCode，且不落参数原文；
 // - 阴控：请求参数里的哨兵秘密不出现在审计文件、日志、HTTP 响应、会话 ring / snapshot；
-// - Q4：契约 session-command.sessionToken===false、白名单 sessionTokenAllows 为 false、实网 403。
+// - Q4：契约 commands/session-command.sessionToken===false、白名单 sessionTokenAllows 为 false、实网 403；
+// - 通用命令桥一致性：GET /v1/commands 列出扩展命令 + /command 原样透传，已删除 per-plugin 路由仍 404
+//   no_route，hub 无 per-plugin 专用路由/GUI（静态断言；不新增 per-plugin 端点）。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -317,6 +319,137 @@ try {
     } finally {
       revokeSessionToken("s-q4-audit");
     }
+  }
+
+  // ---------- 通用命令桥一致性：扩展命令可列出/原样透传；无 per-plugin 专用路由/GUI ----------
+  {
+    const readJson = async (res) => {
+      const text = await res.text();
+      try {
+        return { text, body: text ? JSON.parse(text) : null };
+      } catch {
+        return { text, body: null };
+      }
+    };
+
+    // GET /v1/commands：builtin 在前 + 宿主扩展命令原样列出（hub 不裁剪、不附加）
+    const listedRes = await fetch(`${base}/v1/commands`, { headers: { authorization: auth.authorization } });
+    const { text: listedText, body: listed } = await readJson(listedRes);
+    const autoRow = listed?.commands?.find((c) => c.name === "auto");
+    check(
+      "通用命令桥：GET /v1/commands 200 且列出扩展命令 auto（builtin 在前，行字段原样）",
+      listedRes.status === 200 &&
+        listed?.commands?.some((c) => c.source === "builtin") &&
+        autoRow?.source === "extension" &&
+        autoRow?.description === "pi-auto",
+      `${listedRes.status} ${listedText.slice(0, 200)}`,
+    );
+
+    // 已列出的扩展命令原样透传执行（参数不改写）
+    await withSession({}, async (id, session) => {
+      const text = "/auto on --keep  raw";
+      const r = await commandApi(id, { text });
+      const sent = session.calls.find((c) => c.name === "prompt")?.payload?.message;
+      check(
+        "通用命令桥：已列出的扩展命令原样透传执行（/command → pi prompt.message 等于 trimmed 原文）",
+        r.status === 200 && r.body?.source === "extension" && r.body?.command === "auto" && sent === text,
+        `${r.status} ${r.text} sent=${sent}`,
+      );
+    });
+
+    // Q4 回归：GET /v1/commands 与 POST /v1/sessions/:id/command 都维持 sessionToken:false
+    const contract = JSON.parse(fs.readFileSync(path.join(ROOT, "packages/protocol/endpoints.json"), "utf8"));
+    const commandsEp = contract.endpoints.find((e) => e.id === "commands");
+    const commandEp = contract.endpoints.find((e) => e.id === "session-command");
+    check("Q4 回归：契约 commands.sessionToken === false", commandsEp?.sessionToken === false, JSON.stringify(commandsEp?.sessionToken));
+    check("Q4 回归：契约 session-command.sessionToken === false", commandEp?.sessionToken === false, JSON.stringify(commandEp?.sessionToken));
+    check("Q4 回归：白名单不放行 GET /v1/commands", sessionTokenAllows("GET", "/v1/commands") === false);
+    const narrowList = mintSessionToken("s-q4-list");
+    try {
+      const res = await fetch(`${base}/v1/commands`, { headers: { authorization: `Bearer ${narrowList}` } });
+      const { text, body } = await readJson(res);
+      check(
+        "Q4 回归：会话窄令牌 GET /v1/commands ⇒ 403 session_token_forbidden",
+        res.status === 403 && body?.error?.code === "session_token_forbidden",
+        `${res.status} ${text}`,
+      );
+    } finally {
+      revokeSessionToken("s-q4-list");
+    }
+
+    // 已删除的 per-plugin 路由仍 404 no_route（不新增 per-plugin 端点、不恢复 legacy 路由）
+    const removedRoutes = [
+      ["GET", "/v1/plugins/search?q=anything"],
+      ["POST", "/v1/plugins/install", { source: "npm:foo" }],
+      ["POST", "/v1/plugins/remove", { source: "npm:foo" }],
+      ["GET", "/v1/subagents?session=s-any"],
+      ["POST", "/v1/subagents/run-1/steer", { session: "s-any", text: "x" }],
+      ["GET", "/v1/handoff"],
+      ["POST", "/v1/handoff", { from: "s-any", cwd: TMP, brief: "x".repeat(80) }],
+      ["GET", "/v1/ops/boot-list"],
+      ["PUT", "/v1/ops/boot-list", {}],
+      ["GET", `/v1/workspaces/boot-inbox?cwd=${encodeURIComponent(TMP)}`],
+      ["PUT", "/v1/workspaces/boot-inbox", {}],
+      ["POST", "/v1/sessions/s-any/bridge/req-1", { confirmed: true }],
+    ];
+    for (const [method, apiPath, body] of removedRoutes) {
+      const res = await fetch(base + apiPath, {
+        method,
+        headers: { ...auth, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const { text, body: parsed } = await readJson(res);
+      check(
+        `per-plugin 路由退场：${method} ${apiPath} ⇒ 404 no_route`,
+        res.status === 404 && parsed?.error?.code === "no_route",
+        `${res.status} ${text.slice(0, 160)}`,
+      );
+    }
+
+    // 静态门：hub 侧无 per-plugin 专用路由注册、无 per-plugin GUI 模块/消费
+    const serverSrc = fs.readFileSync(path.join(ROOT, "src/server.mjs"), "utf8");
+    const forbiddenServerPaths = [
+      "/v1/plugins/search",
+      "/v1/plugins/install",
+      "/v1/plugins/remove",
+      "/v1/subagents",
+      "/v1/handoff",
+      "/v1/ops/boot-list",
+      "/v1/workspaces/boot-inbox",
+    ];
+    const leftoverRoutes = forbiddenServerPaths.filter(
+      (p) => serverSrc.includes(`url.pathname === "${p}"`) || serverSrc.includes(`url.pathname === '${p}'`),
+    );
+    check(
+      "per-plugin 专用路由：src/server.mjs 不再注册（无 per-plugin 端点）",
+      leftoverRoutes.length === 0 && !/leaf\s*===\s*["']bridge["']/.test(serverSrc),
+      leftoverRoutes.join(","),
+    );
+    const webRoot = path.join(ROOT, "packages/web");
+    const removedGuiModules = ["boot-panel.js", "bridge-request.js", "subagent.js", "model-subagent.js"];
+    const leftoverGui = removedGuiModules.filter((f) => fs.existsSync(path.join(webRoot, f)));
+    check("per-plugin GUI：web 已删除 boot/bridge/subagent 模块", leftoverGui.length === 0, leftoverGui.join(","));
+    const forbiddenWebIds = [
+      "plugins-search",
+      "plugins-install",
+      "plugins-remove",
+      "subagent-steer",
+      "session-bridge-answer",
+      "handoff-capability",
+      "ops-boot-list-get",
+      "ops-boot-list-put",
+      "workspaces-boot-inbox-get",
+      "workspaces-boot-inbox-put",
+    ];
+    const webHits = [];
+    for (const f of fs.readdirSync(webRoot)) {
+      if (!f.endsWith(".js") || f === "protocol.generated.js") continue;
+      const src = fs.readFileSync(path.join(webRoot, f), "utf8");
+      for (const id of forbiddenWebIds) {
+        if (src.includes(`"${id}"`) || src.includes(`'${id}'`)) webHits.push(`${f}:${id}`);
+      }
+    }
+    check("per-plugin GUI/端点：web 非生成物源码不消费退场端点", webHits.length === 0, webHits.join(","));
   }
 
   // ---------- 阴控：哨兵秘密不出现在全部日志/SSE 回放/快照/ring ----------

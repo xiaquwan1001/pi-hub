@@ -6,6 +6,7 @@
 //     `GET /v1/sessions?limit=1|live=1`（受限探活形状，不泄漏会话行）→
 //     `POST /v1/sessions {cwd,clientRequestId}`（201）→ `POST /v1/sessions/:id/prompt`（200）→
 //     `POST /v1/sessions/:id/abort`（200）→ `POST /v1/sessions/:id/lease`（200）；
+//   - 契约对拍：写清单 = 契约 `sessionToken` 布尔（lease:true；commands / session-command / plugins:false）；
 //   - 阴控：宽面端点实网 403 `session_token_forbidden`；`GET /v1/sessions` 对窄令牌只回最小探活形状
 //     （不扫描会话库、不泄漏其它会话的 name/preview/cwd）；`/v1/handoff` 不再被窄令牌放行
 //     （403 session_token_forbidden，且主令牌仍是 404 no_route —— 未恢复 legacy 路由）；令牌撤销后 401。
@@ -134,6 +135,18 @@ const narrow = mintSessionToken("s-source");
 const narrowAuth = { token: narrow };
 
 try {
+  // ---------- 契约对拍：白名单 = 契约 sessionToken 布尔 ----------
+  {
+    const contract = JSON.parse(
+      fs.readFileSync(path.join(path.resolve(import.meta.dirname, ".."), "packages/protocol/endpoints.json"), "utf8"),
+    );
+    const sessionTokenOf = (id) => contract.endpoints.find((e) => e.id === id)?.sessionToken;
+    check("契约对拍：session-lease.sessionToken === true（通用会话续租放行）", sessionTokenOf("session-lease") === true, JSON.stringify(sessionTokenOf("session-lease")));
+    for (const id of ["commands", "session-command", "plugins"]) {
+      check(`契约对拍：${id}.sessionToken === false（Q4 宽面仍禁）`, sessionTokenOf(id) === false, JSON.stringify(sessionTokenOf(id)));
+    }
+  }
+
   // ---------- 白名单正/阴控 ----------
   check("白名单：GET /v1/sessions 放行", sessionTokenAllows("GET", "/v1/sessions") === true);
   check("白名单：POST /v1/sessions 放行", sessionTokenAllows("POST", "/v1/sessions") === true);
