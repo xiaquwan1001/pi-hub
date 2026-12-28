@@ -4873,6 +4873,16 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const dotClassActive = document.querySelector('[data-group-tab="g1"] .group-tab-dot')?.className ?? "";
   const dotDefaultWhenGrouped = Boolean(document.querySelector('[data-group-tab="__all__"] .group-tab-dot'));
+  // J10：隐藏未分组工作区（按钮切换 + 自动切首组 + 持久化 + 恢复）
+  document.querySelector(".group-tab-hide").click();
+  const hideActiveTab = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
+  const hideTabs = [...document.querySelectorAll("#workspace-group-tabs [data-group-tab]")].map((b) => b.dataset.groupTab);
+  const hideCwds = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
+  const hideTogglePressed = document.querySelector(".group-tab-hide")?.getAttribute("aria-pressed") ?? "";
+  const hideStored = localStorage.getItem("pihub.hideUngroupedWorkspaces");
+  document.querySelector(".group-tab-hide").click();
+  const showTabRestored = [...document.querySelectorAll("#workspace-group-tabs [data-group-tab]")].map((b) => b.dataset.groupTab).includes("__all__");
+  document.querySelector('[data-group-tab="__all__"]').click();
 
   state.sessions[0].live = false;
   state.sessions[0].status = "idle";
@@ -4941,7 +4951,7 @@ const SCENARIO_WG_DRAWER = `(async () => {
   drawer.renderDrawer();
   const fallbackActive = document.querySelector("#workspace-group-tabs .group-tab.active")?.dataset.groupTab ?? "";
   const cwdsAfterDelete = [...document.querySelectorAll("#session-list .group-toggle")].map((b) => b.dataset.cwd).sort();
-  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, dotClassUnread, dotOnDefault, dotClassActive, dotDefaultWhenGrouped, groupCwds, pinnedFirstCwd, manageOpened, hasSelectedMore, ctxMenuVisible, ctxItems, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, dragBefore, dragActiveClass, dragAfter, dragStored, allAgainCwds, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
+  return { __wg: "drawer", tabTexts, allCwds, hasUngroupedTab, hasCreateBtn, dotOnGroup, dotClassUnread, dotOnDefault, dotClassActive, dotDefaultWhenGrouped, groupCwds, pinnedFirstCwd, manageOpened, hasSelectedMore, ctxMenuVisible, ctxItems, ctxMenuClosed, createOpened, createTitle, createListAbsent, createClosed, tabsAfterCreate, dragBefore, dragActiveClass, dragAfter, dragStored, allAgainCwds, hideActiveTab, hideTabs, hideCwds, hideTogglePressed, hideStored, showTabRestored, tabsHiddenInSearch, searchCwds, fallbackActive, cwdsAfterDelete };
 })()`;
 
 function wgRenderChecks(obs) {
@@ -4985,6 +4995,13 @@ function wgRenderChecks(obs) {
     r?.tabsHiddenInSearch === true && Array.isArray(r?.searchCwds) && r.searchCwds.join(",") === "/wg/b" &&
       r.fallbackActive === "__all__" && Array.isArray(r?.cwdsAfterDelete) && r.cwdsAfterDelete.join(",") === "/wg/a,/wg/b,/wg/c",
     err(r) || `hidden=${r?.tabsHiddenInSearch} search=${r?.searchCwds} fallback=${r?.fallbackActive} afterDel=${r?.cwdsAfterDelete}`,
+  );
+  add(
+    "场景 WG（J10）：隐藏未分组工作区按钮 → 未分组 tab 消失并自动切到 g1、只显示组成员、持久化 1；再点恢复未分组 tab",
+    r?.hideActiveTab === "g1" && Array.isArray(r?.hideTabs) && !r.hideTabs.includes("__all__") &&
+      Array.isArray(r?.hideCwds) && r.hideCwds.join(",") === "/wg/a,/wg/b" &&
+      r?.hideTogglePressed === "true" && r?.hideStored === "1" && r?.showTabRestored === true,
+    err(r) || `active=${r?.hideActiveTab} tabs=${r?.hideTabs} cwds=${r?.hideCwds} pressed=${r?.hideTogglePressed} stored=${r?.hideStored} restored=${r?.showTabRestored}`,
   );
   return results;
 }

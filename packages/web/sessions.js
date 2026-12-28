@@ -54,14 +54,13 @@ import {
 import {
   cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl, loadMoreWorkspaces,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
-  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, syncRecentActivityAfterLive,
+  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, toggleHideUngroupedWorkspaces, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
 // 偏好/小件实现的转出（actions/dialogs/app 仍从 sessions.js 取同名导出）。
 export {
   cleanupPlaceholderReferences, cycleWorkspaceSortMode, loadMoreWorkspaces, loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs,
   loadWorkspaceSortMode, markNewRow, saveWorkspaceGroups,
 };
-
 // actions.js / dialogs.js / composer.js 仍按老路径从本模块取这三个（跨域不改 import）；
 // 真正的实现在 drawer.js，这里只做转出，别在本文件里再写一份。
 export { applyWorkspaceSortButton, renderDrawer, renderSessionCrumbs, setSubText };
@@ -710,6 +709,7 @@ export function bindSessions() {
   $("workspace-group-tabs").addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest(".group-tab-rename-input")) return;
+    if (target.closest(".group-tab-hide")) { event.stopPropagation(); toggleHideUngroupedWorkspaces(); return; }
     const create = target.closest(".group-tab-create");
     if (create) {
       event.stopPropagation();

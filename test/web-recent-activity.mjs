@@ -368,7 +368,7 @@ const row = (id, cwd, ms, extra = {}) => ({
       /refreshWorkspaceSortStateForCurrentMode\(\)/.test(sessionsSrc) && /reconcileWorkspaceIndex\(/.test(prefSrc));
   check("接线：显式刷新做全量同步（重读本地索引 + 复位分组 tab + 现会话统计/刻度 + 成功提示）",
     /resyncDrawerLocalState\(\);/.test(sessionsSrc) && /export function resyncDrawerLocalState\(/.test(prefSrc) &&
-      /state\.activeWorkspaceGroupTab = resolveGroupTab\(state\.workspaceGroups, ALL_GROUP_TAB\)/.test(prefSrc) &&
+      /state\.activeWorkspaceGroupTab = effectiveGroupTab\(state\.workspaceGroups, ALL_GROUP_TAB, \{ hideUngrouped: state\.hideUngroupedWorkspaces \}\)/.test(prefSrc) &&
       /if \(state\.sessionId\) \{ refreshStats\(\); loadMarks\(state\.sessionId\)/.test(sessionsSrc) &&
       /toast\(t\("sessions\.refreshed"\)/.test(sessionsSrc));
   check("接线：live 帧更新行 updatedAt 并在出现绿色汇报时提升重画",

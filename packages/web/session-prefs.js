@@ -10,7 +10,7 @@ import {
   WORKSPACE_PAGE_SIZE, normalizeWorkspacePath, parsePathList, parseRecentWorkspaces, parseWorkspaceOrder,
   serializePathList, serializeWorkspaceOrder,
 } from "./workspaces.js";
-import { ALL_GROUP_TAB, parseWorkspaceGroups, resolveGroupTab, serializeWorkspaceGroups } from "./workspace-groups.js";
+import { ALL_GROUP_TAB, effectiveGroupTab, parseWorkspaceGroups, serializeWorkspaceGroups } from "./workspace-groups.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { applyWorkspaceSortButton, renderDrawer } from "./drawer.js";
 import { invalidateInteractionOrder } from "./drawer-order.js";
@@ -56,16 +56,34 @@ export function loadWorkspaceInteractionPrefs() {
  */
 export function loadWorkspaceGroupPrefs() {
   state.workspaceGroups = parseWorkspaceGroups(store(STORE_KEYS.workspaceGroups));
+  state.hideUngroupedWorkspaces = store(STORE_KEYS.hideUngroupedWorkspaces) === "1";
   const savedTab = store(STORE_KEYS.activeWorkspaceGroupTab) || ALL_GROUP_TAB;
-  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, savedTab);
+  state.activeWorkspaceGroupTab = effectiveGroupTab(state.workspaceGroups, savedTab, { hideUngrouped: state.hideUngroupedWorkspaces });
   return state.workspaceGroups;
 }
 
 /** 切换当前分组 tab 并落盘（F5 保持选中新建分组/自定义分组）。 */
 export function setActiveWorkspaceGroupTab(tabId) {
-  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tabId || ALL_GROUP_TAB);
+  state.activeWorkspaceGroupTab = effectiveGroupTab(state.workspaceGroups, tabId || ALL_GROUP_TAB, { hideUngrouped: state.hideUngroupedWorkspaces });
   store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
   return state.activeWorkspaceGroupTab;
+}
+
+/** 隐藏/显示未分组工作区并落盘；隐藏时若当前停在未分组 tab，自动切到首个自定义分组。 */
+export function setHideUngroupedWorkspaces(hidden) {
+  state.hideUngroupedWorkspaces = Boolean(hidden);
+  store(STORE_KEYS.hideUngroupedWorkspaces, state.hideUngroupedWorkspaces ? "1" : "0");
+  state.activeWorkspaceGroupTab = effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab, { hideUngrouped: state.hideUngroupedWorkspaces });
+  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
+  return state.hideUngroupedWorkspaces;
+}
+
+/** 切换隐藏未分组工作区并重画抽屉（抽屉分组条功能键的单一接线）。 */
+export function toggleHideUngroupedWorkspaces() {
+  const next = setHideUngroupedWorkspaces(!state.hideUngroupedWorkspaces);
+  invalidateInteractionOrder({ workspace: true, sessions: true });
+  renderDrawer();
+  return next;
 }
 
 /**
@@ -79,7 +97,7 @@ export function resyncDrawerLocalState() {
   loadWorkspaceInteractionPrefs();
   loadPinnedPrefsImpl();
   loadWorkspaceGroupPrefs();
-  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, ALL_GROUP_TAB);
+  state.activeWorkspaceGroupTab = effectiveGroupTab(state.workspaceGroups, ALL_GROUP_TAB, { hideUngrouped: state.hideUngroupedWorkspaces });
   store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
   // 显式刷新 = 展示顺序快照重建提交点。
   invalidateInteractionOrder({ workspace: true, sessions: true });
@@ -89,7 +107,7 @@ export function resyncDrawerLocalState() {
 export function saveWorkspaceGroups(groups) {
   state.workspaceGroups = Array.isArray(groups) ? groups : [];
   store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(state.workspaceGroups));
-  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
+  state.activeWorkspaceGroupTab = effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab, { hideUngrouped: state.hideUngroupedWorkspaces });
   store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
   return state.workspaceGroups;
 }
@@ -139,7 +157,7 @@ function writeWorkspaceIndexes(rec, groups) {
     .map((g) => ({ ...g, paths: (Array.isArray(g?.paths) ? g.paths : []).map(normalizeWorkspacePath).filter((p) => p && kept.has(p)) }));
   state.workspaceGroups = nextGroups;
   store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(nextGroups));
-  state.activeWorkspaceGroupTab = resolveGroupTab(nextGroups, state.activeWorkspaceGroupTab);
+  state.activeWorkspaceGroupTab = effectiveGroupTab(nextGroups, state.activeWorkspaceGroupTab, { hideUngrouped: state.hideUngroupedWorkspaces });
   store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
 }
 
