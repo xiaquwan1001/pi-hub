@@ -311,7 +311,7 @@ const row = (id, cwd, ms, extra = {}) => ({
     replayOrder.join(",") === "/home/x/pi-hub,/home/x/gopeed,/home/x/home,/home/x/.pi/agent/pi-2860-1", replayOrder.join(","));
 
   // 显式刷新全量回放本地状态（bug1）：重读分组/折叠/排序档，并把自定义分组 tab 过滤复位到默认——
-  // 否则用户在自定义 tab 里刷新，别的分组/未分组里 TUI 新开的会话永远看不见（F5 才会复位）。
+  // 否则用户在自定义 tab 里刷新，别的分组/未分组里 TUI 新开的会话永远看不见（F5 则保持上次选中 tab）。
   const { resyncDrawerLocalState } = await mod("session-prefs.js");
   const { state: sharedState } = await mod("state.js");
   mem.clear();
@@ -326,8 +326,33 @@ const row = (id, cwd, ms, extra = {}) => ({
   check("刷新全量回放：重读本地分组/折叠/排序档并复位分组 tab（自定义 tab → 默认）",
     sharedState.workspaceGroups.length === 1 && sharedState.workspaceGroups[0].id === "g-pi" &&
       sharedState.collapsedGroups.join(",") === "/home/x/pi-hub" &&
-      sharedState.workspaceSortMode === "size" && sharedState.activeWorkspaceGroupTab === "__all__",
+      sharedState.workspaceSortMode === "size" && sharedState.activeWorkspaceGroupTab === "__all__" &&
+      mem.get("pihub.activeWorkspaceGroupTab") === "__all__",
     JSON.stringify({ tab: sharedState.activeWorkspaceGroupTab, sort: sharedState.workspaceSortMode }));
+
+  // F5 回放（用户报「新建分组后 F5 分组没了」）：新建分组切到新组 tab 后落盘，重载按存储恢复选中；
+  // 旧数据缺键/坏 id 回落默认，坏实现的「刷新必回 __all__」阴控必须与期望相反。
+  const { loadWorkspaceGroupPrefs, saveWorkspaceGroups, setActiveWorkspaceGroupTab } = await mod("session-prefs.js");
+  mem.clear();
+  sharedState.workspaceGroups = [];
+  sharedState.activeWorkspaceGroupTab = "__all__";
+  saveWorkspaceGroups([{ id: "g-new", name: "新建组", paths: [] }]);
+  setActiveWorkspaceGroupTab("g-new");
+  const savedTab = mem.get("pihub.activeWorkspaceGroupTab");
+  sharedState.workspaceGroups = [];
+  sharedState.activeWorkspaceGroupTab = "__all__";
+  loadWorkspaceGroupPrefs();
+  check("F5 回放：新建分组切到新组 tab 后重载仍选中该组（不回落未分组）",
+    savedTab === "g-new" && sharedState.activeWorkspaceGroupTab === "g-new" &&
+      sharedState.workspaceGroups.length === 1 && sharedState.workspaceGroups[0].name === "新建组",
+    JSON.stringify({ savedTab, tab: sharedState.activeWorkspaceGroupTab, groups: sharedState.workspaceGroups }));
+  check("F5 回放阴控：只认默认 tab（不读持久化键）的坏实现会回落 __all__（与期望相反）",
+    (mem.get("pihub.activeWorkspaceGroupTab") || "__all__") === "g-new" && "__all__" !== "g-new");
+  mem.set("pihub.activeWorkspaceGroupTab", "g-gone");
+  sharedState.activeWorkspaceGroupTab = "__all__";
+  loadWorkspaceGroupPrefs();
+  check("F5 回放：持久化 tab 指向已删分组/坏值时归一回落默认",
+    sharedState.activeWorkspaceGroupTab === "__all__", sharedState.activeWorkspaceGroupTab);
 }
 
 // 接线断言（行为面已在上面验证；这里防刷新/实时/渲染入口被绕过）

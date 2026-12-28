@@ -202,6 +202,13 @@ check("J4 搜索态忽略/隐藏分组 tab",
 check("J5 持久化键与写回单一入口",
   state.includes('workspaceGroups: "pihub.workspaceGroups"') && sessions.includes("loadWorkspaceGroupPrefs()") &&
   sessions.includes("store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(state.workspaceGroups))"));
+check("J8 选中分组 tab 跨 F5 持久化（新建分组/点击 tab 落盘；显式刷新复位并落盘）",
+  state.includes('activeWorkspaceGroupTab: "pihub.activeWorkspaceGroupTab"') &&
+  sessions.includes("store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab)") &&
+  sessions.includes("const savedTab = store(STORE_KEYS.activeWorkspaceGroupTab) || ALL_GROUP_TAB;") &&
+  sessions.includes("setActiveWorkspaceGroupTab(tab.dataset.groupTab ?? \"__all__\")") &&
+  dialogs.includes("setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups))") &&
+  sessions.includes("state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, ALL_GROUP_TAB);\n  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);"));
 check("J6 移动与新建分组弹层接线（无管理列表）+ 气泡菜单删除二次确认 + bindGroupTabMenu + Esc（R1 统一）",
   html.includes('id="btn-group-move"') && html.includes('id="move-group-modal"') &&
   html.includes('id="group-manage-modal"') && !html.includes('id="group-manage-list"') &&
@@ -496,7 +503,7 @@ if (SELFTEST) {
     {
       label: "N4-web 提交：不切新组 tab（D-N4-1）",
       field: "groupDialog",
-      find: "  state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);",
+      find: "  setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups));",
       replace: "",
       expect: "N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
     },

@@ -7202,7 +7202,7 @@ function n4UiChecks(src) {
       gd.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
       gd.includes("mergeWorkspaceList(state.workspaces, local, hidden)") &&
       gd.includes("saveWorkspaceGroups(nextGroups);") &&
-      gd.includes("state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);"),
+      gd.includes("setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups));"),
   );
   add(
     "N4 UI 空名不建组 + 新建弹层显示多选区（open/closeGroupDirPicker）",
@@ -7251,7 +7251,7 @@ if (process.argv.includes("--selftest")) {
       label: "先建组后校验（顺序倒置）",
     },
     { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  if (paths.length) registerLocalWorkspacePaths(paths);\n", ""), label: "删登记本地工作区" },
-    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);\n", ""), label: "删切新组 tab（D-N4-1）" },
+    { field: "groupDialog", needle: "N4 UI 提交写 localWorkspaces", mut: (t) => t.replace("  setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups));\n", ""), label: "删切新组 tab（D-N4-1）" },
     { field: "groupDialog", needle: "N4 UI 空名不建组", mut: (t) => t.replace("if (!name.trim()) return;", "if (!name) return;"), label: "空名守卫只判 null 不 trim" },
     { field: "zh", needle: "N4 UI 冻结 10 键", mut: (t) => t.replace('"drawer.groupBadDir": "不是有效目录：{path}"', '"drawer.groupBadDir": "坏路径：{path}"'), label: "zh 冻键值被改字" },
   ];

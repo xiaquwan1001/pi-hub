@@ -23,6 +23,7 @@ import {
   renameWorkspaceGroup,
 } from "./workspace-groups.js";
 import { renderDrawer, saveWorkspaceGroups } from "./sessions.js";
+import { setActiveWorkspaceGroupTab } from "./session-prefs.js";
 import { invalidateInteractionOrder } from "./drawer-order.js";
 import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
 import {
@@ -442,7 +443,7 @@ export function bindGroupTabMenu() {
 function applyCreatedGroup(nextGroups, paths, input) {
   saveWorkspaceGroups(nextGroups);
   if (paths.length) registerLocalWorkspacePaths(paths);
-  state.activeWorkspaceGroupTab = nextActiveGroupTabAfterCreate(state.workspaceGroups);
+  setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups));
   invalidateInteractionOrder({ workspace: true, sessions: true });
   if (input) input.value = "";
   clearGroupManageError();

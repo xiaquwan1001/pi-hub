@@ -56,13 +56,21 @@ export function loadWorkspaceInteractionPrefs() {
  */
 export function loadWorkspaceGroupPrefs() {
   state.workspaceGroups = parseWorkspaceGroups(store(STORE_KEYS.workspaceGroups));
-  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
+  const savedTab = store(STORE_KEYS.activeWorkspaceGroupTab) || ALL_GROUP_TAB;
+  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, savedTab);
   return state.workspaceGroups;
 }
 
+/** 切换当前分组 tab 并落盘（F5 保持选中新建分组/自定义分组）。 */
+export function setActiveWorkspaceGroupTab(tabId) {
+  state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tabId || ALL_GROUP_TAB);
+  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
+  return state.activeWorkspaceGroupTab;
+}
+
 /**
- * 显式刷新（⟳）的本地状态全量回放：按 F5 首屏同口径重读本地偏好/索引，并把页面级分组 tab 过滤
- * 复位到默认（F5 会复位，但刷新按钮此前保留旧自定义 tab ⇒ 别的分组/未分组里 TUI 新开的会话看不见）。
+ * 显式刷新（⟳）的本地状态全量回放：重读本地偏好/索引，并把页面级分组 tab 过滤复位到默认
+ * （F5 保持上次选中的 tab，但刷新按钮要能看到别的分组/未分组里 TUI 新开的会话）。
  * 只读 localStorage 与内存 state，不碰服务端；调用方随后用 loadSessions() 重拉会话/工作区/live。
  */
 export function resyncDrawerLocalState() {
@@ -72,6 +80,7 @@ export function resyncDrawerLocalState() {
   loadPinnedPrefsImpl();
   loadWorkspaceGroupPrefs();
   state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, ALL_GROUP_TAB);
+  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
   // 显式刷新 = 展示顺序快照重建提交点。
   invalidateInteractionOrder({ workspace: true, sessions: true });
 }
@@ -81,6 +90,7 @@ export function saveWorkspaceGroups(groups) {
   state.workspaceGroups = Array.isArray(groups) ? groups : [];
   store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(state.workspaceGroups));
   state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
+  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
   return state.workspaceGroups;
 }
 
@@ -130,6 +140,7 @@ function writeWorkspaceIndexes(rec, groups) {
   state.workspaceGroups = nextGroups;
   store(STORE_KEYS.workspaceGroups, serializeWorkspaceGroups(nextGroups));
   state.activeWorkspaceGroupTab = resolveGroupTab(nextGroups, state.activeWorkspaceGroupTab);
+  store(STORE_KEYS.activeWorkspaceGroupTab, state.activeWorkspaceGroupTab);
 }
 
 /** 当前所有本地索引快照（prune 与清理共用同一批键）。 */

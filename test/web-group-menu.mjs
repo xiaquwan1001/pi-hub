@@ -141,7 +141,7 @@ function staticChecks(src) {
   );
   add(
     "sessions.js：单击当前自定义组只选中（设 activeWorkspaceGroupTab + renderDrawer），不再开中心管理弹窗；新建按钮只开 createOnly 表单",
-    sessions.includes('state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");') &&
+    sessions.includes('setActiveWorkspaceGroupTab(tab.dataset.groupTab ?? "__all__");') &&
       sessions.includes("openGroupManageDialog({ createOnly: true });") &&
       !sessions.includes('if (next !== "__all__" && next === current)') &&
       !sessions.includes("openGroupManageDialog();"),
@@ -689,7 +689,7 @@ if (!CHILD) {
     {
       label: "点当前组改回开中心管理弹窗（旧形状）",
       file: "sessions.js",
-      find: '    state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    invalidateInteractionOrder({ workspace: true, sessions: true });\n    renderDrawer();',
+      find: '    setActiveWorkspaceGroupTab(tab.dataset.groupTab ?? "__all__");\n    invalidateInteractionOrder({ workspace: true, sessions: true });\n    renderDrawer();',
       replace: '    const next = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");\n    const current = resolveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);\n    if (next !== "__all__" && next === current) {\n      openGroupManageDialog();\n      return;\n    }\n    state.activeWorkspaceGroupTab = next;\n    invalidateInteractionOrder({ workspace: true, sessions: true });\n    renderDrawer();',
     },
     {

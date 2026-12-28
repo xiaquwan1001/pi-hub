@@ -74,6 +74,8 @@ export const STORE_KEYS = {
   pinnedWorkspaces: "pihub.pinnedWorkspaces",
   /** 工作区自定义分组（workspace-groups-r1）：本地偏好 JSON；对齐安卓 prefs workspaceGroups。 */
   workspaceGroups: "pihub.workspaceGroups",
+  /** 当前选中的分组 tab（F5 后保持；新建分组会自动切到该组，刷新回落由显式刷新重置）。 */
+  activeWorkspaceGroupTab: "pihub.activeWorkspaceGroupTab",
   /** 排队改序/切 kind 的丢失面警告已确认「不再提示」（queue-reorder-r1 Stage 2）。 */
   queueReorderWarned: "pihub.queueReorderWarned",
   /** 主机证书指纹（T7/L3-2，shell-tls-pin.js）：host → pin 列表 JSON；启动时推给薄壳 `setTlsPins`（无桥忽略）。 */
@@ -221,7 +223,7 @@ export const state = {
    * 从 [STORE_KEYS.workspaceGroups] 读入，坏值由 workspace-groups.js#parseWorkspaceGroups 归一化回空表。
    */
   workspaceGroups: [],
-  /** 当前抽屉选中的分组 tab（内存态，不持久化；刷新回 `__all__`）。 */
+  /** 当前抽屉选中的分组 tab（本地偏好持久化：F5 保持，显式刷新复位到 `__all__`）。 */
   activeWorkspaceGroupTab: "__all__",
   /**
    * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，

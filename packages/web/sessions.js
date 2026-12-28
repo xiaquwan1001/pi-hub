@@ -54,7 +54,7 @@ import {
 import {
   cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl, loadMoreWorkspaces,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
-  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, syncRecentActivityAfterLive,
+  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
 // 偏好/小件实现的转出（actions/dialogs/app 仍从 sessions.js 取同名导出）。
 export {
@@ -717,7 +717,7 @@ export function bindSessions() {
     const tab = target.closest("[data-group-tab]");
     if (!tab) return;
     event.stopPropagation();
-    state.activeWorkspaceGroupTab = resolveGroupTab(state.workspaceGroups, tab.dataset.groupTab ?? "__all__");
+    setActiveWorkspaceGroupTab(tab.dataset.groupTab ?? "__all__");
     invalidateInteractionOrder({ workspace: true, sessions: true });
     renderDrawer();
   });
