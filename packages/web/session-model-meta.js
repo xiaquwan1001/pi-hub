@@ -7,7 +7,7 @@ import { api, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { t, tError } from "./i18n.js";
 import { shellUiActive } from "./platform-shell.js";
-import { clearModelChoice, explicitModel, switchLiveModel, waitForModel } from "./session-model-choice.js";
+import { clearModelChoice, explicitModel, modelChangeFor, switchLiveModel, waitForModel } from "./session-model-choice.js";
 import {
   defaultModelOptionLabel, defaultThinkingOptionLabel, matchModelValue, modelValueCandidates,
   pickSessionModel, resolveDefaultModel, thinkingLevelLabel,
