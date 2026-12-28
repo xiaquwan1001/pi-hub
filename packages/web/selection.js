@@ -14,7 +14,7 @@ import { rememberRecentSession } from "./drawer-order.js";
 import { loadSessions } from "./sessions.js";
 import { resetToEmptyView } from "./session-delete.js";
 import { historyPageQuery } from "./model-view.js";
-import { normalizeWorkspacePath } from "./model.js";
+import { firstUserTextFromItems, normalizeWorkspacePath } from "./model.js";
 import { draftStorageKey } from "./compose.js";
 import { dropDraftAttachments } from "./composer.js";
 import { endpointPath } from "./protocol-path.js";
@@ -243,7 +243,9 @@ export function shareSelectedTurns() {
     toast(t("selection.noTurnSelected"));
     return;
   }
-  const title = turnShareTitle($("session-title")?.textContent ?? state.session?.name ?? "");
+  const shareRow = state.sessions.find((r) => r?.id === state.sessionId) ?? state.session;
+  const preview = [shareRow?.preview, shareRow?.firstUserText, firstUserTextFromItems(state.items)].find((v) => typeof v === "string" && v.trim()) ?? "";
+  const title = turnShareTitle(sessionShareTitle({ ...(shareRow ?? {}), preview }));
   openSharePreview(buildTurnShareMarkdown(title, state.items, keys));
 }
 

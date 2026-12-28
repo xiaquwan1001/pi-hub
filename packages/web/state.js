@@ -296,7 +296,7 @@ export const state = {
    * 当前会话是否「只读打开中」（peek-mode-r1：`detail` 说不能连 /events）。
    * 发送成功（服务端 `claimed:true`）时据此决定要不要弹「已接管」—— 已经实时/桌面 attach 时不弹。
    */
-  peeking: false, attachReadOnly: false,
+  peeking: false, attachReadOnly: false, peek: null,
   /**
    * 桌面 owner attach 且服务端快照 `session.relay.connected===true && ops` 含 `"rewind"`：
    * 回退/编辑可跳过客户端前置 abort（owner handler 自己 abort+waitIdle），直接 `/tree`。

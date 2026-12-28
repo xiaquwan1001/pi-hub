@@ -688,7 +688,7 @@ export {
   formatDuration,
   thinkingLevelLabel,
   toolStateText,
-  sessionTitle,
+  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems,
   formatContextWindow,
   formatTurnSeconds,
   formatTokens,
@@ -751,7 +751,7 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
-export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
+export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionRuntimeStatus, sessionRuntimeView, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
   greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, orderInteractionGroupRows,
   reconcileWorkspaceIndex, refreshWorkspaceSortState,
   PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";

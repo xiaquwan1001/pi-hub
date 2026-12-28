@@ -5,17 +5,17 @@ import { canShareFiles, hasShellShareFile, shareFailureKey, shareFile } from "./
 import { confirmDialog } from "./confirm-dialog.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { api, showError, stopLease, stopStream, toast } from "./net.js";
-import { applyPeek, closeAttachmentOverlays, loadSessions, openSession, renderDrawer, renderSessionCrumbs, setSubText } from "./sessions.js";
+import { applyPeek, closeAttachmentOverlays, loadSessions, openSession, renderDrawer, renderSessionCrumbs, renderSessionTopbar, setSubText } from "./sessions.js";
 import { explicitModel, waitForModel } from "./session-model-choice.js";
 import { resetSessionModelUi, restoreRewindModel, setModelSelectorsExpanded } from "./session-model-meta.js";
 import { autosize, dropDraftAttachments, hideSlash, saveDraft, setStreamingUi, switchDraft } from "./composer.js";
 import { clearAgentBadge, reclaimSessionSlot, refreshLiveSettings } from "./panels.js";
 import { draftCwdOfKey, draftKeyOf, draftStorageKey } from "./compose.js";
-import { historyPageQuery, oldestEntryId, sessionTitle } from "./model.js";
+import { firstUserTextFromItems, historyPageQuery, oldestEntryId, sessionTitle } from "./model.js";
 import { sessionResumeInfoText } from "./model-format.js";
 import { planLiveEntryIds } from "./rewind-pending.js";
 import { planRewindEditorFill } from "./rewind-points.js";
-import { historyTsFloor, workspaceHeader } from "./model-view.js";
+import { historyTsFloor } from "./model-view.js";
 import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, renderUsagePie, saveHistoryCache } from "./timeline.js";
 import { renderMessages } from "./messages.js";
 import { clearFoldMemory } from "./fold-memory.js";
@@ -29,7 +29,7 @@ import { composerPanelItems } from "./model-composer-panel.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { mergeWorkspaceList, parsePathList, serializePathList } from "./workspaces.js";
 import { t } from "./i18n.js";
-import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
+import { shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
 let closeAnchoredMenu, sessionMenuTarget, setSidebarCollapsed, showDrawer, closeDrawer;
 
@@ -303,7 +303,7 @@ export async function shareSession(id = state.sessionId, format = "html") {
   try {
     const { blob, name } = await fetchExport(id, format);
     const row = state.sessions.find((s) => s.id === id);
-    const title = row?.name || sessionTitle(id === state.sessionId ? state.session : null, id);
+    const title = sessionTitle(row ?? (id === state.sessionId ? state.session : null), id === state.sessionId ? firstUserTextFromItems(state.items) : "");
     const file = new File([blob], name, { type: exportFileType(blob, format) });
     if (canShareFiles([file])) {
       // 薄壳桥回 ok:false 时按 reason 给可见失败提示（同一次不重复弹两个错）
@@ -449,8 +449,7 @@ export function resetNewDraft(cwd) {
   // 薄壳新会话草稿也是「无消息」：重画以落到欢迎态（旧原生 EmptyState 口径）；浏览器维持原空区。
   if (shellUiActive()) renderMessages();
   else $("messages").textContent = "";
-  $("session-title").textContent = workspaceHeader(cwd, null).name;
-  $("session-title").title = cwd;
+  renderSessionTopbar();
   setSubText("");
   renderSessionCrumbs();
   setStreamingUi(false);
@@ -630,8 +629,9 @@ export async function resetSessionView() {
   state.usage = null;
   store(STORE_KEYS.session, "");
   $("messages").textContent = "";
-  $("session-title").textContent = shellDisplayTitle("pi hub");
-  $("session-title").title = "";
+  state.peek = null;
+  const peekNote = $("peek-note"); if (peekNote) { peekNote.textContent = ""; peekNote.hidden = true; }
+  renderSessionTopbar();
   setSubText("");
   renderSessionCrumbs();
   setStreamingUi(false);
@@ -653,8 +653,8 @@ export async function renameSession(id = state.sessionId) {
   try {
     await api(endpointPath("session-name", { id }), { method: "POST", body: { name } });
     if (id === state.sessionId) {
-      $("session-title").textContent = name;
       if (state.session) state.session.name = name;
+      renderSessionTopbar();
     }
     await loadSessions().catch(() => {});
   } catch (err) {

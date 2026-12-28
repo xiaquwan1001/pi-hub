@@ -50,18 +50,56 @@ export function toolStateText(tool, now = Date.now()) {
   return t("modelFormat.toolQueued");
 }
 
-/**
- * 会话标题：`name` → `cwd` 的目录名 → 短 id（8 字符）。
- * 以前直接拿 `sessionId` 当标题，顶栏整行就是一条 UUID（用户截图实测）；完整值放 title 属性。
- */
-export function sessionTitle(session, fallbackId = "") {
+/** 顶栏会话标题的截断上限（首次用户发言摘要；含省略号）。 */
+export const SESSION_TITLE_SNIPPET_MAX = 16;
+
+/** 插件的 `【pi:<source>[:<kind>]】` 注入标签（handoff kickoff 等）；标题取用户侧正文，不展示标签。 */
+const LEADING_NOTIFY_TAG_RE = /^\s*【pi:[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?】\s*/;
+
+/** 首次用户侧发言 → 顶栏标题摘要：首行、压空白、去插件标签、超长截断加省略号。 */
+export function sessionTitleSnippet(raw, maxChars = SESSION_TITLE_SNIPPET_MAX) {
+  const line = String(raw ?? "").replace(/\r\n?/g, "\n").split("\n").map((s) => s.trim()).find(Boolean) ?? "";
+  const body = line.replace(LEADING_NOTIFY_TAG_RE, "").trim() || line;
+  const text = body.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : SESSION_TITLE_SNIPPET_MAX;
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** 渲染项里第一条用户侧发言（跳过 custom_message 注入条；空正文忽略）。 */
+export function firstUserTextFromItems(items) {
+  for (const item of Array.isArray(items) ? items : []) {
+    if (item?.role !== "user" || item.messageType === "custom_message") continue;
+    const text = String(item.text ?? "").trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+/** 会话标题的完整来源文案（标题 hover 用；不截断）。 */
+export function sessionTitleFull(session, firstUserText = "") {
   const name = String(session?.name ?? "").trim();
   if (name) return name;
-  const cwd = String(session?.cwd ?? "").replace(/[/\\]+$/, "");
-  const base = cwd.split(/[/\\]/).pop()?.trim();
-  if (base) return base;
-  const id = String(session?.sessionId ?? fallbackId ?? "");
-  return id ? id.slice(0, 8) : "pi hub";
+  for (const raw of [session?.preview, session?.firstUserText, firstUserText]) {
+    const line = String(raw ?? "").replace(/\r\n?/g, "\n").split("\n").map((s) => s.trim()).find(Boolean) ?? "";
+    const body = line.replace(LEADING_NOTIFY_TAG_RE, "").trim() || line;
+    if (body) return body.replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
+/**
+ * 顶栏会话标题：显式 `name` 优先；否则用会话首次用户侧发言摘要（preview / firstUserText / items 首条用户消息）；
+ * 空草稿/空会话回落到占位 `pi hub`。不再用工作目录名或短 id（用户要求：去掉工作路径标题）。
+ */
+export function sessionTitle(session, firstUserText = "") {
+  const name = String(session?.name ?? "").trim();
+  if (name) return name;
+  for (const raw of [session?.preview, session?.firstUserText, firstUserText]) {
+    const text = sessionTitleSnippet(raw);
+    if (text) return text;
+  }
+  return "pi hub";
 }
 
 /**

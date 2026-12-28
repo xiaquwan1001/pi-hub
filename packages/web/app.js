@@ -51,6 +51,8 @@ export function handleEvent(ev) {
         state.sessionRowMissing = false;
         sessions.loadSessions().catch(() => {});
       }
+      // 首次用户侧发言到达（流式回显/attach 回显）⇒ 顶栏标题从占位/旧摘要更新为这句摘要。
+      sessions.renderSessionTopbar();
       break;
     }
     case "assistant_start": {
@@ -129,15 +131,14 @@ export function handleEvent(ev) {
       break;
     case "status": {
       const busy = ev.status === "starting" || ev.status === "running" || ev.status === "thinking" || ev.status === "compacting" || ev.isStreaming === true || ev.isCompacting === true;
-      net.setConn(busy ? "busy" : "", busy ? t("app.statusBusy", { status: ev.status }) : t("app.statusIdle"));
       composer.setStreamingUi(busy); if (!busy) actions.notifyStreamSettled(); // 细粒度：只 patch 当前会话行徽标 + 所属组头蓝转圈（不整表重拉）
       sessions.applyLocalLiveStatus({ id: state.sessionId, status: ev.status ?? (busy ? "running" : "idle"), streaming: busy, compacting: ev.isCompacting === true });
       break;
     }
     case "session_renamed": {
       if (ev.name) {
-        $("session-title").textContent = ev.name;
         if (state.session) state.session.name = ev.name;
+        sessions.renderSessionTopbar();
       }
       sessions.loadSessions().catch(() => {});
       break;
