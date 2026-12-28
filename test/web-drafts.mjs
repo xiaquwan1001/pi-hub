@@ -77,12 +77,17 @@ const FETCH_STUB = `
   const realFetch = window.fetch.bind(window);
   let __stubNewSeq = 0;
   let delayedCommands = null;
+  let delayedModel = null;
   const sessionPosts = [];
   window.fetch = (input, init) => {
     const url = typeof input === "string" ? input : String(input && input.url);
     const method = (init && init.method) || "GET";
     if (url === "/v1/commands" && delayedCommands) return delayedCommands.promise;
     if (method === "POST" && url.startsWith("/v1/sessions")) sessionPosts.push(decodeURIComponent(url));
+    if (method === "POST" && url.endsWith("/model") && delayedModel) {
+      delayedModel.started?.();
+      return delayedModel.promise;
+    }
     const json = (body, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
     if (url.includes("/v1/workspace?") && (url.includes("tmp%2Fproj") || url.includes("/tmp/proj"))) {
       return json({ exists: true, isDir: true, path: "/tmp/proj" });
@@ -279,8 +284,18 @@ const PAGE_CHECK = `(async () => {
   // 首次发送才建服务端会话：恰好 1 次 POST /v1/sessions（带草稿 cwd + 无会话时选的模型）+ 1 次 prompt
   const modelSelect = document.getElementById("model-select");
   modelSelect.append(new Option("prov/m1", "prov/m1"));
-  modelSelect.value = "prov/m1";
-  modelSelect.dispatchEvent(new Event("change"));
+  const pick = (value) => {
+    modelSelect.value = value;
+    modelSelect.dispatchEvent(new Event("change"));
+  };
+  pick("prov/m1");
+  pick("");
+  check("草稿切回默认：清掉之前的模型选择", state.pendingModel === "");
+  pick("prov/m1");
+  actions.resetNewDraft("/tmp/other");
+  check("工作区 B 不继承 A 的首发模型", state.pendingModel === "" && modelSelect.value === "");
+  actions.resetNewDraft("/tmp/proj");
+  check("切回原草稿：选择和首发参数一致", state.pendingModel === "prov/m1" && modelSelect.value === state.pendingModel);
   window.__newSessionPosts = 0;
   window.__newSessionBodies = [];
   window.__promptPosts = 0;
@@ -303,12 +318,49 @@ const PAGE_CHECK = `(async () => {
       state.pendingModel === "",
   );
 
+  // 先建后发（空会话已有 id）：切换模型的 POST 还没完成就发送，不能抢跑到旧模型。
+  for (const status of [200, 400]) {
+    await sess.openSession("s:A");
+    state.commands = [];
+    sessionPosts.length = 0;
+    delayedModel = Promise.withResolvers();
+    pick("prov/m1");
+    type("切换后立即发送");
+    const sending = composer.send();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    check("先建后发：等模型切换确认 " + status, sessionPosts.join() === "/v1/sessions/s:A/model" && input.value === "切换后立即发送");
+    delayedModel.resolve(new Response(JSON.stringify(status === 200 ? { model: "m1" } : { error: { message: "unavailable" } }), { status }));
+    await sending;
+    delayedModel = null;
+    if (status === 200) check("切换成功才发一次 prompt", sessionPosts.join() === "/v1/sessions/s:A/model,/v1/sessions/s:A/prompt");
+    else check("切换失败：不向旧模型投递，保留原文", sessionPosts.length === 1 && input.value === "切换后立即发送");
+  }
+  modelSelect.append(new Option("other/m2", "other/m2"));
+  delayedModel = Promise.withResolvers();
+  sessionPosts.length = 0;
+  pick("prov/m1");
+  pick("other/m2");
+  type("连续切换");
+  const queuedSend = composer.send();
+  check("快速连选：第二次切换不能与第一次并发", sessionPosts.length === 1);
+  const firstModel = delayedModel;
+  delayedModel = Promise.withResolvers();
+  const secondStarted = Promise.withResolvers();
+  delayedModel.started = secondStarted.resolve;
+  firstModel.resolve(new Response("{}"));
+  await Promise.race([secondStarted.promise, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  check("快速连选：最后一次确认前不发消息", sessionPosts.join() === "/v1/sessions/s:A/model,/v1/sessions/s:A/model");
+  delayedModel.resolve(new Response("{}"));
+  await queuedSend;
+  delayedModel = null;
+  check("快速连选：最终选项生效后只发送一次", modelSelect.value === "other/m2" && sessionPosts.length === 3 && sessionPosts[2] === "/v1/sessions/s:A/prompt");
   // 6c) dup-session-send-r1：并发 ensureSession 共享同一个 POST /v1/sessions；
   //     并发两次 send()（连点发送/连按 Enter）只发 1 次 POST /v1/sessions + 1 次 prompt。
   await actions.newSessionIn("/tmp/proj");
   window.__newSessionPosts = 0;
   window.__newSessionBodies = [];
   window.__promptPosts = 0;
+  check("新草稿不假选上个会话的模型（否则重选同一项不触发 change）", modelSelect.value === "" && state.pendingModel === "");
   const [ensuredA, ensuredB] = await Promise.all([composer.ensureSession(), composer.ensureSession()]);
   check(
     "并发 ensureSession：只 1 次 POST /v1/sessions、两个调用拿到同一 id、带非空 clientRequestId",

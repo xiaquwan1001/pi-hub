@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// 新会话带 provider/id：模拟 pi 启动时选回默认模型，核对真正执行首条 prompt 的模型，而非只看 argv/快照。
+import { tempDir, writeSessionFixture } from "./_isolate.mjs";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const cwd = tempDir("workspace");
+const log = path.join(cwd, "rpc.jsonl");
+process.env.PI_HUB_AGENT_DIR = tempDir("agent");
+process.env.PI_HUB_EXTRA_SESSION_DIRS = "";
+process.env.PI_HUB_PI_BIN = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
+process.env.FAKE_PI_MODEL_LOG = log;
+process.env.PI_HUB_WEB = "off";
+const { createHubServer } = await import("../src/server.mjs");
+const hub = createHubServer();
+const { port } = await hub.listen({ host: "127.0.0.1", port: 0 });
+const post = (suffix, body) => fetch(`http://127.0.0.1:${port}/v1/sessions${suffix}`, {
+  method: "POST", headers: { authorization: `Bearer ${hub.token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+});
+const trace = () => fs.readFileSync(log, "utf8").trim().split("\n").map((s) => JSON.parse(s));
+const selected = { provider: "chosen", id: "group/model" };
+const fallback = { provider: "default", id: selected.id };
+try {
+  for (const [model, expected, switches] of [
+    ["chosen/group/model", selected, 1], // 同名不同 provider；id 内的 / 不能丢
+    ["default/group/model", fallback, 0],
+    ["group-model-alias", fallback, 0],
+    [undefined, fallback, 0],
+  ]) {
+    fs.writeFileSync(log, "");
+    const response = await post("", { cwd, model });
+    assert.equal(response.status, 201);
+    const { session } = await response.json();
+    assert.equal((await post(`/${session.id}/prompt`, { text: "first" })).status, 200);
+    const calls = trace();
+    assert.deepEqual(calls.filter((c) => c.type === "prompt").map((c) => c.model), [expected]);
+    assert.deepEqual(session.model, expected);
+    assert.equal(calls.filter((c) => c.type === "set_model").length, switches);
+    hub.registry.get(session.id).stop();
+  }
+  // 已有会话恢复时保持原模型，不拿建会话的 model 覆盖它。
+  const resumeId = "0a3c7af5-27a0-4c3a-9c95-abb16df9292e";
+  writeSessionFixture(resumeId, cwd);
+  fs.writeFileSync(log, "");
+  const resumed = await post("", { cwd, id: resumeId, model: "chosen/group/model" });
+  assert.equal(resumed.status, 201);
+  assert.equal(hub.registry.get(resumeId).model, null);
+  assert.equal(trace().some((c) => c.type === "set_model"), false);
+  hub.registry.get(resumeId).stop();
+  // registry 在 start 完成前就可见；直接并发投递也不能越过模型确认。
+  fs.writeFileSync(log, "");
+  const { LiveSession } = await import("../src/pi-session.mjs");
+  const starting = new LiveSession({ id: "starting", cwd, model: "chosen/group/model", noToken: true });
+  try {
+    await Promise.all([starting.start(), starting.command("prompt", { message: "first" })]);
+    assert.deepEqual(trace().find((c) => c.type === "prompt").model, selected);
+  } finally {
+    starting.stop();
+  }
+  // 即便 set_model 返回成功，get_state 仍然不对也不得放行；失败不污染同键重试。
+  fs.writeFileSync(log, "");
+  const retry = { cwd, model: "chosen/group/model", clientRequestId: "retry" };
+  process.env.FAKE_PI_IGNORE_MODEL = "1";
+  const failed = await post("", retry);
+  assert.equal(failed.status, 400);
+  assert.equal(hub.registry.list().length, 0);
+  assert.equal(trace().filter((c) => c.type === "prompt").length, 0);
+  delete process.env.FAKE_PI_IGNORE_MODEL;
+  assert.equal((await post("", retry)).status, 201);
+  console.log("FIRST-TURN-MODEL: OK (override / matched / alias / default / resume / concurrent / mismatch / retry)");
+} finally {
+  await hub.close();
+}

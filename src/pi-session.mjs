@@ -258,9 +258,9 @@ export class LiveSession {
     /** 落盘解析超时 / 重试间隔（构造可覆盖，仅供测试缩短等待）。 */
     this.userEntryIdTimeoutMs = Number.isFinite(opts.userEntryIdTimeoutMs) ? opts.userEntryIdTimeoutMs : USER_ENTRY_ID_TIMEOUT_MS;
     this.userEntryIdRetryMs = Number.isFinite(opts.userEntryIdRetryMs) ? opts.userEntryIdRetryMs : USER_ENTRY_ID_RETRY_MS;
-    /** readiness 是否已完成（get_state 返回）。 */
+    /** 启动状态和创建时的模型选择是否已确认。 */
     this.ready = false;
-    /** @type {Promise<boolean>|null} */
+    /** @type {Promise<LiveSession>|null} */
     this.readiness = null;
     this.state = { status: "starting", isStreaming: false, isCompacting: false, sessionFile: null, sessionName: this.name, model: null, messageCount: 0 };
     this.onClose = null;
@@ -298,7 +298,12 @@ export class LiveSession {
     throw err;
   }
 
-  async start() {
+  start() {
+    this.readiness = this.#start();
+    return this.readiness;
+  }
+
+  async #start() {
     // spawn 前先问一次指针：桌面 TUI 正开着这份会话时提前 409，而不是起一个写者去写坏文件。
     this.#assertOwnerFree();
     // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
@@ -352,7 +357,7 @@ export class LiveSession {
 
     let state = null;
     try {
-      state = await this.command("get_state");
+      state = await this.#initialState();
     } catch (err) {
       const detail = this.stderrTail.slice(-3).join(" | ");
       this.#shutdown("start_failed");
@@ -379,6 +384,25 @@ export class LiveSession {
     this.ready = true;
     this.emit({ type: "ready", session: this.snapshot() });
     return this;
+  }
+
+  /** --model 是启动参数，不是生效确认。创建时指定的模型必须在 ready/首条 prompt 前兑现。 */
+  async #initialState() {
+    const requested = this.model;
+    const state = await this.command("get_state");
+    // 只拆首个 /（id 本身可含 /）；续会话、默认模型和裸 CLI 模式仍交给 pi 解析。
+    const slash = requested?.indexOf("/") ?? -1;
+    if (this.sessionFile || slash <= 0 || slash === requested.length - 1) return state;
+    const provider = requested.slice(0, slash);
+    const modelId = requested.slice(slash + 1);
+    const matches = (model) => model === requested || (model?.provider === provider && model?.id === modelId);
+    if (matches(state?.model)) return state;
+
+    this.sessionFile = resolveSessionFile(this.cwd, state?.sessionFile);
+    await this.command("set_model", { provider, modelId });
+    const confirmed = await this.command("get_state");
+    if (!matches(confirmed?.model)) throw new Error(`pi did not activate requested model: ${requested}`);
+    return confirmed;
   }
 
   /**
@@ -655,6 +679,10 @@ export class LiveSession {
 
   /** 发命令并等对应 response（写会话的命令先做一次 owner 冲突检查，活着的主人 ⇒ 409 session_locked）。 */
   command(type, payload = {}, { timeoutMs = CMD_TIMEOUT_MS } = {}) {
+    // registry 在 start 完成前就登记了会话；并发请求也不能绕过上面的模型确认。
+    if (type === "prompt" && !this.ready && this.readiness) {
+      return this.readiness.then(() => this.command(type, payload, { timeoutMs }));
+    }
     if (!READ_ONLY_COMMANDS.has(type)) this.#assertOwnerFree();
     const id = `c${++this.cmdSeq}`;
     this.#write({ id, type, ...payload });
