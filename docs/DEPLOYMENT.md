@@ -1,8 +1,8 @@
 # 手工部署（systemd 用户单元 · T10/M2 最小化安装）
 
 > maintenance-slim-r2 T5 + T10/M2（D8 §2 窄修订 / D17）：
-> - **hub 不调用任何 `systemctl`/`loginctl` 变更命令**（`daemon-reload` / `enable` / `start` / `stop` / `restart` /
->   `enable-linger` 全部保持冻结；旧自动化行为在显式开关 `PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1` 之后）。
+> - 默认不代管用户服务，**仅显式 `pi-hub update` 装包成功后可重启已装单元**。安装、卸载及独立的
+>   `start/stop/restart` 命令仍不变更 systemd 服务（旧自动化行为需显式 `PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1`）。
 > - `pi-hub install` 默认只写 own config（`~/.config/pi-hub/hub.env` 0600 / TOTP / TLS / settings 迁移）并打印
 >   渲染好的 unit 正文；**加 `--write-unit` 才把单个 `pi-hub.service`（0644）写进 `~/.config/systemd/user/`**，
 >   仍然零 `systemctl`。目标已存在且内容不同**默认不覆盖**，写 `pi-hub.service.new` + 打印 diff。
@@ -80,9 +80,11 @@ systemctl --user enable --now pi-hub.service
 ## 4. 启动/停止/升级/回滚边界
 
 - 基本 CLI 保留：`pi-hub start` / `stop` / `status` / `web` / `token`（可操作本进程/临时实例）。
-- 已装 systemd 单元时，**启停/重启 unit 由你手工执行** `systemctl --user start|stop|restart pi-hub`；
-  hub CLI 不再自动调用 `systemctl --user` 变更共享 user 服务（只保留只读探测，用于归属判断与 `status`）。
-- **升级**：`pi-hub update --yes --no-restart` 装包 → `pi-hub install --write-unit`（刷新 hub.env/settings，
+- 已装 systemd 单元时，日常启停/重启用 `systemctl --user start|stop|restart pi-hub`。
+- **升级**：`pi-hub update` 确认、装包、核对 PATH 后，对已装单元执行一次 `systemctl --user restart pi-hub`
+  （自定义名取 `PI_HUB_UNIT_NAME`），再等 `/v1/health` 确认运行版本。失败时不会另起后台进程。
+  显式 `--port` / `--host` 只针对临时实例；前门模式不重启单实例。
+- **需先合并部署配置时**：`pi-hub update --yes --no-restart` 装包 → `pi-hub install --write-unit`（刷新 hub.env/settings，
   unit 模板若变了只写 `pi-hub.service.new`，不覆盖你改过的旧 unit）→ 手工 `systemctl --user restart pi-hub`。
   升级后看 `pi-hub status` 的版本/随附组件读数。
 - **回滚**：`npm i -g pi-hub-server@<old-version>` → 手工 `systemctl --user restart pi-hub`。`hub.env` 与 unit 不含
@@ -108,7 +110,7 @@ pi-hub uninstall --purge            # 只删 own config：hub.env / update-cache
 
 ## 6. 冒烟与安全默认
 
-- 单测（假 `systemctl`/`loginctl` + 临时 HOME/XDG/config）：`node test/install.mjs`（gate 内）。
+- 单测（假 `systemctl`/`loginctl` + 临时 HOME/XDG/config）：`node test/install.mjs`、`node test/cli-serve.mjs`（含升级重启）。
 - 真 systemd 冒烟（**只有显式** `PI_HUB_REAL_SYSTEMD=1` 才跑）：`bash scripts/systemd-smoke.sh`
   ——临时单元名 `pi-hub-smoke-<pid>-<rand>` + 临时 `PI_HUB_CONFIG_DIR` + 随机端口 + `trap` 清理；
   它用 `install --write-unit` 写临时 unit，再由脚本自己 `systemctl --user` 启停临时单元；

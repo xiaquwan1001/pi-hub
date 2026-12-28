@@ -31,9 +31,8 @@
 | 新 CLI + 旧 hub API | 全局 CLI 已升级，进程是旧的 | CLI 调了不存在的路由 → `404 no_route`；字段缺失 → 客户端显示 `?` | `installedVersion` / `versionSkew`，`pi-hub status` 打印「进程 vX ≠ 磁盘 vY」 |
 | 旧 CLI + 新 API | 少见（PATH 里是旧 prefix） | 新字段被忽略（只增字段，老客户端安全） | 同上，方向相反也报 |
 
-蓝绿 / 前门（`scripts/hotupdate/switch.sh`，`pi-hub-front`）与 systemd 用户单元安装/重启自
-maintenance-slim-r2 T5 起**冻结**（默认停用/不再由 hub 管理共享 user 服务；手工 unit 模板见
-[DEPLOYMENT.md](DEPLOYMENT.md)）。版本错配可见性仍是本层保留能力（`installedVersion` /
+蓝绿 / 前门（`scripts/hotupdate/switch.sh`，`pi-hub-front`）与 systemd 用户单元自动部署默认冻结。
+显式 `pi-hub update` 装包后可重启已有单元，见 [部署说明](DEPLOYMENT.md)。版本错配可见性仍是本层保留能力（`installedVersion` /
 `versionSkew` / `webAssetsVersion` / `webAssetsSkew` 字段与展示口径不变）。
 
 ### 1.1 `/v1/health` 新增字段（只增，老客户端忽略未知字段）
@@ -63,8 +62,8 @@ maintenance-slim-r2 T5 起**冻结**（默认停用/不再由 hub 管理共享 u
 
 ## 2 R2：restart / stop 的二次确认协议
 
-> T5 冻结边界：`pi-hub install/uninstall` 不再写 unit / 不再调 `systemctl --user`；已手工装的系统 user
-> 单元由你手工 `systemctl --user start|stop|restart`。`POST /v1/admin/restart` 只做进程内 reexec，
+> T5 冻结边界：`pi-hub install/uninstall` 不变更服务状态；独立启停、重启仍手工执行
+> `systemctl --user start|stop|restart`。`POST /v1/admin/restart` 只做进程内 reexec，
 > 不调 `systemctl --user restart`。本节的 live 闸门 / 退出码 / `--dry-run` 是安全断言，保留。
 
 判据：`GET /v1/sessions?live=1`（主令牌）或 `probeHealth().liveSessions`；**live > 0 才触发**。
@@ -83,7 +82,8 @@ maintenance-slim-r2 T5 起**冻结**（默认停用/不再由 hub 管理共享 u
 
 - `--dry-run` 与 `--yes` 可同给（dry-run 优先：不执行）。
 - `--port/--host`（临时实例）分支的安全语义不变：确认逻辑同样生效。
-- `pi-hub update` 的安装前 `继续？[y/N]` 追加同一份 live 清单；非 TTY 仍要求 `--yes`（现状）。
+- `pi-hub update` 的安装前 `继续？[y/N]` 使用同一份 live 清单；非 TTY 仍要求 `--yes`。
+  除 `--no-restart` 和前门外，确认涵盖装包后的重启；探活未确认安装版本时返回 1。
 - 安卓 `RestartConfirmDialog` 已自带确认，本层不改其协议；`POST /v1/admin/restart` 的 409 live
   二次确认登记为后续项，r1 不做。
 - 脚本/CI 里**不要**写裸 `pi-hub restart`：要么 `--dry-run` 先看，要么显式 `--yes`，

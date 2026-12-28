@@ -38,7 +38,7 @@ import {
   writePromptState,
 } from "../auto-update.mjs";
 import { frozenEnabled } from "../frozen.mjs";
-import { HEALTH_TIMEOUT_MS, restartHub } from "../cli-control.mjs";
+import { HEALTH_TIMEOUT_MS, restartHub, unitNameOf } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 import { resolveAllowSelfUpdate, resolveResumeAfterRestart } from "../settings.mjs";
 
@@ -574,7 +574,7 @@ async function upgrade(ctx) {
   let live = { count: 0, rows: [], reason: null };
   try {
     live = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
-    if (live.count > 0) {
+    if (live.count > 0 && !ctx.has("--no-restart")) {
       console.log(`升级后会重启 hub，打断 ${live.count} 个活跃会话：`);
       for (const line of liveSessionLines(live.rows, { count: live.count, reason: live.reason })) console.log(line);
     }
@@ -590,6 +590,7 @@ async function upgrade(ctx) {
 
   const yes = ctx.has("--yes");
   const isTTY = process.stdin?.isTTY === true;
+  if (!live.count && !ctx.has("--no-restart")) console.log("升级成功后默认重启 hub（只装包请用 --no-restart）。");
   // P3：第一个问题（无显式默认且 live>0）是「重启后是否重建」，第二个才是「继续」。
   // `--no-restart` 不重启 hub ⇒ 重建开关不生效，**不再问**（只回显一行）。
   const gate = await confirmUpgrade({ liveCount: live.count, resumeDefault, yes, isTTY, noRestart: ctx.has("--no-restart"), ask: askLine });
@@ -687,8 +688,8 @@ async function upgrade(ctx) {
   }
 
   if (ctx.has("--no-restart")) {
-    console.log(`（--no-restart：新版本已装到磁盘，运行中的进程仍是旧版；下次 pi-hub restart 生效）`);
-    console.log("  现在重启：pi-hub restart（会先提示会打断哪些活跃会话）");
+    console.log("（--no-restart：新版本已装到磁盘，运行中的进程仍是旧版；下次重启生效）");
+    console.log(`  已装 systemd 用户单元：systemctl --user restart ${unitNameOf()}；后台实例：pi-hub restart`);
     return 0;
   }
   // 前门（blue/green）模式：重启单实例 hub 等于什么都没发生（它可能都不存在），
@@ -713,6 +714,13 @@ async function upgrade(ctx) {
 async function restartAfterUpgrade(ctx, newVersion, { resume = null, selection = null } = {}) {
   const port = Number(ctx.flag("--port", ctx.PORT));
   const host = ctx.flag("--host", ctx.HOST);
+  const forceDetach = ctx.has("--port") || ctx.has("--host");
+  const unit = unitNameOf();
+  // systemctl 接受通配符；升级只允许重启一个明确的用户单元。
+  if (!forceDetach && process.env.PI_HUB_NO_SYSTEMD !== "1" && !/^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$/.test(unit)) {
+    console.error("未重启：PI_HUB_UNIT_NAME 必须是单个 systemd 单元名");
+    return 1;
+  }
   console.log(`重启 hub 让新版本生效…（端口 ${port}，健康等待上限 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s）`);
   // K3：与 `pi-hub restart` 写同一份意图，新进程才知道这是「重启」而不是普通停止。
   // `resume` = 确认闸门的答案（P3 先问的那一条）：答 y/n 就是 true/false；没问过（显式默认全无）
@@ -729,20 +737,43 @@ async function restartAfterUpgrade(ctx, newVersion, { resume = null, selection =
     console.error(`… 仍在重启（已 ${Math.round((Date.now() - startedAt) / 1000)}s）`);
   }, 5000);
   heartbeat.unref?.();
-  const res = await restartHub({ entry: ctx.SELF_ENTRY, port, host, configDir: ctx.CONFIG_DIR, token: readToken(), log: (line) => console.log(line) });
-  clearInterval(heartbeat);
+  let res;
+  try {
+    res = await restartHub({
+      entry: ctx.SELF_ENTRY,
+      port,
+      host,
+      configDir: ctx.CONFIG_DIR,
+      token: readToken(),
+      unit,
+      forceDetach,
+      afterUpgrade: true,
+      log: (line) => console.log(line),
+    });
+  } finally {
+    clearInterval(heartbeat);
+    if (!res?.ok) clearRestartIntent(ctx.CONFIG_DIR);
+  }
   for (const step of res.steps ?? []) {
     const ms = Math.round((step.ms ?? 0) / 100) / 10;
     console.log(`  · ${step.name}: ${step.ok ? "ok" : "FAIL"}（${ms}s）${step.detail ? ` — ${step.detail}` : ""}`);
   }
   if (!res.ok) {
-    clearRestartIntent(ctx.CONFIG_DIR);
     const totalMs = Math.round((res.totalMs ?? Date.now() - startedAt) / 100) / 10;
     console.error(`重启失败（${res.mode}，耗时 ${totalMs}s）${res.health?.timedOut ? `：等 /v1/health 超过 ${Math.round(HEALTH_TIMEOUT_MS / 1000)}s` : ""}`);
-    console.error("看 journalctl --user -u pi-hub -n 40 --no-pager；手动重试 pi-hub restart");
+    if (res.mode === "systemd") {
+      console.error(`看 journalctl --user -u ${unit} -n 40 --no-pager；手动重试 systemctl --user restart ${unit}`);
+    } else {
+      console.error(`请检查 pi-hub status；手动重试 pi-hub restart${forceDetach ? ` --port ${port}` : ""}`);
+    }
     return 1;
   }
-  console.log(`✓ 已重启：v${res.health.version ?? newVersion}，${res.health.liveSessions ?? "?"} live（${Math.round((res.totalMs ?? Date.now() - startedAt) / 100) / 10}s）`);
+  if (newVersion && res.health.version !== newVersion) {
+    clearRestartIntent(ctx.CONFIG_DIR);
+    console.error(`已安装 v${newVersion}，但 /v1/health 报告 v${res.health.version ?? "?"}；请检查运行实例的安装路径和端口。`);
+    return 1;
+  }
+  console.log(`✓ 已重启：v${res.health.version ?? "?"}，${res.health.liveSessions ?? "?"} live（${Math.round((res.totalMs ?? Date.now() - startedAt) / 100) / 10}s）`);
   return 0;
 }
 

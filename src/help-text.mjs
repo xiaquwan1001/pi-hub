@@ -166,7 +166,7 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
   --json         机器可读 {local,npm,github,notes,updateCommand,publishChainBroken,checkedAt}
   --notes        打印「改了什么」（内容来自安装目录里的 CHANGELOG.md）；--since <ver> 只要该版本之后
   --yes          非交互环境也真的执行升级（没有 TTY 且没 --yes ⇒ 只打印命令并退出 1）
-  --no-restart   升级完不重启 hub（默认装完直接重启；不重启时进程仍是旧版，pi-hub restart 生效）
+  --no-restart   只装包，不重启 hub（运行中的进程仍是旧版）
   --resume / --no-resume  重启后是否重建中断的会话并投继续提示（同 pi-hub restart；不给就问一句 y/N）
   --resume-sessions / --skip-sessions / --resume-prompt  重启控制台选择（同 pi-hub restart）
   --force        忽略「已是最新」的判据再执行一次
@@ -177,7 +177,8 @@ hub 没在跑时会后台起一个（日志 ~/.config/pi-hub/hub.log）。
 确认前先打目标版本「改了什么」（最多 5 条），装完再用新安装目录的 CHANGELOG 复核一次。
 升级会重启 hub：先列出全部被打断的会话（名字 + pid + cwd，不再截断），再问「重启后是否重建」（y/N）、最后问「继续？」。
 安装前缀只在首次（或换前缀）时讲全，之后只留一行 —— 已确认过的记在 ~/.config/pi-hub/update-prefix-ack.json。
-成功装完默认重启 hub 让新版生效（--no-restart 跳过）。
+成功装完默认重启 hub 并核对 /v1/health 版本（--no-restart 跳过）。已装 systemd 用户单元时，
+仅本次升级调用 systemctl --user restart pi-hub；显式 --port/--host 只重启临时实例。
 
 自动更新（另一条入口，不需要人工确认）：
   · 开机：systemd ExecStartPre 调 \`update --auto-boot\`，同一 boot 只检查一次（T5 冻结默认关）；

@@ -132,8 +132,8 @@ pi-hub start
 
 ## 部署与开机自启（手工 unit 模板，T5 冻结）
 
-> maintenance-slim-r2 T5：**hub 不再写入/启用/重启共享 user 服务**。`pi-hub install` 只写
-> `~/.config/pi-hub/hub.env`（0600）并打印渲染好的 unit 模板；unit 由你手工安装、手工 `systemctl --user` 管理。
+> `pi-hub install` 默认只写 `~/.config/pi-hub/hub.env`（0600）并打印 unit 模板；加 `--write-unit` 才写单元文件。
+> 用户单元由你手工启停。唯一例外是显式 `pi-hub update` 装包成功后的重启（可用 `--no-restart` 跳过）。
 > 完整步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。旧自动化路径冻结在显式开关
 > `PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1` 之后（保留代码与安全断言，不默认启用）。
 
@@ -181,8 +181,9 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 - **两个版本源别混**：可安装版本 = **npm registry**（`pi-hub-server/latest`，这才是 `npm i -g` 能拿到什么）；发布版本 = **GitHub releases**（只负责
   notes 与「发布链告警」：GitHub 有 release 而 npm 没发 → 告警说的是**发布链断了**）。
 - 显式 `update` 不吃热缓存（每次现查一次 registry）；1 h 的 `update-cache.json` 只给后台提示条与 `serve` 启动公告用。网络失败时回退旧缓存并明说
-  「用的是 x 分钟前的缓存」，不会把「查不到」当成「已是最新」。非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1。升级后默认询问要不要 `pi-hub restart`
-  （`--no-restart` 跳过）；从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
+  「用的是 x 分钟前的缓存」，不会把「查不到」当成「已是最新」。非 TTY 且没 `--yes` ⇒ 只打印命令并 exit 1。
+- **升级后默认重启**：确认升级、装包并核对 PATH 后，已装 systemd 用户单元时调用 `systemctl --user restart pi-hub`，
+  否则重启后台实例。用 `/v1/health` 核对运行版本。只装包用 `--no-restart`；从 git 检出跑的部署用 `PI_HUB_UPDATE_CMD` 覆盖默认的 `npm i -g`。
 - **自更新**（手机端「更新服务端」）：`POST /v1/admin/update`，T5 冻结**默认关**（403 `self_update_disabled` + 主机侧命令 hint）；
   显式 `settings.allowSelfUpdate=true` 或 `PI_HUB_ALLOW_SELF_UPDATE=1` 才开。日志 `CONFIG_DIR/update.log`，2 min 硬超时。
 - **前门（blue/green）热更新已冻结**（T5）：`pi-hub install --front` 默认拒绝、`src/hub-front.mjs` 起进程默认拒绝、

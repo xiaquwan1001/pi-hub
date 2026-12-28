@@ -263,13 +263,16 @@ try {
   } else {
     const fakeBin = path.join(tmp, "fake-systemd-bin");
     const fakeLog = path.join(tmp, "fake-systemctl.log");
+    const fakeMainPid = 2147483647; // 超出 Linux pid_max，即使守卫回归也不会命中真实进程。
     fs.mkdirSync(fakeBin, { recursive: true });
     fs.writeFileSync(
       path.join(fakeBin, "systemctl"),
       `#!/bin/sh
 printf '%s\\n' "$*" >> "${fakeLog}"
 case "$*" in
-  *LoadState*) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n'; exit 0 ;;
+  *LoadState*) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=${fakeMainPid}\nNRestarts=0\n'; exit 0 ;;
+  '--user is-enabled pi-hub-front.service') test "$FAKE_FRONT" = 1; exit $? ;;
+  '--user restart '*) test -f "$PI_HUB_CONFIG_DIR/restart-intent.json" && test "$FAKE_RESTART_FAIL" != 1; exit $? ;;
 esac
 exit 0
 `,
@@ -354,6 +357,71 @@ exit 0
       const mutations = systemctlCalls().filter((line) => / (start|stop|restart|enable|disable|daemon-reload)\b/.test(line));
       check("T5 冻结：start/stop/restart 全程零变更类 systemctl 调用", mutations.length === 0, mutations.join(" | "));
       check("T5 冻结：没有留下重启意图文件", !fs.existsSync(path.join(frozenCfg, "restart-intent.json")));
+    }
+
+    // 4c3d. 真 CLI 走确认、安装、PATH 复核和探活；只用临时 HOME、离线缓存、空安装命令和假 systemctl。
+    {
+      const { LOCAL_VERSION, writeCache } = await import("../src/update-cache.mjs");
+      const dir = path.join(tmp, "cfg-update");
+      const intent = path.join(dir, "restart-intent.json");
+      writeCache(dir, { local: LOCAL_VERSION, npm: LOCAL_VERSION, checkedAt: Date.now() });
+      fs.symlinkSync(BIN, path.join(fakeBin, "pi-hub"));
+      fs.writeFileSync(path.join(tmp, "offline.mjs"), `
+        const realFetch = fetch;
+        globalThis.fetch = (url, opts) => new URL(url).hostname === "127.0.0.1"
+          ? realFetch(url, opts) : Promise.reject(new Error("offline"));
+      `);
+      let version = LOCAL_VERSION;
+      const hub = await occupy((req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(req.url === "/v1/health" ? { ok: true, version, liveSessions: 0 } : { sessions: [] }));
+      });
+      const update = async (args = [], extra = {}) => {
+        fs.rmSync(intent, { force: true });
+        fs.writeFileSync(fakeLog, "");
+        const result = await runCli(["update", "--yes", "--force", ...args], {
+          env: {
+            HOME: tmp,
+            PATH: fakeBin,
+            NODE_OPTIONS: "--import=./offline.mjs",
+            PI_HUB_CONFIG_DIR: dir,
+            PI_HUB_PORT: String(hub.port),
+            PI_HUB_BG_DIR: path.join(tmp, "bg"),
+            PI_HUB_UPDATE_CMD: ":",
+            PI_HUB_NO_SYSTEMD: "0",
+            PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL: "0",
+            PI_HUB_UNIT_NAME: "",
+            ...extra,
+          },
+        });
+        const changes = systemctlCalls().filter((line) => !/^--user (show|is-enabled) /.test(line));
+        return { ...result, changes: changes.join(" | ") };
+      };
+      try {
+        const ok = await update(["--resume"]);
+        check("update 默认只重启 pi-hub 一次，再确认 health", ok.code === 0 && ok.changes === "--user restart pi-hub" && ok.out.includes(`health ok v${LOCAL_VERSION}`), ok.changes || ok.err.trim());
+        check("update 重启保留 --resume 意图", fs.existsSync(intent) && JSON.parse(fs.readFileSync(intent, "utf8")).resume === true);
+        const failed = await update([], { FAKE_RESTART_FAIL: "1", PI_HUB_UNIT_NAME: "pi-hub-test.service" });
+        check("update 重启失败清理意图，指路实际 unit，不回退到 detach", failed.code === 1 && failed.changes === "--user restart pi-hub-test" && failed.err.includes("systemctl --user restart pi-hub-test") && !fs.existsSync(intent), failed.err.trim());
+        for (const [label, args, extra] of [["--no-restart", ["--no-restart"]], ["前门", [], { FAKE_FRONT: "1" }]]) {
+          const skipped = await update(args, extra);
+          check(`update ${label} 不重启、不写意图`, skipped.code === 0 && !skipped.changes && !fs.existsSync(intent), skipped.changes);
+        }
+        const installFailed = await update([], { PI_HUB_UPDATE_CMD: "exit 7" });
+        check("update 装包失败保留退出码，不重启", installFailed.code === 7 && !installFailed.changes && !fs.existsSync(intent));
+        const wildcard = await update([], { PI_HUB_UNIT_NAME: "pi-hub-*" });
+        check("update 拒绝通配单元名", wildcard.code === 1 && !wildcard.changes && !fs.existsSync(intent));
+        version = "0.0.1";
+        const stale = await update();
+        check("update 探活仍为旧版不报成功", stale.code === 1 && stale.err.includes("0.0.1") && !stale.out.includes("✓ 已重启") && !fs.existsSync(intent), stale.err.trim());
+        fs.writeFileSync(path.join(dir, `hub-${hub.port}.json`), JSON.stringify({ pid: fakeMainPid, port: hub.port }));
+        for (const args of [["--port", String(hub.port)], ["--host", "127.0.0.1"]]) {
+          const guarded = await update(args);
+          check(`update ${args[0]} 不能重启 systemd 主进程`, guarded.code === 1 && guarded.out.includes("MainPID") && !guarded.changes && !fs.existsSync(intent), guarded.changes);
+        }
+      } finally {
+        await hub.close();
+      }
     }
   }
 

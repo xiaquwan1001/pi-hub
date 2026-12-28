@@ -647,6 +647,7 @@ export async function restartHub({
   env = process.env,
   unit = unitNameOf(env),
   forceDetach = false,
+  afterUpgrade = false,
   healthTimeoutMs = HEALTH_TIMEOUT_MS,
   log = null,
 }) {
@@ -666,7 +667,8 @@ export async function restartHub({
     emit(`  … 等待 /v1/health（已 ${Math.round(p.elapsedMs / 1000)}s / 上限 ${Math.round(p.timeoutMs / 1000)}s）：${status}`);
   };
   const svc = forceDetach ? { usable: false } : await systemdState({ unit, env });
-  if (svc.usable && !frozenEnabled("systemdInstall", env)) {
+  // 仅显式 update 确认并装包成功后可重启已装 unit。不能解冻整个 env，尤其不能传给 detach 子进程。
+  if (svc.usable && !afterUpgrade && !frozenEnabled("systemdInstall", env)) {
     const detail = `已装 systemd 用户单元（${unit}.service）：${FROZEN_REASON.systemdInstall}。请手工 systemctl --user restart ${unit}`;
     steps.push({ name: "systemd restart", ok: false, ms: 0, detail });
     emit(`  systemd restart FAIL（${detail}）`);
