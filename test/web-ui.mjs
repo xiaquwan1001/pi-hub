@@ -494,10 +494,13 @@ check("折叠用 model.js 的纯函数（可单测）", app.includes("toggleColl
 // ---------- 15) 非 live 会话不停在「模型…」（R8-F4） ----------
 check("模型回填走 pickSessionModel（快照 → 历史）", app.includes("pickSessionModel(session?.model, state.items)") && app.includes("pickSessionModel(state.session?.model, state.items)"));
 check(
-  "没有模型时占位显示「默认」",
-  app.includes('setModelPlaceholder($("model-select"), t("composer.modelDefault"))') && app.includes(`select.querySelector('option[value=""]')`) && ZH["composer.modelDefault"] === "默认",
+  "没有模型时占位显示「默认（当前默认模型）」",
+  app.includes('setModelPlaceholder($("model-select"), defaultModelOptionLabel(state.defaultModel, state.models))') &&
+    app.includes(`select.querySelector('option[value=""]')`) &&
+    ZH["composer.modelDefault"] === "默认" && ZH["composer.modelDefaultWith"] === "默认（{model}）" &&
+    EN_TABLE["composer.modelDefaultWith"] === "Default ({model})",
 );
-check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), t\("composer\.modelDefault"\)\);/.test(app));
+check("opening 会话立刻改占位（不等 /state）", /setModelPlaceholder\(\$\("model-select"\), defaultModelOptionLabel\(state\.defaultModel, state\.models\)\);/.test(app));
 check("首帧未开会话仍保留「模型…」占位", /id="model-select"><option value=""[^>]*data-i18n="composer\.modelPlaceholder"/.test(html) && ZH["composer.modelPlaceholder"] === "模型…");
 
 // ---------- 16) 跨端一致性：用量口径 / 强度文案 / 组头路径 / 字段名（P1-4/5/7/13） ----------
@@ -4842,9 +4845,10 @@ function r12w2Checks(src) {
     (drawerSrc.match(/aria-label[^\n]*/g) ?? []).slice(0, 2).join(" | "),
   );
   sink(
-    "§1.2d composer 右侧上下两行三列（.composer-controls grid）：上栏 model/doc/sendmode，下栏 thinking/image/send；输入框在左侧占余宽",
+    "§1.2d composer 右侧上下两行三列（.composer-controls grid）：上栏 model/doc/sendmode，下栏 thinking/image/send；模型/强度收成 34px 图标按钮列；输入框在左侧占余宽",
     /display:\s*grid/.test(controlsCss) &&
-      /grid-template-columns:\s*minmax\(0, 132px\) 34px minmax\(0, 112px\)/.test(controlsCss) &&
+      /grid-template-columns:\s*34px 34px minmax\(0, 112px\)/.test(controlsCss) &&
+      /html:not\(\.pihub-shell\) \.composer-controls \.select\.panel-model,[\s\S]{0,220}height:\s*32px/.test(c) &&
       composerHtml.includes('id="prompt"') &&
       /#btn-send-mode \{ order: 3; \}/.test(c) &&
       (() => {
@@ -4858,8 +4862,8 @@ function r12w2Checks(src) {
     controlsCss.trim(),
   );
   sink(
-    "§1.2d composer 窄屏媒体查询列宽收紧（84/30/88）且输入框可缩（420×800 不横溢）",
-    /@media \(max-width: 520px\)\s*\{[\s\S]{0,900}?\.composer-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0, 84px\) 30px minmax\(0, 88px\)/.test(c) &&
+    "§1.2d composer 窄屏媒体查询列宽收紧（30/30/88）且输入框可缩（420×800 不横溢）",
+    /@media \(max-width: 520px\)\s*\{[\s\S]{0,900}?\.composer-controls\s*\{[^}]*grid-template-columns:\s*30px 30px minmax\(0, 88px\)/.test(c) &&
       /@media \(max-width: 520px\)\s*\{[\s\S]{0,1200}?\.composer-row textarea\s*\{\s*min-width:\s*0/.test(c),
   );
   const groupSlot = cssBlock(c, ".group-title .group-live");

@@ -17,7 +17,7 @@ import { t } from "./i18n.js";
 import { clearFoldMemory } from "./fold-memory.js";
 import { endpointPath } from "./protocol-path.js";
 import {
-  FIRST_PAGE_LIMIT, hasOlderSessions, historyPageQuery, historyToItems, lastSessionCursor, mergeNewestPage,
+  defaultModelOptionLabel, FIRST_PAGE_LIMIT, hasOlderSessions, historyPageQuery, historyToItems, lastSessionCursor, mergeNewestPage,
   mergeSessionPages, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
   oldestEntryId, peekState, pickSessionModel, processFoldLabel, setProcessFolded,
   touchRecentWorkspace, workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
@@ -548,7 +548,7 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   if (modelSelect) modelSelect.value = "";
   const thinkingSelect = $("thinking-select");
   if (thinkingSelect) thinkingSelect.value = "";
-  setModelPlaceholder($("model-select"), t("composer.modelDefault"));
+  setModelPlaceholder($("model-select"), defaultModelOptionLabel(state.defaultModel, state.models));
   $("session-actions").hidden = sessionActionIds(Boolean(id)).length === 0;
   refreshLiveSettings();
   // 子代理徽标跟会话走：先清掉上一个会话的计数，再拉本会话的

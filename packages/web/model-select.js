@@ -2,6 +2,9 @@
 // 拆自 web/model.js：模型选型的归一与匹配判据只在这一处，单独成叶子模块避免和文案/渲染混在一份文件里。
 "use strict";
 
+import { t } from "./i18n.js";
+import { thinkingLevelLabel } from "./model-format.js";
+
 /** option value 里的模型 id：`provider/id` 只去掉 provider 前缀（id 自身可含 `/`）。 */
 export function modelIdPart(value) {
   const s = String(value ?? "");
@@ -53,4 +56,46 @@ export function pickSessionModel(sessionModel, items) {
     if (modelValueCandidates(model).length) return model;
   }
   return null;
+}
+
+
+/**
+ * 默认模型解析：`/v1/thinking` 只回裸 id 或 `provider/id`，结合 `/v1/models` 列表补齐 provider/id。
+ * 返回 `{provider,id,value,label}`；无默认/无法解析 provider 时 `value=null`（只能展示，不能切换）。
+ */
+export function resolveDefaultModel(defaultModel, models) {
+  const raw = String(defaultModel ?? "").trim();
+  if (!raw) return null;
+  const list = Array.isArray(models) ? models : [];
+  const rowOf = (m) => ({
+    provider: String(m.provider ?? ""),
+    id: String(m.id ?? ""),
+    value: `${m.provider}/${m.id}`,
+    label: `${m.provider}/${m.id}`,
+  });
+  const slash = raw.indexOf("/");
+  if (slash > 0) {
+    const provider = raw.slice(0, slash);
+    const id = raw.slice(slash + 1);
+    if (provider && id) {
+      const exact = list.find((m) => String(m?.provider ?? "") === provider && String(m?.id ?? "") === id);
+      return exact ? rowOf(exact) : { provider, id, value: raw, label: raw };
+    }
+  }
+  const matches = list.filter((m) => String(m?.id ?? "") === raw && m?.provider).map(rowOf);
+  if (matches.length === 1) return matches[0];
+  const byName = list.filter((m) => String(m?.name ?? "") === raw && m?.provider).map(rowOf);
+  if (byName.length === 1) return byName[0];
+  return { provider: null, id: raw, value: null, label: raw };
+}
+
+/** 模型「默认」项文案：带上当前默认模型（`默认（provider/id）`）；不知道默认时退回「默认」。 */
+export function defaultModelOptionLabel(defaultModel, models) {
+  const resolved = resolveDefaultModel(defaultModel, models);
+  return resolved ? t("composer.modelDefaultWith", { model: resolved.label }) : t("composer.modelDefault");
+}
+
+/** 推理强度「默认」项文案：带上当前默认档位（`默认（中）`）；不知道默认时退回「默认」。 */
+export function defaultThinkingOptionLabel(defaultLevel) {
+  return defaultLevel ? t("composer.thinkingDefaultWith", { level: thinkingLevelLabel(defaultLevel) }) : t("composer.modelDefault");
 }

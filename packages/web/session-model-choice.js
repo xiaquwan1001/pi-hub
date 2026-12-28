@@ -2,7 +2,7 @@
 import { $, state } from "./state.js";
 import { api, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { matchModelValue } from "./model.js";
+import { matchModelValue, resolveDefaultModel } from "./model.js";
 import { t, tError } from "./i18n.js";
 
 const drafts = new Map();
@@ -56,7 +56,9 @@ export function switchLiveModel(id, provider, modelId, onChanged) {
         rememberModel(id, provider, modelId);
         state.session = { ...state.session, model: { provider, id: modelId } };
         if (changes.get(id) === change) {
-          $("model-select").value = provider + "/" + modelId;
+          const value = provider + "/" + modelId;
+          const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
+          $("model-select").value = defaultModel?.value === value ? "" : value;
           onChanged();
         }
       }

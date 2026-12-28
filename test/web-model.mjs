@@ -133,6 +133,9 @@ import {
   slashCompletionAt,
   slashSourceLabel,
   planSlashSend,
+  defaultModelOptionLabel,
+  defaultThinkingOptionLabel,
+  resolveDefaultModel,
   uiNotifyToastText,
   applyUiNotify,
 } from "../packages/web/model.js";
@@ -570,6 +573,27 @@ check("minimal → 极简", thinkingLevelLabel("minimal") === "极简" && thinki
 check("low/medium/high", thinkingLevelLabel("low") === "低" && thinkingLevelLabel("medium") === "中" && thinkingLevelLabel("high") === "高");
 check("xhigh/max 也对齐安卓（极高 / 最大）", thinkingLevelLabel("xhigh") === "极高" && thinkingLevelLabel("max") === "最大");
 check("未知 level 原样返回（不丢信息）", thinkingLevelLabel("turbo") === "turbo" && thinkingLevelLabel(null) === "");
+
+// ---------- 模型/推理强度默认项 ----------
+const sampleModels = [{ provider: "prov", id: "m1", name: "Model One" }];
+check(
+  "默认模型解析补齐 provider/id（裸 id → provider/id；带斜杠原样；找不到保留裸 id）",
+  resolveDefaultModel("m1", sampleModels)?.value === "prov/m1" &&
+    resolveDefaultModel("prov/m2", sampleModels)?.value === "prov/m2" &&
+    resolveDefaultModel("ghost", sampleModels)?.label === "ghost" &&
+    resolveDefaultModel("", sampleModels) === null,
+);
+check(
+  "默认模型项文案显示当前默认是哪个模型（默认（provider/id））",
+  defaultModelOptionLabel("m1", sampleModels) === "默认（prov/m1）" &&
+    defaultModelOptionLabel("", sampleModels) === "默认",
+);
+check(
+  "默认强度项文案显示当前默认是哪一档（默认（中））",
+  defaultThinkingOptionLabel("medium") === "默认（中）" &&
+    defaultThinkingOptionLabel("high") === "默认（高）" &&
+    defaultThinkingOptionLabel(null) === "默认",
+);
 
 // ---------- 组头路径（P1-7：名称 + ~ 缩写路径） ----------
 check("home 从 /home/<user> 猜", guessHome(["/tmp/x", "/home/me/a/b"]) === "/home/me");

@@ -7378,9 +7378,9 @@ function scenarioChecks(obs) {
     err(cssGeom) || `空壳=${cssGeom?.shellHidden}/${cssGeom?.shellTotal} 气泡间距=${cssGeom?.gap}px`,
   );
   add(
-    "场景 CSS-GEOM（强度档/模型档）：强度标签 ≥56px、模型标签 ≥90px（不再被压成只剩 ∨）",
-    typeof cssGeom?.thinkWidth === "number" && cssGeom.thinkWidth >= 56
-      && typeof cssGeom?.modelWidth === "number" && cssGeom.modelWidth >= 90,
+    "场景 CSS-GEOM（强度档/模型档）：收成图标按钮（宽 28–40px，不再占两条固定宽栏）",
+    typeof cssGeom?.thinkWidth === "number" && cssGeom.thinkWidth >= 28 && cssGeom.thinkWidth <= 40
+      && typeof cssGeom?.modelWidth === "number" && cssGeom.modelWidth >= 28 && cssGeom.modelWidth <= 40,
     err(cssGeom) || `强度=${cssGeom?.thinkWidth}px 模型=${cssGeom?.modelWidth}px`,
   );
   // dispatch-r13 U6：搜索行右侧固定一颗「设置」（#btn-settings 46px + 8px gap 从搜索行吃掉）⇒

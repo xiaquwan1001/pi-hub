@@ -8,7 +8,8 @@ import { ApiError, api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { applyLocalLiveStatus, becomeLive, loadSessions, openSession } from "./sessions.js";
-import { changeSessionModel, changeSessionThinking, renderSessionModelMeta, setModelSelectorsExpanded } from "./session-model-meta.js";
+import { applyThinkingLevel, changeSessionModel, changeSessionThinking, loadModels, refreshPickerLabels, renderSessionModelMeta, selectSessionModel, setModelSelectorsExpanded, setModelPlaceholder } from "./session-model-meta.js";
+export { loadModels, selectSessionModel, setModelPlaceholder };
 import {
   attachmentsFor, draftCwdOfKey, draftKeyOf, draftStorageKey, dropAttachmentsKey, EMPTY_ATTACHMENTS, withAttachments,
 } from "./compose.js";
@@ -26,7 +27,7 @@ import { clearPromptMessageId, newIdempotencyKey, promptMessageId } from "./prot
 import { t, tError } from "./i18n.js";
 import { copyText } from "./clipboard.js";
 import {
-  matchModelValue, nativeHelpText, nativeModelListText, slashArgumentCandidates,
+  nativeHelpText, nativeModelListText, resolveDefaultModel, slashArgumentCandidates,
   slashCandidates, slashCompletionAt, slashSourceLabel, planSlashSend, statsUsageRows,
 } from "./model.js";
 
@@ -316,6 +317,13 @@ export async function ensureSession() {
   const run = (async () => {
     const data = await api(endpointPath("sessions-create"), { method: "POST", body });
     state.pendingModel = "";
+    const pendingLevel = state.pendingLevel;
+    state.pendingLevel = "";
+    if (pendingLevel) {
+      await api(endpointPath("session-thinking-set", { id: data.session.id }), {
+        method: "POST", body: { level: pendingLevel },
+      }).catch(() => {});
+    }
     sessionCreateAttempt = null;
     await openSession(data.session.id);
     return data.session.id;
@@ -574,54 +582,7 @@ export async function stop() {
   }
 }
 
-/** 无模型时的占位文案：会话已打开就不再是「模型…」，而是这条会话在用的「默认」模型。 */
-export function setModelPlaceholder(select, text) {
-  const option = select.querySelector('option[value=""]');
-  if (option && option.textContent !== text) option.textContent = text;
-}
 
-/**
- * 会话模型落到 `#model-select`：按 value（`provider/id`）精确/按 id 匹配；匹配不上补「当前模型（不在列表）」项。
- * @param {HTMLSelectElement} select
- * @param {string|{provider?:string,id?:string}} model
- */
-export function selectSessionModel(select, model) {
-  if (!state.sessionId || modelChangeFor(state.sessionId)) return;
-  select.querySelector('option[data-current="1"]')?.remove();
-  const values = [...select.options].map((option) => option.value).filter((value) => value !== "");
-  const matched = matchModelValue(values, model);
-  if (matched !== null) {
-    select.value = matched;
-    return;
-  }
-  const label = typeof model === "object" ? [model.provider, model.id].filter(Boolean).join("/") : String(model);
-  if (!label) return;
-  const option = document.createElement("option");
-  option.value = label;
-  option.textContent = t("composer.notInList", { label });
-  option.dataset.current = "1";
-  select.append(option);
-  select.value = label;
-}
-
-export async function loadModels() {
-  try {
-    const data = await api(endpointPath("models"));
-    state.models = data?.models ?? [];
-  } catch {
-    state.models = [];
-  }
-  const select = $("model-select");
-  if (select) {
-    select.textContent = "";
-    select.append(new Option(t("composer.modelPlaceholder"), ""));
-    for (const model of state.models) {
-      const value = `${model.provider}/${model.id}`;
-      select.append(new Option(model.name || model.id, value));
-    }
-    if (!state.sessionId) select.value = state.pendingModel;
-  }
-}
 
 // ---------- slash 命令补全（GET /v1/commands）----------
 
@@ -775,9 +736,35 @@ export function bindComposer() {
   // 附件入口（图片/文档多选 + 全页面拖拽）总装在 drop-zone.js：本模块只提供 addImages/addDoc 两个入口。
   bindAttachInputs({ addImages, addDoc });
   $("model-select").addEventListener("change", (event) => {
-    const [provider, ...rest] = event.target.value.split("/");
+    const raw = event.target.value;
+    if (!raw) {
+      if (!state.sessionId) return changeSessionModel({ provider: "", modelId: "" });
+      const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
+      if (!defaultModel?.provider || !defaultModel?.id) {
+        renderSessionModelMeta();
+        return false;
+      }
+      return changeSessionModel({
+        provider: defaultModel.provider, modelId: defaultModel.id,
+        onChanged: (id) => loadThinking?.(id).catch(() => {}),
+      });
+    }
+    const [provider, ...rest] = raw.split("/");
     const modelId = rest.join("/");
     return changeSessionModel({ provider, modelId, onChanged: (id) => loadThinking?.(id).catch(() => {}) });
   });
-  $("thinking-select").addEventListener("change", (event) => changeSessionThinking(event.target.value));
+  $("thinking-select").addEventListener("change", (event) => {
+    const raw = event.target.value;
+    if (!state.sessionId) {
+      state.pendingLevel = raw;
+      renderSessionModelMeta();
+      return true;
+    }
+    const level = raw || state.defaultLevel || "";
+    if (!level) {
+      applyThinkingLevel(state.level);
+      return false;
+    }
+    return changeSessionThinking(level);
+  });
 }

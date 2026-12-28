@@ -8,7 +8,10 @@ import { endpointPath } from "./protocol-path.js";
 import { t, tError } from "./i18n.js";
 import { shellUiActive } from "./platform-shell.js";
 import { clearModelChoice, explicitModel, switchLiveModel, waitForModel } from "./session-model-choice.js";
-import { modelValueCandidates, pickSessionModel, thinkingLevelLabel } from "./model.js";
+import {
+  defaultModelOptionLabel, defaultThinkingOptionLabel, matchModelValue, modelValueCandidates,
+  pickSessionModel, resolveDefaultModel, thinkingLevelLabel,
+} from "./model.js";
 
 /** 模型/强度选择器展开态：首次发送后收起（新草稿仍展开；点顶栏模型/强度标签可再展开）。 */
 export function setModelSelectorsExpanded(expanded) {
@@ -16,27 +19,126 @@ export function setModelSelectorsExpanded(expanded) {
   if (toggle) toggle.checked = Boolean(expanded);
 }
 
+/** 当前默认模型文案（`默认（provider/id）`，不知道时就是「默认」）。 */
+export function modelDefaultLabel() {
+  return defaultModelOptionLabel(state.defaultModel, state.models);
+}
+
+/** 当前默认推理档位文案（`默认（中）`，不知道时就是「默认」）。 */
+export function thinkingDefaultLabel() {
+  return defaultThinkingOptionLabel(state.defaultLevel);
+}
+
+/** 同步两个 icon 选择器的 title/aria-label：把当前选中项（含默认实际值）说出来。 */
+export function refreshPickerLabels() {
+  const modelSelect = $("model-select");
+  if (modelSelect) {
+    const label = modelSelect.closest("label");
+    const selected = modelSelect.options?.[modelSelect.selectedIndex];
+    const value = selected && selected.value ? selected.textContent : modelDefaultLabel();
+    const title = t("composer.modelTitle", { value: value || modelDefaultLabel() });
+    if (label) label.title = title;
+    modelSelect.setAttribute("aria-label", title);
+  }
+  const thinkingSelect = $("thinking-select");
+  if (thinkingSelect) {
+    const label = thinkingSelect.closest("label");
+    const selected = thinkingSelect.options?.[thinkingSelect.selectedIndex];
+    const value = selected?.textContent || thinkingDefaultLabel();
+    const title = t("composer.thinkingTitle", { value });
+    if (label) label.title = title;
+    thinkingSelect.setAttribute("aria-label", title);
+  }
+}
+
+/** 刷新模型下拉第一项（默认项）的文案，让它显示当前真实默认模型。 */
+export function refreshModelDefaultOption() {
+  const select = $("model-select");
+  if (select) {
+    const option = select.querySelector('option[value=""]');
+    if (option) option.textContent = modelDefaultLabel();
+  }
+  refreshPickerLabels();
+}
+
+/**
+ * 记下全局默认（来自 GET /v1/thinking）：模型默认值 + 推理默认档位/可选档位。
+ * 新草稿立刻用默认档位重建强度选项；已打开会话只更新默认项文案（会话有专属档位清单）。
+ */
+export function applyPickerDefaults(data) {
+  const source = data && typeof data === "object" ? data : {};
+  if (typeof source.level === "string" && source.level) state.defaultLevel = source.level;
+  if (Array.isArray(source.levels)) {
+    const levels = source.levels.filter((level) => typeof level === "string" && level);
+    if (levels.length) state.defaultLevels = levels;
+  }
+  if (typeof source.model === "string" && source.model) state.defaultModel = source.model;
+  refreshModelDefaultOption();
+  if (!state.sessionId) {
+    renderThinkingOptions(state.defaultLevels, state.pendingLevel);
+  } else {
+    const select = $("thinking-select");
+    const option = select?.querySelector('option[value=""]');
+    if (option) option.textContent = thinkingDefaultLabel();
+    refreshPickerLabels();
+  }
+}
+
+/**
+ * 重建推理强度下拉：第一项永远是显式「默认（当前默认档位）」；其余档位 value 保持原始 level。
+ * 选中项：空/等于默认档位 → 默认项；否则落到对应档位（不可用时保持默认项）。
+ */
+export function renderThinkingOptions(levels, selectedLevel = null) {
+  const select = $("thinking-select");
+  if (!select) return;
+  const list = Array.isArray(levels) ? levels.filter((item) => typeof item === "string" && item) : [];
+  select.textContent = "";
+  select.append(new Option(thinkingDefaultLabel(), ""));
+  for (const level of list) {
+    const option = document.createElement("option");
+    // value 保持原始 level（POST /thinking 认它）；只把 label 本地化成 关/极简/低/中/高
+    option.value = level;
+    option.textContent = thinkingLevelLabel(level);
+    select.append(option);
+  }
+  const effective = selectedLevel ?? (state.sessionId ? state.level : state.pendingLevel);
+  const usingDefault = !effective || (state.defaultLevel && effective === state.defaultLevel);
+  if (!usingDefault && [...select.options].some((option) => option.value === effective)) select.value = effective;
+  else select.value = "";
+  refreshPickerLabels();
+}
+
 /** 顶栏会话模型 + 思考强度（唯一展示位；只读当前会话真源，不跟其它会话/选择器缓存串台）。 */
 export function renderSessionModelMeta() {
   const el = $("session-model-meta");
   if (!el) return;
   const model = modelValueCandidates(state.sessionId ? pickSessionModel(state.session?.model, state.items) : state.pendingModel)[0];
-  const level = state.level ? thinkingLevelLabel(state.level) : "";
+  const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
+  const usingDefaultModel = !model || (defaultModel?.value && defaultModel.value === model);
+  const activeLevel = state.level ?? (state.sessionId ? null : state.pendingLevel);
+  const level = !activeLevel
+    ? ""
+    : (state.defaultLevel && activeLevel === state.defaultLevel ? thinkingDefaultLabel() : thinkingLevelLabel(activeLevel));
   const parts = [];
-  if (model) parts.push(model);
-  else parts.push(t("composer.modelDefault"));
+  if (usingDefaultModel) parts.push(modelDefaultLabel());
+  else parts.push(model);
   if (level) parts.push(t("composer.thinking") + " " + level);
   el.textContent = parts.join(" · ");
   el.htmlFor = shellUiActive() ? "composer-panel-toggle" : "composer-model-toggle";
   el.hidden = false;
   el.title = parts.join(" · ");
+  refreshPickerLabels();
 }
 
 /** 推理强度落到当前会话：更新状态、选择器（若存在）与顶栏展示。 */
 export function applyThinkingLevel(level) {
   state.level = level ?? null;
   const select = $("thinking-select");
-  if (select && state.level && [...select.options].some((o) => o.value === state.level)) select.value = state.level;
+  if (select) {
+    const usingDefault = !state.level || (state.defaultLevel && state.level === state.defaultLevel);
+    if (usingDefault) select.value = "";
+    else if ([...select.options].some((o) => o.value === state.level)) select.value = state.level;
+  }
   renderSessionModelMeta();
 }
 
@@ -45,9 +147,66 @@ export function resetSessionModelUi({ expanded = true } = {}) {
   clearModelChoice();
   state.session = null;
   state.level = null;
+  state.pendingLevel = "";
   setModelSelectorsExpanded(expanded);
   const el = $("session-model-meta");
   if (el) { el.hidden = true; el.textContent = ""; }
+  refreshPickerLabels();
+}
+
+/** 无模型时的占位文案：会话已打开就不再是「模型…」，而是这条会话在用的「默认」模型。 */
+export function setModelPlaceholder(select, text) {
+  const option = select.querySelector('option[value=""]');
+  if (option && option.textContent !== text) option.textContent = text;
+}
+
+/**
+ * 会话模型落到 `#model-select`：按 value（`provider/id`）精确/按 id 匹配；匹配不上补「当前模型（不在列表）」项。
+ * @param {HTMLSelectElement} select
+ * @param {string|{provider?:string,id?:string}} model
+ */
+export function selectSessionModel(select, model) {
+  if (!state.sessionId || modelChangeFor(state.sessionId)) return;
+  select.querySelector('option[data-current="1"]')?.remove();
+  const values = [...select.options].map((option) => option.value).filter((value) => value !== "");
+  const matched = matchModelValue(values, model);
+  if (matched !== null) {
+    const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
+    select.value = defaultModel?.value === matched ? "" : matched;
+    refreshPickerLabels();
+    return;
+  }
+  const label = typeof model === "object" ? [model.provider, model.id].filter(Boolean).join("/") : String(model);
+  if (!label) return;
+  const option = document.createElement("option");
+  option.value = label;
+  option.textContent = t("composer.notInList", { label });
+  option.dataset.current = "1";
+  select.append(option);
+  select.value = label;
+}
+
+/** 拉可选模型表和全局默认（/v1/models + /v1/thinking），重建模型下拉默认项。 */
+export async function loadModels() {
+  const [modelsResult, defaultsResult] = await Promise.allSettled([
+    api(endpointPath("models")),
+    api(endpointPath("thinking-defaults")),
+  ]);
+  state.models = modelsResult.status === "fulfilled" ? (modelsResult.value?.models ?? []) : [];
+  applyPickerDefaults(defaultsResult.status === "fulfilled" ? defaultsResult.value : null);
+  const select = $("model-select");
+  if (select) {
+    const previous = select.value;
+    select.textContent = "";
+    select.append(new Option(defaultModelOptionLabel(state.defaultModel, state.models), ""));
+    for (const model of state.models) {
+      const value = `${model.provider}/${model.id}`;
+      select.append(new Option(model.name || model.id, value));
+    }
+    if (!state.sessionId) select.value = state.pendingModel;
+    else if (previous && [...select.options].some((option) => option.value === previous)) select.value = previous;
+    refreshPickerLabels();
+  }
 }
 
 /** 切换当前会话模型（无会话时只记 pendingModel，首次建会话带上）。 */

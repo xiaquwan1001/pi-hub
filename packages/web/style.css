@@ -2151,7 +2151,7 @@ html.pihub-shell #select-text-modal * {
 .composer-controls {
   flex: none;
   display: grid;
-  grid-template-columns: minmax(0, 132px) 34px minmax(0, 112px);
+  grid-template-columns: 34px 34px minmax(0, 112px);
   grid-auto-rows: auto;
   gap: 6px;
   align-items: center;
@@ -2232,7 +2232,7 @@ html.pihub-shell #select-text-modal * {
   }
 
   .composer-controls {
-    grid-template-columns: minmax(0, 84px) 30px minmax(0, 88px);
+    grid-template-columns: 30px 30px minmax(0, 88px);
     gap: 4px;
   }
 
@@ -2266,6 +2266,61 @@ html.pihub-shell #select-text-modal * {
   font-size: 12px;
   border-radius: 8px;
   text-overflow: ellipsis;
+}
+
+/* 浏览器直连（非薄壳）：模型/推理选择器收成纯图标按钮（点击仍开原生 select 列表；
+   选中项/默认实际值放在 option 文案与 title/aria-label 里），不再用两个固定宽栏占输入条。 */
+html:not(.pihub-shell) .composer-controls .select:has(#model-select),
+html:not(.pihub-shell) .composer-controls .select:has(#thinking-select),
+html:not(.pihub-shell) .composer-controls .select.panel-model,
+html:not(.pihub-shell) .composer-controls .select.panel-thinking {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raise);
+  cursor: pointer;
+}
+html:not(.pihub-shell) .composer-controls .select.panel-model:focus-within,
+html:not(.pihub-shell) .composer-controls .select.panel-thinking:focus-within {
+  border-color: var(--accent);
+}
+html:not(.pihub-shell) .composer-controls .select.panel-model .panel-icon,
+html:not(.pihub-shell) .composer-controls .select.panel-thinking .panel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--fg-dim);
+  pointer-events: none;
+}
+html:not(.pihub-shell) .composer-controls .select.panel-model .panel-icon svg,
+html:not(.pihub-shell) .composer-controls .select.panel-thinking .panel-icon svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+html:not(.pihub-shell) .composer-controls .select.panel-model select,
+html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 10px;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .icon-btn.file {

@@ -6,9 +6,9 @@ import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
 import { t } from "./i18n.js";
 import { api } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { pickSessionModel, sessionTitle, thinkingLevelLabel } from "./model.js";
+import { defaultModelOptionLabel, pickSessionModel, sessionTitle } from "./model.js";
 import { explicitModel } from "./session-model-choice.js";
-import { renderSessionModelMeta } from "./session-model-meta.js";
+import { applyPickerDefaults, renderSessionModelMeta, renderThinkingOptions } from "./session-model-meta.js";
 
 let setSubText, renderSessionCrumbs, selectSessionModel, setModelPlaceholder;
 
@@ -36,7 +36,7 @@ export function applySession(session) {
   // 快照没有 model 时（`starting` 的新会话）再从历史消息里拿；都没有就显示「默认」，不停在「模型…」
   const model = pickSessionModel(session?.model, state.items);
   if (model) selectSessionModel($("model-select"), model);
-  setModelPlaceholder($("model-select"), t("composer.modelDefault"));
+  setModelPlaceholder($("model-select"), defaultModelOptionLabel(state.defaultModel, state.models));
 }
 
 let thinkingRequest = 0;
@@ -50,18 +50,10 @@ export async function loadThinking(id) {
   const live = info?.live === true;
   const data = live ? await api(endpointPath("session-thinking-get", { id })) : await api(endpointPath("thinking-defaults"));
   if (state.sessionId !== id || request !== thinkingRequest) return;
+  if (!live && data) applyPickerDefaults(data);
   state.levels = data?.levels ?? [];
   // 非 live 会话读文件快照里的真实档位（/thinking-defaults 只是默认值）；live 以 /thinking 为准。
   state.level = (live ? data?.level : (info?.state?.thinkingLevel ?? data?.level)) ?? null;
-  const select = $("thinking-select");
-  select.textContent = "";
-  for (const level of state.levels) {
-    const option = document.createElement("option");
-    // value 保持原始 level（POST /thinking 认它）；只把 label 本地化成 关/极简/低/中/高
-    option.value = level;
-    option.textContent = thinkingLevelLabel(level);
-    select.append(option);
-  }
-  if (state.level) select.value = state.level;
+  renderThinkingOptions(state.levels, state.level);
   renderSessionModelMeta();
 }

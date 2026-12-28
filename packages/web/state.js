@@ -181,6 +181,13 @@ export const state = {
   models: [],
   levels: [],
   level: null,
+  /** 全局默认模型 id/别名（GET /v1/thinking 的 model；面板默认项/标题展示用）。 */
+  defaultModel: null,
+  /** 全局默认推理档位 + 可选档位（GET /v1/thinking）：新草稿默认项与默认档位展示的真源。 */
+  defaultLevel: null,
+  defaultLevels: [],
+  /** 新草稿里选的推理档位（空串=跟随默认；建会话后首次发送前应用）。 */
+  pendingLevel: "",
   streaming: false,
   /** 执行中发送方式（r11 契约 B）：`steer` = 立即插队（默认），`followUp` = 等这轮说完（显式切换）。 */
   streamingSendMode: "steer",
