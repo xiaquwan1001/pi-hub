@@ -32,7 +32,7 @@ import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { CONTENT_EVENT_TYPES } from "./pi-session.mjs";
 import { isSessionExtensions } from "./pi-args.mjs";
-import { relaySummaryOf } from "./plugin-boundary/index.mjs";
+import { REWIND_PIN_ENTRY, decodeRewindPinData, isRewindPinRecord, relaySummaryOf } from "./plugin-boundary/index.mjs";
 
 /** 环形回放窗口（真源 = 契约 `connection.stream.replay.ringMax`）。 */
 const RING_MAX = CONNECTION.ringMax;
@@ -55,13 +55,13 @@ export const ATTACH_EMITTED_MAX = 4096;
  * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
  */
 const TERMINAL_STOP_REASONS = new Set(["stop", "end_turn", "endTurn", "max_tokens", "length", "content_filter", "aborted", "error"]);
-/** 桌面 rewind 成功后追加的 custom entry 类型（与插件 `REWIND_PIN_ENTRY` 同值；不进 LLM 上下文）。 */
-export const REWIND_PIN_ENTRY = "pi-undo-pin";
+/** 桌面 rewind 成功后追加的 custom entry 类型（真源在 `plugin-boundary/rewind-pin.mjs`；不进 LLM 上下文）。 */
+export { REWIND_PIN_ENTRY };
 
 /**
  * 文件权威有效 leaf（不含 overlay），供 attach `get_entries` 与非 live `/entries` 共用同一口径：
  * - 普通非 session 记录带 string id ⇒ leaf = rec.id；
- * - `type === "custom" && customType === "pi-undo-pin"` 且 `data.v === 1`：
+ * - rewind 哨兵 custom entry（`REWIND_PIN_ENTRY`）且 `data.v === 1`（编解码在边界模块）：
  *   `data.at === null` ⇒ leaf = null（根回退）；string 且存在于 entries ⇒ leaf = data.at；坏 pin 忽略（保持上一 leaf）；
  * - pin 之后的新普通记录覆盖 leaf（回到新记录 id）。
  * @param {any[]} entries 已过滤掉 `type === "session"` 头行的记录（append 顺序）
@@ -73,12 +73,9 @@ export function effectiveLeafIdFromRecords(entries) {
   for (const rec of list) if (typeof rec?.id === "string" && rec.id) ids.add(rec.id);
   let leafId = null;
   for (const rec of list) {
-    if (rec?.type === "custom" && rec?.customType === REWIND_PIN_ENTRY) {
-      const data = rec.data;
-      if (data && typeof data === "object" && data.v === 1) {
-        if (data.at === null) leafId = null;
-        else if (typeof data.at === "string" && ids.has(data.at)) leafId = data.at;
-      }
+    if (isRewindPinRecord(rec)) {
+      const pin = decodeRewindPinData(rec.data, (id) => ids.has(id));
+      if (pin.valid) leafId = pin.at;
       continue;
     }
     if (typeof rec?.id === "string" && rec.id) leafId = rec.id;
@@ -181,7 +178,7 @@ export class AttachedSession {
     this.attachRelay = null;
     /**
      * attach leaf 覆盖（control_result / leaf_changed 先到、pin 还没落盘时优先）：
-     * `{leafId, entryId, at}`；tail 读到任何新非 session 记录后清除，回到文件权威（pi-undo-pin）。
+     * `{leafId, entryId, at}`；tail 读到任何新非 session 记录后清除，回到文件权威（rewind 哨兵）。
      */
     this.leafOverlay = null;
     /** per-session 扩展请求：attach 不 spawn，hub 改不了桌面写者的扩展加载（回显 controllable:false）。 */
@@ -690,7 +687,7 @@ export class AttachedSession {
   /**
    * compute effective leaf from session records in append order:
    * - ordinary non-session record with string id ⇒ leaf = rec.id;
-   * - `type === "custom" && customType === "pi-undo-pin"` with `data.v === 1` and `data.at` string|null ⇒ leaf = data.at
+   * - rewind pin custom entry (`REWIND_PIN_ENTRY`, codec in boundary) with `data.v === 1` and `data.at` string|null ⇒ leaf = data.at
    *   (a string `at` must exist in entries; invalid/missing pins are ignored, keeping the previous leaf);
    * - overlay (`this.leafOverlay`) wins over the file until the next tail tree record clears it.
    */

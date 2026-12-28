@@ -395,7 +395,385 @@ for (const runId of [RUN_HEALTHY, RUN_CORRUPT, RUN_NOPID, RUN_DONE1, RUN_DONE2])
   fs.cpSync(path.join(RUNS, runId), path.join(RUNS_NO_MARKERS, runId), { recursive: true });
 }
 
-const { subagentSummary, runsRoot } = await import("../src/subagent-runs.mjs");
+const { subagentSummary, runsRoot, clearSubagentCaches } = await import("../src/subagent-runs.mjs");
+
+// ---------- 双读对拍：基线旧核心解码参考实现 vs 新边界模块（同夹具逐字段等价） ----------
+// 旧实现按 HEAD 基线（批次 A 后、批次 B 前）原样保留在这里作为参考；新实现走
+// `src/plugin-boundary/subagent-runs-compat.mjs`。任何字段漂移测试立刻红。
+const compat = await import("../src/plugin-boundary/subagent-runs-compat.mjs");
+const LEGACY = (() => {
+  const STATUS_FILE = "status.json";
+  const ACTIVE_DIR = ".active-runs";
+  const LIFECYCLE_VERSION = 3;
+  const TERMINAL = new Set(["complete", "completed", "done", "failed", "error", "stopped", "cancelled", "canceled", "partial", "rejected"]);
+  const KNOWN = new Set(["running", "complete", "failed", "partial", "paused", "stopped", "rejected"]);
+  const FAILURE = new Set(["failed", "error", "rejected"]);
+  const UUID_BODY = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  const UUID_ANY = new RegExp(UUID_BODY, "gi");
+  const UUID_NAME = new RegExp(`^${UUID_BODY}$`, "i");
+  const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const boot = { id: BOOT_ID, hasProc: fs.existsSync("/proc") };
+  const statOrNull = (file) => {
+    try {
+      return fs.statSync(file);
+    } catch {
+      return null;
+    }
+  };
+  const readStatus = (file) => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const parentIdOf = (value) => {
+    if (typeof value !== "string" || !path.isAbsolute(value) || !value.endsWith(".jsonl")) return null;
+    const base = path.basename(value, ".jsonl");
+    const idx = base.lastIndexOf("_");
+    if (idx <= 0) return null;
+    const id = base.slice(idx + 1);
+    return FILE_ID_RE.test(id) ? id : null;
+  };
+  const sessionRunIds = (file) => {
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      return [];
+    }
+    const ids = new Set();
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let rec;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (rec?.type !== "message") continue;
+      const message = rec.message;
+      if (message?.role !== "toolResult" || message.toolName !== "subagent") continue;
+      const body = Array.isArray(message.content)
+        ? message.content.map((block) => (block?.type === "text" ? block.text : "")).join("\n")
+        : String(message.content ?? "");
+      for (const found of body.match(new RegExp(UUID_ANY.source, "gi")) ?? []) ids.add(found.toLowerCase());
+    }
+    return [...ids];
+  };
+  const activeMarkerRunIds = (root) => {
+    const dir = path.join(root, ACTIVE_DIR);
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const name of names) {
+      if (!UUID_NAME.test(name)) continue;
+      const stat = statOrNull(path.join(dir, name));
+      if (stat?.isFile()) out.push(name.toLowerCase());
+    }
+    return out;
+  };
+  const pidAlive = (pid, b) => {
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    if (b.hasProc) return fs.existsSync(`/proc/${pid}`);
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === "EPERM";
+    }
+  };
+  const isTerminalStatus = (st) => {
+    const raw = typeof st?.state === "string" ? st.state.toLowerCase() : "";
+    return raw ? TERMINAL.has(raw) : false;
+  };
+  const isVersioned = (st) => st?.lifecycleArtifactVersion === LIFECYCLE_VERSION;
+  const provablyDead = (st, b) => {
+    if (!st || isTerminalStatus(st)) return false;
+    if (!isVersioned(st)) return false;
+    if (pidAlive(st.pid, b) === false) return true;
+    if (st.bootId && b.id && st.bootId !== b.id) return true;
+    return false;
+  };
+  const bootMatches = (st, b) => (!st.bootId || !b.id ? true : st.bootId === b.id);
+  const runState = (st, b) => {
+    if (!st) return "unknown";
+    const raw = typeof st.state === "string" && st.state ? st.state : null;
+    if (!raw) return "unknown";
+    const state = raw.toLowerCase();
+    if (!isVersioned(st)) return KNOWN.has(state) ? raw : "unknown";
+    if (TERMINAL.has(state)) return raw;
+    return pidAlive(st.pid, b) === true && bootMatches(st, b) ? raw : "unknown";
+  };
+  const sessionIdFromStatus = (st) => {
+    const raw = st?.sessionId;
+    if (typeof raw !== "string" || !raw) return null;
+    if (path.isAbsolute(raw)) return parentIdOf(raw);
+    const cwd = typeof st.cwd === "string" && st.cwd ? st.cwd : null;
+    if (!cwd) return null;
+    return parentIdOf(path.resolve(cwd, raw));
+  };
+  const isWorkflowContainer = (st) => st?.mode === "workflow";
+  const workflowChildRunIds = (st, containerRunId) => {
+    const ids = new Set();
+    const collect = (value) => {
+      if (typeof value !== "string") return;
+      const id = value.toLowerCase();
+      if (id === containerRunId || !UUID_NAME.test(id)) return;
+      ids.add(id);
+    };
+    const children = st?.workflowChildren?.children;
+    if (Array.isArray(children)) for (const child of children) collect(child?.runId);
+    const steps = Array.isArray(st?.steps) ? st.steps : [];
+    for (const step of steps) collect(step?.runId);
+    return [...ids];
+  };
+  const oneLine = (value) => {
+    if (typeof value !== "string") return null;
+    const text = value.replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    return text.length > 200 ? `${text.slice(0, 199)}…` : text;
+  };
+  const firstStep = (st) => {
+    const steps = Array.isArray(st?.steps) ? st.steps : [];
+    return steps.find((step) => step && typeof step === "object") ?? null;
+  };
+  const failureReasonOf = (st, state) => {
+    if (!FAILURE.has(String(state).toLowerCase())) return null;
+    const step = firstStep(st);
+    const candidates = [
+      st?.failureReason,
+      st?.failure?.reason,
+      st?.failure?.message,
+      st?.error?.message,
+      typeof st?.error === "string" ? st.error : null,
+      step?.failureReason,
+      step?.error?.message,
+      typeof step?.error === "string" ? step.error : null,
+    ];
+    for (const candidate of candidates) {
+      const text = oneLine(candidate);
+      if (text) return text;
+    }
+    return null;
+  };
+  const stepSessionFileCandidates = (st) => {
+    const steps = Array.isArray(st?.steps) ? st.steps : [];
+    const out = [];
+    for (const step of steps) if (typeof step?.sessionFile === "string" && step.sessionFile) out.push(step.sessionFile);
+    return out;
+  };
+  const runDirExists = (root, runId) => Boolean(statOrNull(path.join(root, runId))?.isDirectory());
+  const compareAgents = (a, b) => {
+    if (a.alive !== b.alive) return a.alive ? -1 : 1;
+    const at = a.lastActivityAt ? Date.parse(a.lastActivityAt) : Number.NEGATIVE_INFINITY;
+    const bt = b.lastActivityAt ? Date.parse(b.lastActivityAt) : Number.NEGATIVE_INFINITY;
+    if (at !== bt) return bt - at;
+    return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
+  };
+  const msOrNull = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  const summary = (sessionFile, root) => {
+    const session = parentIdOf(sessionFile);
+    const ancestryIds = new Set(session ? [session] : []);
+    const owns = (owner) => owner === null || ancestryIds.has(owner);
+    const markerIds = activeMarkerRunIds(root);
+    const runs = new Map();
+    const claimed = new Set();
+    const queue = [];
+    const claim = (runId) => {
+      if (claimed.has(runId)) return;
+      claimed.add(runId);
+      queue.push(runId);
+    };
+    for (const runId of sessionRunIds(sessionFile)) claim(runId);
+    const containerChildren = new Map();
+    const expand = () => {
+      while (queue.length > 0) {
+        const runId = queue.shift();
+        const st = readStatus(path.join(root, runId, STATUS_FILE));
+        if (!st || !isWorkflowContainer(st)) continue;
+        if (!owns(sessionIdFromStatus(st))) continue;
+        const childIds = workflowChildRunIds(st, runId);
+        containerChildren.set(runId, childIds);
+        for (const id of childIds) claim(id);
+      }
+    };
+    expand();
+    for (const runId of markerIds) {
+      if (containerChildren.has(runId)) continue;
+      const st = readStatus(path.join(root, runId, STATUS_FILE));
+      if (!st || !isWorkflowContainer(st)) continue;
+      const owner = sessionIdFromStatus(st);
+      if (owner === null || !owns(owner)) continue;
+      const childIds = workflowChildRunIds(st, runId);
+      containerChildren.set(runId, childIds);
+      for (const id of childIds) claim(id);
+    }
+    expand();
+    const degradedContainers = new Set();
+    for (const [runId, childIds] of containerChildren) {
+      if (!childIds.some((childId) => runDirExists(root, childId))) degradedContainers.add(runId);
+    }
+    const skipsContainer = (runId, st) => isWorkflowContainer(st) && containerChildren.has(runId) && !degradedContainers.has(runId);
+    for (const runId of claimed) {
+      const st = readStatus(path.join(root, runId, STATUS_FILE));
+      if (st) {
+        const owner = sessionIdFromStatus(st);
+        if (!owns(owner)) continue;
+        if (skipsContainer(runId, st)) continue;
+        runs.set(runId, { status: st, marker: false, owner });
+        continue;
+      }
+      if (runDirExists(root, runId)) runs.set(runId, { status: null, marker: false, owner: null });
+    }
+    for (const runId of markerIds) {
+      const st = readStatus(path.join(root, runId, STATUS_FILE));
+      if (st) {
+        const owner = sessionIdFromStatus(st);
+        if (owner === null) {
+          const known = runs.get(runId);
+          if (!known) continue;
+          known.marker = true;
+          continue;
+        }
+        if (!owns(owner)) continue;
+        if (skipsContainer(runId, st)) continue;
+        runs.set(runId, { status: st, marker: true, owner });
+        continue;
+      }
+      const known = runs.get(runId);
+      if (!known) continue;
+      known.marker = true;
+    }
+    const states = {};
+    let active = 0;
+    let unversioned = 0;
+    const agents = [];
+    for (const [runId, { status: st, marker, owner }] of runs) {
+      const state = runState(st, boot);
+      states[state] = (states[state] ?? 0) + 1;
+      if (st && !isVersioned(st)) unversioned += 1;
+      const alive = marker && !provablyDead(st, boot);
+      if (alive) active += 1;
+      const ownerSessionId = typeof owner === "string" && owner ? owner : null;
+      const step = firstStep(st);
+      agents.push({
+        runId,
+        state,
+        alive,
+        failureReason: failureReasonOf(st, state),
+        steerable: ownerSessionId !== null && ownerSessionId === session,
+        ownerSessionId,
+        label: oneLine(step?.label ?? st?.label ?? st?.title ?? null),
+        agent: oneLine(step?.agent ?? st?.agent ?? null),
+        toolCount: typeof st?.toolCount === "number" && Number.isFinite(st.toolCount) ? st.toolCount : null,
+        turnCount: typeof st?.turnCount === "number" && Number.isFinite(st.turnCount) ? st.turnCount : null,
+        durationMs:
+          msOrNull(st?.startedAt) !== null && (msOrNull(st?.lastUpdate) ?? msOrNull(st?.lastActivityAt)) !== null
+            ? Math.max(0, (msOrNull(st?.lastUpdate) ?? msOrNull(st?.lastActivityAt)) - msOrNull(st?.startedAt))
+            : null,
+        lastActivityAt: msOrNull(st?.lastUpdate) ?? msOrNull(st?.lastActivityAt) !== null
+          ? new Date(msOrNull(st?.lastUpdate) ?? msOrNull(st?.lastActivityAt)).toISOString()
+          : null,
+      });
+    }
+    agents.sort(compareAgents);
+    const sorted = {};
+    for (const name of Object.keys(states).sort()) sorted[name] = states[name];
+    return { session, total: runs.size, active, states: sorted, degraded: { unversioned }, agents };
+  };
+  return {
+    boot,
+    parentIdOf,
+    isVersioned,
+    isWorkflowContainer,
+    workflowChildRunIds,
+    stepSessionFileCandidates,
+    sessionIdFromStatus,
+    provablyDead,
+    bootMatches,
+    runState,
+    failureReasonOf,
+    summary,
+  };
+})();
+
+const dualPrimitiveStatuses = [
+  null,
+  { lifecycleArtifactVersion: 3, state: "running", pid: process.pid, bootId: BOOT_ID ?? "x", sessionId: sessionFile(ID_S1), cwd: "/tmp/proj", steps: [{ sessionFile: "/a/b.jsonl" }] },
+  { lifecycleArtifactVersion: 3, state: "running", pid: 999999, bootId: BOOT_ID ?? "x", sessionId: ".pi/sessions/2026-01-01_00000005-0000-4000-8000-000000000000.jsonl", cwd: "/tmp/proj" },
+  { lifecycleArtifactVersion: 3, state: "running", pid: 999999 },
+  { lifecycleArtifactVersion: 3, state: "running", pid: process.pid, bootId: "other-boot" },
+  { lifecycleArtifactVersion: 3, state: "complete", pid: 1 },
+  { lifecycleArtifactVersion: 4, state: "running", pid: process.pid },
+  { state: "complete", sessionId: "relative.jsonl", cwd: "/tmp/proj" },
+  { state: "exploded" },
+  { lifecycleArtifactVersion: 3, state: "failed", failureReason: "wrap\n  text", steps: [{ error: "step-err" }] },
+  { lifecycleArtifactVersion: 3, state: "complete", failureReason: "should-hide" },
+  { lifecycleArtifactVersion: 3, state: "failed", failure: { reason: "f-reason", message: "f-msg" }, error: { message: "e-msg" } },
+  { mode: "workflow", state: "running", steps: [{ runId: RUN_WF2_CHILD_A }, { runId: "not-a-uuid" }], workflowChildren: { children: [{ runId: RUN_WF2_CHILD_B }, { runId: RUN_WF2_CHILD_A }] } },
+  { mode: "single", steps: [{ agent: "a", sessionFile: "/x/1.jsonl" }, { sessionFile: "" }, { sessionFile: "rel/2.jsonl" }] },
+];
+const legacyEq = (name, a, b) => check(`双读对拍：${name} 旧核心实现 === 新边界实现`, JSON.stringify(a) === JSON.stringify(b), `legacy=${JSON.stringify(a)} compat=${JSON.stringify(b)}`);
+for (const [i, st] of dualPrimitiveStatuses.entries()) {
+  const tag = `样本#${i}`;
+  legacyEq(`${tag}.isVersioned`, LEGACY.isVersioned(st), compat.isVersioned(st));
+  legacyEq(`${tag}.isWorkflowContainer`, LEGACY.isWorkflowContainer(st), compat.isWorkflowContainer(st));
+  legacyEq(`${tag}.workflowChildRunIds`, LEGACY.workflowChildRunIds(st, "container"), compat.workflowChildRunIds(st, "container"));
+  legacyEq(`${tag}.stepSessionFileCandidates`, LEGACY.stepSessionFileCandidates(st), compat.stepSessionFileCandidates(st));
+  legacyEq(`${tag}.sessionIdFromStatus`, LEGACY.sessionIdFromStatus(st), compat.sessionIdFromStatus(st, LEGACY.parentIdOf));
+  legacyEq(`${tag}.provablyDead`, LEGACY.provablyDead(st, LEGACY.boot), compat.provablyDead(st, compat.currentBoot()));
+  if (st) legacyEq(`${tag}.bootMatches`, LEGACY.bootMatches(st, LEGACY.boot), compat.bootMatches(st, compat.currentBoot()));
+  legacyEq(`${tag}.runState`, LEGACY.runState(st, LEGACY.boot), compat.runState(st, compat.currentBoot()));
+  const stateForFailure = compat.runState(st, compat.currentBoot());
+  legacyEq(`${tag}.failureReasonOf`, LEGACY.failureReasonOf(st, stateForFailure), compat.failureReasonOf(st, stateForFailure));
+}
+
+/** 汇总对拍：旧核心摘要 vs 新核心（经边界解码）逐字段等价。 */
+const dualSummaryCases = [
+  ["S1", FILE_S1, RUNS],
+  ["STALE", FILE_STALE, RUNS],
+  ["UNVERSIONED", FILE_UNVERSIONED, RUNS],
+  ["NOBOOT", FILE_NOBOOT, RUNS],
+  ["OTHER", FILE_OTHER, RUNS],
+  ["S1_NO_MARKERS", FILE_S1, RUNS_NO_MARKERS],
+  ["V2", FILE_V2, RUNS_V2],
+  ["WF1", FILE_WF1, RUNS_WF],
+  ["WF2", FILE_WF2, RUNS_WF],
+  ["WF3", FILE_WF3, RUNS_WF],
+  ["WF4", FILE_WF4, RUNS_WF],
+];
+const dualShape = (summary) => ({
+  session: summary.session,
+  total: summary.total,
+  active: summary.active,
+  states: summary.states,
+  degraded: summary.degraded,
+  agents: summary.agents.map((entry) => ({
+    runId: entry.runId,
+    state: entry.state,
+    alive: entry.alive,
+    failureReason: entry.failureReason,
+    steerable: entry.steerable,
+    ownerSessionId: entry.ownerSessionId,
+  })),
+});
+for (const [name, file, root] of dualSummaryCases) {
+  const current = subagentSummary(file, { root, force: true, agents: true });
+  const legacy = LEGACY.summary(file, root);
+  check(
+    `双读对拍：${name} runId 集合/state/alive/failureReason/steerable/容器展开/degraded 逐字段等价`,
+    JSON.stringify(dualShape(current)) === JSON.stringify(dualShape(legacy)),
+    `new=${JSON.stringify(dualShape(current))} legacy=${JSON.stringify(dualShape(legacy))}`,
+  );
+}
+
+clearSubagentCaches(); // 双读对拍暖过缓存：恢复冷态，后面的 fs 计数断言才可比
 
 // ---------- fs 访问计数：证明「不读 events.jsonl」「不 listdir 根」 ----------
 const real = {

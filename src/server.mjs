@@ -25,7 +25,7 @@ import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachm
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
-import { createAttachRelayServer, createPluginBoundary, relaySummaryOf } from "./plugin-boundary/index.mjs";
+import { SUBAGENTS_STEER_COMMAND, createAttachRelayServer, createPluginBoundary, relaySummaryOf } from "./plugin-boundary/index.mjs";
 import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { AUTO_STATUS, LIVENESS, livenessOf, workingStateOf } from "./auto-status.mjs";
@@ -368,11 +368,10 @@ async function listCommands() {
 }
 
 /**
- * pi-subagents 注册的斜杠命令名（子代理 steer 的唯一通道：通道 A）。
- * 报文 = `/subagents-steer <runId>[ --child <childId>] <text>`；`--child` 只认 workflow key /
+ * 子代理 steer 命令名（插件注册的斜杠命令，真源在边界 `subagent-runs-compat.mjs`；通道 A）。
+ * 报文 = `/<命令名> <runId>[ --child <childId>] <text>`；`--child` 只认 workflow key /
  * child run id / `step:<i>`（插件侧 `resolveAsyncStatusChild` 解析）。
  */
-const SUBAGENTS_STEER_COMMAND = "subagents-steer";
 /** `GET /v1/subagents` 的能力位（与两端 `SUBAGENT_STEER_CAPABILITY` 同字，客户端按它开关 steer 输入框）。 */
 const SUBAGENT_STEER_CAPABILITY = "subagent-steer";
 /** steer 文本上限：与插件的 steer 请求校验同值（128 KiB）。 */
@@ -380,7 +379,7 @@ const MAX_STEER_TEXT_BYTES = 128 * 1024;
 
 /**
  * 子代理 steer 的通道前提（判据只有一份，`caps` 位与 `409 server_no_steer` 共用）：
- * `listCommands()` 的命令表里有 `subagents-steer`。缓存沿用 `listCommands()` 的 5 min，
+ * `listCommands()` 的命令表里有该 steer 命令名。缓存沿用 `listCommands()` 的 5 min，
  * 所以 5 s 轮询路径不会因此新增 spawn；取不到命令表（pi 缺席 / `PI_HUB_EXTENSIONS=off`）一律当「没有」。
  * @returns {Promise<boolean>}
  */
@@ -992,7 +991,7 @@ const lineageForRow = (id) => {
  *
  * 为什么不进全局会话扫描面：`sessions-index` 只列一级会话文件（数千文件的目录扫描是热点），
  * 子会话 `<父会话>.jsonl/<childRunId>/run-0/session.jsonl` 不该被扫进来。子会话身份只能从
- * 真源（`status.json.steps[].sessionFile`）按需解析，登记在这里，`/v1/sessions/:id/{detail,history,marks}`
+ * 真源（`status.json.steps[].sessionFile`，由边界模块提取候选）按需解析，登记在这里，`/v1/sessions/:id/{detail,history,marks}`
  * 在这一处 fallback。
  * 维护规则：`GET /v1/subagents?...&agents=1` 响应时把本次解析到的登记进来（文件 mtime 变了就更新），
  * 文件消失/越界（解析返回 null）或 run 不再出现就删除。`runId` 不对外，只用于同一次登记里
@@ -1752,7 +1751,7 @@ async function exportSessionFile(session, sessionId, formatRaw = "html") {
  */
 async function forkSession(registry, session, body = {}, onForked = null) {
   const snap = session.snapshot();
-  // 有活跃子代理时先拒绝：pi-subagents 把 `session_before_fork` 接到「switch sessions?」确认框，
+  // 有活跃子代理时先拒绝：子代理插件把 `session_before_fork` 接到「switch sessions?」确认框，
   // RPC 下没人回答 ⇒ 卡到 hub 的 30 s 命令超时。回滚（`/tree`）是原地换叶、不触发它，所以让用户改走回滚。
   if (snap.sessionFile) {
     const active = subagentSummary(snap.sessionFile, { force: true }).active;
@@ -1904,7 +1903,7 @@ function writeHistoryTreeCache(session, tree) {
  * 不写血缘、不广播 `session_added`/`forked`）。
  *
  * 为什么走扩展命令：pi RPC 没有 `navigate_tree`，但扩展命令上下文有 `ctx.navigateTree`
- * （`extensions/hub-tree.js` 注册 `/hub-rewind`），与 `/subagents-steer` 同一条 prompt 通道。
+ * （`extensions/hub-tree.js` 注册 `/hub-rewind`），与子代理 steer 命令同一条 prompt 通道。
  * 落点语义对齐 pi 1.10.0 `resolveTreeNavigationTarget`（`sessions-index.mjs#treeLandingOf`）：
  * user 消息 / `custom_message` ⇒ `landing:"before"`（leaf 移到其 `parentId`）；其它任何 entry ⇒ `landing:"at"`（leaf 移到 entry 自身）。
  * 校验口径（错误码全部复用既有契约，零协议变更；两个「换叶未生效」分支也落在既有 409 `busy` + hint，
@@ -1976,7 +1975,7 @@ function mapAttachRelayError(error) {
 
 /**
  * attach `/tree <entryId>`：经 owners 的 relay control 平面转发 `rewind`（不 spawn、不 fork）。
- * 读侧先按会话文件 + leaf overlay/pi-undo-pin 校验 target 与幂等；成功复核 leafId === expectedLeaf；
+ * 读侧先按会话文件 + leaf overlay/rewind 哨兵校验 target 与幂等；成功复核 leafId === expectedLeaf；
  * 失败按 HUB-CONTRACT.md §6.4 映射 HTTP（无 relay/ops 无 rewind ⇒ 现状 409 attached_read_only）。
  */
 async function navigateAttachedSessionTree(session, entryId, { timeoutMs } = {}) {
@@ -3523,7 +3522,7 @@ export function createHubServer({
 
       // GET /v1/subagents?session=<id> —— 本会话的子代理计数（客户端徽标「N 个（活跃 M）」）。
       // 只读、不 spawn、不进 SSE emit 路径：真源是插件落的 `<runDir>/status.json` 与
-      // `<runsRoot>/.active-runs/` marker（口径全在 src/subagent-runs.mjs）。鉴权同其他 `/v1/*`。
+      // `<runsRoot>/<活跃 marker 目录>` marker（口径全在 src/subagent-runs.mjs 与边界模块）。鉴权同其他 `/v1/*`。
       // 与 `/v1/sessions/:id/stats` 完全解耦：stats 的 live 分支是一次 RPC 往返，徽标 5 s 轮询不许挂上去。
       if (method === "GET" && url.pathname === "/v1/subagents") {
         const sessionId = (url.searchParams.get("session") ?? "").trim();
@@ -3551,7 +3550,7 @@ export function createHubServer({
         // 子会话登记用**未截断的全量快照**（limit 只截断 HTTP 响应 agents[]）：避免小 limit 请求
         // 把截断线外的子会话登记删掉；逐条重解析失败（status.json 缺失/无效/文件没了）仍逐条失效。
         if (wantAgents) syncChildSessions(summary.session ?? sessionId, subagentChildIndex(file));
-        // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有 `/subagents-steer` 命令
+        // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有子代理 steer 命令
         // ⇒ `POST /v1/subagents/:runId/steer` 可用；不可用时给空数组（客户端缺字段/空数组都当不可用）。
         // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerCommand()`），走 listCommands 的 5 min 缓存。
         summary.caps = (await hasSubagentSteerCommand()) ? [SUBAGENT_STEER_CAPABILITY] : [];
@@ -3564,8 +3563,8 @@ export function createHubServer({
         const leaf = parts[3];
 
         // POST /v1/subagents/:runId/steer  {session, text, childId?} → 202 {accepted, runId, channel:"prompt"}
-        // 实现 = 通道 A：在**父会话**（hub 自己 spawn 的 live 会话）上投一条 `/subagents-steer …`，
-        // 由 pi-subagents 注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）。
+        // 实现 = 通道 A：在**父会话**（hub 自己 spawn 的 live 会话）上投一条子代理 steer 命令，
+        // 由子代理插件注册的斜杠命令消费（pi 回 `disposition:"handled"`，不触发模型轮）。
         // **不**写 run 目录的 `control/steer-requests/`（那是插件私有格式，本批不用）⇒ 也不需要有写权限。
         // 已声明局限（docs/PROTOCOL.md 同文）：① 斜杠命令把多行压成一行；② 只承诺 202 accepted，不承诺 delivered。
         if (method === "POST" && leaf === "steer") {
@@ -3588,10 +3587,10 @@ export function createHubServer({
             const agent = agents.find((entry) => entry.runId === runId) ?? null;
             if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
             // 归属闸（与 agents[].steerable 同一判定）：只有**当前会话直接拥有**的 run 才允许投
-            // `/subagents-steer`。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但 pi-subagents
+            // 子代理 steer 命令。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但子代理插件
             // 的 run ownership 只在同进程 succession 链里继承；hub handoff 新 spawn pi 并停旧进程 ⇒
             // 跨进程不继承 ownership，插件会 ownsRun 拒收并落 isError，hub 若照旧回 202 就是谎报。
-            // 无权时直接 409 not_steerable，绝不向当前 pi 注入 `/subagents-steer`。
+            // 无权时直接 409 not_steerable，绝不向当前 pi 注入子代理 steer 命令。
             if (agent.steerable !== true) {
               throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");
             }
@@ -3599,16 +3598,16 @@ export function createHubServer({
             if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
               throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
             }
-            // 通道前提两项，同一错误码：命令表里没有 `subagents-steer`，或父会话不是本 hub 的写者
+            // 通道前提两项，同一错误码：命令表里没有该 steer 命令，或父会话不是本 hub 的写者
             // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
             if (!(await hasSubagentSteerCommand())) {
-              throw new HttpError(409, "hub cannot steer subagents (subagents-steer command is unavailable)", "server_no_steer");
+              throw new HttpError(409, `hub cannot steer subagents (${SUBAGENTS_STEER_COMMAND} command is unavailable)`, "server_no_steer");
             }
             const session = registry.get(sessionId) ?? null;
             if (!session || session.mode === "attached") {
               throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
             }
-            const message = `/subagents-steer ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
+            const message = `/${SUBAGENTS_STEER_COMMAND} ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
             // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
             const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch(() => {
               // Q7 阴控：不回显 pi 原始 error 文本（可能带参数原文/秘密），七码冻结不加 session_locked。
@@ -3639,7 +3638,7 @@ export function createHubServer({
         if (!cwd) throw new HttpError(400, "cwd is required", "cwd_missing");
         if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
-        // 续跑（resume）也是写：子会话只能由 pi-subagents 的 `subagent_resume` 处理。
+        // 续跑（resume）也是写：子会话只能由子代理插件的 `subagent_resume` 处理。
         if (resumeId) assertWritableSession(resumeId);
         let entry = resumeId ? findSession(resumeId) : null;
         if (resumeId && !entry) {
@@ -3857,7 +3856,7 @@ export function createHubServer({
             const file = entry.file;
             const records = file ? readSessionRecords(file) : [];
             const entries = records.filter((rec) => rec && typeof rec === "object" && rec.type !== "session");
-            // 与 attach `AttachedSession.command("get_entries")` 同一口径（REVIEW P2-1）：认 `pi-undo-pin` 有效 leaf，
+            // 与 attach `AttachedSession.command("get_entries")` 同一口径（REVIEW P2-1）：认 rewind 哨兵有效 leaf，
             // 不把 pin custom 记录自身的 id 当 leafId（pin at=null ⇒ null；坏 pin 忽略）。
             const leafId = effectiveLeafIdFromRecords(entries);
             return json(res, 200, {
@@ -4147,7 +4146,7 @@ export function createHubServer({
         if (method === "DELETE" && !leaf) {
           // Q7 方案 A（统一门）：写路径归 operator（未授权 cookie → 403 operator_required）。
           requireOperator(req, auth);
-          // 子会话的 jsonl 属 pi-subagents（父会话目录下）：停/删都算写，一律 409。
+          // 子会话的 jsonl 属子代理插件（父会话目录下）：停/删都算写，一律 409。
           assertWritableSession(sessionId);
           const live = registry.get(sessionId);
           const isDelete = url.searchParams.get("delete") === "1";

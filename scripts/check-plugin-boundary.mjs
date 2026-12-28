@@ -2,7 +2,7 @@
 /**
  * 插件边界门（repo-slim-r1 G2）：hub↔插件接缝只能从 `src/plugin-boundary/` 进出。
  *
- * 判据（`--selftest` 阴控三类坏样本必须 rc=1）：
+ * 判据（`--selftest` 阴控四类坏样本必须 rc=1）：
  *   1) 核心静态门：`src/**`（除 `src/plugin-boundary/**`）不得加载插件契约包
  *      （`pi-mailbox`/`pi-session-integrity`/`pi-auto-unattended`/`pi-session-registry`/`pi-session-inject`
  *      的 import/require/createRequire），不得出现插件 wire 字面量（注释也扫）。
@@ -11,8 +11,8 @@
  *      行数预算：普通文件 ≤500，`index.mjs`/`http.mjs` ≤700。
  *   3) 旧入口薄壳清零（T6 收紧）：`bridge-server.mjs` / `attach-relay-server.mjs` / `plugin-ops.mjs`
  *      已删除，不得再出现在 `src/`（出现即 FAIL；直接从 `src/plugin-boundary/` 取）。
- *   4) `--selftest`：临时副本注入三类坏样本（核心直连插件包 / wire 字面量泄漏 / 边界 import 核心）
- *      必须 rc=1，恢复后 rc=0。
+ *   4) `--selftest`：临时副本注入四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 /
+ *      边界 import 核心）必须 rc=1，恢复后 rc=0。
  *
  * 退出码：0=PASS / 1=FAIL。用法：`node scripts/check-plugin-boundary.mjs [--selftest]`。
  */
@@ -46,6 +46,14 @@ const WIRE_LITERALS = [
   "pi-hub-live-relay",
   "pi-hub-bridge",
   "pi-hub-relay",
+  // 子代理私有落盘格式与私有命令/哨兵（2026-12-28 批次 B；真源在 plugin-boundary/）
+  "pi-subagents",
+  "subagents-steer",
+  "async-subagent-runs",
+  ".active-runs",
+  "lifecycleArtifactVersion",
+  "pi-tmp/pi-subagents-uid",
+  "pi-undo-pin",
 ];
 /** 带理由的 wire 字面量白名单（`相对 src 的路径:字面量` → 理由）；当前为空。 */
 const WIRE_WHITELIST = new Map();
@@ -193,6 +201,12 @@ if (SELFTEST) {
       file: path.join(copy, "__bad-wire.mjs"),
       content: "export const bad = process.env.PI_ARCHIMEDES_BRIDGE;\n",
       expect: "__bad-wire.mjs",
+    },
+    {
+      name: "core-subagent-wire-literal-leak",
+      file: path.join(copy, "__bad-subagent-wire.mjs"),
+      content: 'export const bad = "async-subagent-runs";\nexport const pin = "pi-undo-pin";\n',
+      expect: "__bad-subagent-wire.mjs",
     },
     {
       name: "boundary-imports-core",

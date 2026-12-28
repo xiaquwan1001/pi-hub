@@ -619,8 +619,9 @@ const MUTANTS = [
   },
   {
     name: "命令名写成 subagents_steer（命令表永远命中不了）",
-    find: 'const SUBAGENTS_STEER_COMMAND = "subagents-steer";',
-    replace: 'const SUBAGENTS_STEER_COMMAND = "subagents_steer";',
+    file: "plugin-boundary/subagent-runs-compat.mjs",
+    find: 'export const SUBAGENTS_STEER_COMMAND = "subagents-steer";',
+    replace: 'export const SUBAGENTS_STEER_COMMAND = "subagents_steer";',
     expect: "202",
   },
   {

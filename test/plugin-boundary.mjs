@@ -46,6 +46,8 @@ const registry = await import("../src/registry.mjs");
 const mailboxContract = await import("pi-mailbox/contract");
 const envMod = await import("../src/plugin-boundary/env.mjs");
 const attachRelayMod = await import("../src/plugin-boundary/attach-relay.mjs");
+const rewindPinMod = await import("../src/plugin-boundary/rewind-pin.mjs");
+const compatMod = await import("../src/plugin-boundary/subagent-runs-compat.mjs");
 const oldOwner = await import("../src/session-owner.mjs");
 const oldPiSession = await import("../src/pi-session.mjs");
 
@@ -184,12 +186,62 @@ try {
     });
   });
 
+  // ---------------------------------------------------------------- 4b) 批次 B 边界模块（子代理解码 / rewind 哨兵）
+  await test("subagent-runs-compat：私有格式常量/解码导出形状（缺契约包 fail-open 不影响加载）", () => {
+    assert.equal(compatMod.STATUS_FILE, "status.json");
+    assert.equal(compatMod.ACTIVE_DIR, ".active-runs");
+    assert.equal(compatMod.LIFECYCLE_VERSION, 3);
+    assert.equal(compatMod.SUBAGENTS_STEER_COMMAND, "subagents-steer");
+    for (const name of [
+      "runsRoot",
+      "currentBoot",
+      "resetBootCache",
+      "pidAlive",
+      "isTerminalStatus",
+      "isVersioned",
+      "provablyDead",
+      "bootMatches",
+      "runState",
+      "sessionIdFromStatus",
+      "isWorkflowContainer",
+      "workflowChildRunIds",
+      "stepSessionFileCandidates",
+      "failureReasonOf",
+      "recheckVerdict",
+    ]) {
+      assert.equal(typeof compatMod[name], "function", name);
+    }
+    assert.equal(compatMod.isVersioned, boundary.isVersioned);
+    const boot = compatMod.currentBoot();
+    assert.equal(compatMod.runState({ lifecycleArtifactVersion: 3, state: "failed", pid: 1 }, boot), "failed");
+    assert.equal(compatMod.runState({ lifecycleArtifactVersion: 4, state: "exploded", pid: 1 }, boot), "unknown");
+    assert.equal(compatMod.provablyDead({ lifecycleArtifactVersion: 3, state: "running", pid: 999999 }, boot), true);
+    assert.equal(compatMod.failureReasonOf({ lifecycleArtifactVersion: 3, state: "failed", failureReason: "a\n b" }, "failed"), "a b");
+    assert.deepEqual(compatMod.stepSessionFileCandidates({ steps: [{ sessionFile: "/a" }, { sessionFile: "" }, { sessionFile: "b" }] }), ["/a", "b"]);
+  });
+
+  await test("rewind-pin：编解码真源 + live-relay 扩展复用同一常量（不双写）", async () => {
+    assert.equal(rewindPinMod.REWIND_PIN_ENTRY, "pi-undo-pin");
+    assert.equal(rewindPinMod.REWIND_PIN_ENTRY, boundary.REWIND_PIN_ENTRY);
+    assert.deepEqual(rewindPinMod.encodeRewindPinData("a1"), { v: 1, at: "a1" });
+    assert.deepEqual(rewindPinMod.encodeRewindPinData(null), { v: 1, at: null });
+    assert.deepEqual(rewindPinMod.decodeRewindPinData({ v: 1, at: null }), { valid: true, at: null });
+    assert.deepEqual(rewindPinMod.decodeRewindPinData({ v: 1, at: "a1" }, (id) => id === "a1"), { valid: true, at: "a1" });
+    assert.equal(rewindPinMod.decodeRewindPinData({ v: 1, at: "ghost" }, (id) => id === "a1").valid, false);
+    assert.equal(rewindPinMod.decodeRewindPinData({ v: 2, at: "a1" }).valid, false);
+    assert.equal(rewindPinMod.isRewindPinRecord({ type: "custom", customType: "pi-undo-pin" }), true);
+    const relayRewind = await import("../packages/live-relay/src/rewind.mjs");
+    assert.equal(relayRewind.REWIND_PIN_ENTRY, rewindPinMod.REWIND_PIN_ENTRY);
+  });
+
   // ---------------------------------------------------------------- 5) 导出 identity（旧薄壳 T6 已删除）
   await test("边界子模块与 barrel 同一实现（identity）", () => {
     assert.equal(envMod.stripBridgeEnv, boundary.stripBridgeEnv);
     assert.equal(attachRelayMod.createAttachRelayServer, boundary.createAttachRelayServer);
     assert.equal(attachRelayMod.relaySummaryOf, boundary.relaySummaryOf);
     assert.equal(attachRelayMod.resolveAttachRelayConfig, boundary.resolveAttachRelayConfig);
+    assert.equal(rewindPinMod.decodeRewindPinData, boundary.decodeRewindPinData);
+    assert.equal(compatMod.runState, boundary.runState);
     assert.equal(oldPiSession.liveSessionEnv, boundary.liveSessionEnv);
     assert.equal(oldOwner.CORE_STATUS, boundary.CORE_STATUS);
     assert.equal(oldOwner.OWNER_TTL_MS, boundary.OWNER_TTL_MS);

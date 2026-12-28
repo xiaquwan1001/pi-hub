@@ -13,8 +13,10 @@
  * recover the branch endpoint from the JSONL file.
  */
 
-/** Custom entry type shared with pi-undo-stack (not part of LLM context, not rendered). */
-export const REWIND_PIN_ENTRY = "pi-undo-pin";
+import { REWIND_PIN_ENTRY, encodeRewindPinData } from "../../../src/plugin-boundary/rewind-pin.mjs";
+
+/** Custom entry type shared with pi-undo-stack (not part of LLM context, not rendered); single source in hub boundary. */
+export { REWIND_PIN_ENTRY };
 
 function contentText(content) {
 	if (content == null) return "";
@@ -187,7 +189,7 @@ export async function executeRewind({ ctx, entryId, pi } = {}) {
 	let pin = false;
 	try {
 		if (typeof pi?.appendEntry === "function") {
-			pi.appendEntry(REWIND_PIN_ENTRY, { v: 1, at: leafAfter ?? null });
+			pi.appendEntry(REWIND_PIN_ENTRY, encodeRewindPinData(leafAfter));
 			pin = true;
 		}
 	} catch {
