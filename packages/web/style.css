@@ -324,7 +324,7 @@ body.creating-session .group-new {
   flex-direction: column;
 }
 
-/* 标题行：连接/活跃状态点贴在本会话标题左侧（原右侧控制区）；状态点本身语义/class 不变。 */
+/* 标题行：本会话运行态点贴在本会话标题左侧（只表达会话运行态，不承担连接详情入口）。 */
 .title-row {
   display: flex;
   align-items: center;
@@ -334,7 +334,6 @@ body.creating-session .group-new {
 
 .title-row .dot {
   flex: none;
-  cursor: pointer;
 }
 
 .title-row .title {
@@ -359,16 +358,27 @@ body.creating-session .group-new {
   align-items: center;
   min-width: 0;
 }
-#session-sub-text {
+#session-sub-text,
+.session-runtime {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-runtime {
+  color: var(--fg-dim);
+}
+/* 副标题分隔号：仅当前后两段都有内容时出现，隐藏/空串不留下悬空 ·。 */
+.session-model-meta:not([hidden]) + .session-runtime:not(:empty)::before,
+.session-runtime:not(:empty) + #session-sub-text:not(:empty)::before,
+#session-crumbs:not([hidden]) + .session-runtime:not(:empty)::before {
+  content: "· ";
 }
 /* 顶栏唯一模型/思考强度展示位（点它展开/收起输入栏的选择器，不新增按钮锚点）。 */
 .session-model-meta {
   flex: 0 1 auto;
   max-width: 100%;
-  margin-left: 6px;
   color: var(--fg);
   opacity: 0.88;
   cursor: pointer;
@@ -426,6 +436,38 @@ body.creating-session .group-new {
 
 .dot.busy {
   background: var(--accent);
+}
+
+/* 顶栏会话运行态点（与 .dot.busy 的旧连接语义分离）：生成中=绿、空闲=中性、待唤醒=琥珀、只读/桌面=accent、未运行/不活跃=灰。 */
+.dot.running {
+  background: var(--ok);
+}
+.dot.idle {
+  background: var(--fg-dim);
+  opacity: 0.55;
+}
+.dot.parked {
+  background: #f59e0b;
+}
+.dot.attached {
+  background: var(--accent);
+}
+
+/* 连接状态点已移到顶栏右侧（仍可点开连接详情）：画成细环，避免与会话运行态实心绿点混淆。 */
+.topbar > #conn-dot {
+  flex: none;
+  cursor: pointer;
+  opacity: 0.8;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-dim);
+}
+.topbar > #conn-dot.off {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #4b5563;
+}
+.topbar > #conn-dot.busy {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
 /* 会话操作（align 安卓会话页顶部动作）：web-layout-r1 §2 A 起并进 `.topbar` 右侧图标区
@@ -5665,6 +5707,7 @@ html.pihub-shell .topbar .sub {
   width: 100%;
   font-size: 10px;
   text-align: center;
+  justify-content: center;
 }
 html.pihub-shell .topbar #session-actions .act {
   padding: 4px 3px;
@@ -6013,7 +6056,8 @@ html.pihub-shell .topbar #session-actions #act-usage,
 html.pihub-shell .topbar #session-actions #agent-slot {
   display: none;
 }
-html.pihub-shell .topbar .title-row #conn-dot {
+html.pihub-shell .topbar .title-row #session-status-dot,
+html.pihub-shell .topbar #conn-dot {
   display: none;
 }
 html.pihub-shell .topbar #session-actions #act-compact {

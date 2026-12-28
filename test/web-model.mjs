@@ -52,7 +52,8 @@ import {
   processFoldLabel,
   processGroupHeaderLabel,
   processGroupLabel,
-  sessionTitle,
+  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems,
+  sessionRuntimeStatus, sessionRuntimeView,
   setProcessFolded,
   shouldAutoCheckUpdate,
   updateDecision,
@@ -508,14 +509,33 @@ check("role=tool 的旧格式也能并回", legacy[0]?.tools.get("k")?.preview =
 // 空历史
 check("空历史给空数组", historyToItems(undefined).length === 0);
 
-// ---------- 会话标题（顶栏不能整行 UUID） ----------
-check("有 name 就用 name", sessionTitle({ name: "修路由", cwd: "/home/me/x" }) === "修路由");
-check("没 name 用 cwd 目录名", sessionTitle({ cwd: "/home/me/pi-hub-suite/" }) === "pi-hub-suite");
+// ---------- 会话标题（name 优先 → 首次用户侧发言摘要 → 占位；不再用 cwd/短 id） ----------
+check("有 name 就用 name（自定义名优先于 preview）", sessionTitle({ name: "修路由", preview: "第一句用户消息", cwd: "/home/me/x" }) === "修路由");
+check("没 name 用 preview 首行摘要（不再用 cwd 目录名）", sessionTitle({ preview: "帮我修一下路由", cwd: "/home/me/pi-hub-suite/" }) === "帮我修一下路由");
 check(
-  "没 name 没 cwd 用短 id（不是 36 字符 UUID）",
-  sessionTitle({ sessionId: "01a248f5-eb99-767c-a52b-a39162540514" }) === "01a248f5",
+  "没 name 用 firstUserText，并截断到 16 字（含省略号）",
+  sessionTitle({ firstUserText: "一二三四五六七八九十一二三四五六七八九十" }) === "一二三四五六七八九十一二三四五…",
+);
+check("首行 + 压空白 + 去插件标签", sessionTitleSnippet("\n【pi:handoff:kickoff】 # 重构路由\n第二行") === "# 重构路由");
+check("items 首条用户发言兜底（跳过 custom_message）", firstUserTextFromItems([{ role: "user", messageType: "custom_message", text: "注入" }, { role: "user", text: "真正第一句" }]) === "真正第一句");
+check("sessionTitle fallbackText 参数生效", sessionTitle({}, "来自 items 的第一句") === "来自 items 的第一句");
+check("sessionTitleFull 给完整首行（hover 用）", sessionTitleFull({ preview: "很长很长的一句话\n第二行" }) === "很长很长的一句话");
+check(
+  "没 name 没发言 不再用短 id / cwd（空会话保持占位）",
+  sessionTitle({ cwd: "/home/me/pi-hub-suite/", sessionId: "01a248f5-eb99-767c-a52b-a39162540514" }) === "pi hub",
 );
 check("全空给默认标题", sessionTitle(null) === "pi hub");
+
+// ---------- 顶栏会话运行态（不把未运行当运行中；连接状态另属 #conn-dot） ----------
+check("运行态：streaming ⇒ generating", sessionRuntimeStatus({ streaming: true }) === "generating");
+check("运行态：live 行 running ⇒ generating", sessionRuntimeStatus({ row: { live: true, status: "running" } }) === "generating");
+check("运行态：live idle ⇒ idle", sessionRuntimeStatus({ row: { live: true, status: "idle", liveness: "inactive" } }) === "idle");
+check("运行态：live parked ⇒ parked", sessionRuntimeStatus({ row: { live: true, status: "idle", liveness: "parked" } }) === "parked");
+check("运行态：非 live 无写者 ⇒ notRunning（不得绿点）", sessionRuntimeStatus({ row: { live: false, status: "idle" } }) === "notRunning");
+check("运行态：只读 viewer/桌面 owner 有活写者", sessionRuntimeStatus({ peek: { live: false, viewer: { alive: true, mode: "viewer" } } }) === "viewer" && sessionRuntimeStatus({ peek: { live: false, viewer: { alive: true, mode: "owner" } } }) === "desktop");
+check("运行态：非 live + inactive ⇒ inactive", sessionRuntimeStatus({ row: { live: false, inactive: true } }) === "inactive");
+check("运行态视图 dot class：未运行=off/生成中=running/空闲=idle", sessionRuntimeView({ row: { live: false } }).dotClass === "dot off" && sessionRuntimeView({ streaming: true }).dotClass === "dot running" && sessionRuntimeView({ row: { live: true, status: "idle" } }).dotClass === "dot idle");
+check("运行态文案：未运行/生成中/空闲/待唤醒走 i18n 键表", sessionRuntimeView({ row: { live: false } }).text === "未运行" && sessionRuntimeView({ streaming: true }).text === "生成中" && sessionRuntimeView({ row: { live: true, status: "idle" } }).text === "空闲" && sessionRuntimeView({ row: { live: true, status: "idle", liveness: "parked" } }).text === "待唤醒");
 
 // ---------- 会话索引信息复制（顶栏 ⋯：仅 resume 命令 + 标题 + 工作目录） ----------
 const resumeText = sessionResumeInfoText({

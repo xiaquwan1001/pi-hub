@@ -23,8 +23,8 @@ import {
   touchRecentWorkspace, workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
 } from "./model.js";
 import { applyThinkingLevel, renderSessionModelMeta, resetSessionModelUi, setModelSelectorsExpanded } from "./session-model-meta.js";
-import { applySession, linkSessionApply } from "./session-apply.js";
-export { applyThinkingLevel, renderSessionModelMeta, applySession };
+import { applySession, linkSessionApply, renderSessionTopbar } from "./session-apply.js";
+export { applyThinkingLevel, renderSessionModelMeta, applySession, renderSessionTopbar };
 import { groupPageOf, historyTsFloor, setGroupPage } from "./model-view.js";
 import { allReadAt, pruneReadAt, reconcileRefreshedSessions } from "./model-status.js";
 import { SETTINGS_STORE_KEYS, normalizeUnreadCleanupDays } from "./model-settings.js";
@@ -92,7 +92,7 @@ function scheduleLiveRelist(delay = 0) {
 export function applyLiveFrame(ev) {
   if (!ev || typeof ev !== "object") return;
   const res = applyLiveEvent(state, ev);
-  if (res.changed) patchDrawerLive(res);
+  if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
   syncRecentActivityAfterLive();
   const now = Date.now();
   for (const path of res.unknownPaths ?? []) {
@@ -109,7 +109,7 @@ export function applyLiveFrame(ev) {
 /*** 应用一帧 `live_sessions` 全量快照（断线重连对账）：替换 live 集合并把失踪行置 false。 */
 export function applyLiveSessionsSnapshot(sessions) {
   const res = applyLiveSnapshot(state, sessions);
-  if (res.changed) patchDrawerLive(res);
+  if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
   syncRecentActivityAfterLive();
 }
 /*** 活跃工作区 SSE 增量总入口（app.js 的 session_live/live_sessions 分支）：按 type 分发。 */
@@ -122,9 +122,8 @@ export function applyLiveStreamFrame(ev) {
 export function applyLocalLiveStatus(ev) {
   const res = applyLocalSessionStatus(state, ev);
   if (res.changed) patchDrawerLive(res);
-  syncRecentActivityAfterLive();
+  syncRecentActivityAfterLive(); renderSessionTopbar();
 }
-
 /**
  * 拉一次 `GET /v1/sessions?live=1` 全量快照并对账组头（dispatch-r13 U4 的无 SSE 兜底路径）。
  * 与 SSE 的 `live_sessions` 帧同一口径（`applyLiveSnapshot` + `patchDrawerLive`），幂等：
@@ -135,7 +134,7 @@ export async function refreshLiveSnapshot() {
     const liveData = await api(`${endpointPath("sessions-list")}?live=1`);
     if (!Array.isArray(liveData?.sessions)) return false;
     const res = applyLiveSnapshot(state, liveData.sessions);
-    if (res.changed) patchDrawerLive(res);
+    if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
     return res.changed;
   } catch {
     return false;
@@ -276,6 +275,7 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
     if (!older && pruneIndex) refreshWorkspaceSortStateForCurrentMode();
     // 非翻页（首屏/刷新）在这里重画；翻页的重画与复位在 finally 里同批做，见下。
     if (!older) renderDrawer();
+    if (!older) renderSessionTopbar();
   } finally {
     // dispatch-r11 W1（用户报的「一直加载中」）：
     // drawer.js 按 loading 状态写组尾/横幅按钮的 `disabled` 与文案，所以复位必须**先于**重画 ——
@@ -449,15 +449,19 @@ export function noteCurrentRead() {
  * `peek` 为 null（detail 拿不到）也按不连处理：宁可不实时，也不为一个只看一眼的会话拉起 pi。
  */
 export function applyPeek(peek) {
+  state.peek = peek ?? null;
   const note = $("peek-note");
+  // 底部只保留「另一处打开 / 桌面 attach」的只读提示；「未运行」已改由顶栏副标题承载（不占这一行）。
+  const noteText = peek?.live === false && peek?.viewer?.alive === true ? (peek.note ?? "") : "";
   if (note) {
-    note.textContent = peek?.note ?? "";
-    note.hidden = !peek?.note;
+    note.textContent = noteText;
+    note.hidden = !noteText;
   }
   // 「只读打开中」= 这次没连流：发送时的「已接管」提示只在这个状态下弹一次。
   // 注意只停当前会话流：全局流（`/v1/events`）始终保留，只读会话也能实时收到全局帧。
   state.peeking = !peek?.follow; state.attachReadOnly = peek?.attachReadOnly === true;
   state.attachRewind = peek?.attachRewind === true;
+  renderSessionTopbar();
   if (peek?.follow) {
     // 已经有流就不再起第二条：becomeLive 在已实时时只收提示行（两路 SSE 会让 seq 去重看到双源）
     if (!state.stream) connectStream();
@@ -538,9 +542,7 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   // 上一个会话的流与只读提示立刻清掉：peek 结论要等 detail 回来（会话切走就不落）
   state.claimedFor = null;
   applyPeek(null);
-  $("session-title").textContent = id.slice(0, 8);
-  $("session-title").title = id;
-  setSubText("");
+  renderSessionTopbar(); setSubText("");
   renderSessionCrumbs();
   // 会话一打开就先把占位改成「默认」（F4）：`starting` 时 /state 可能还没 model，
   // 等状态/历史到了再由 applySession / 历史回填成真模型。
@@ -572,7 +574,7 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
     state.historyRaw = cached;
     state.replayFloorMs = historyTsFloor(state.historyRaw);
     state.items = historyToItems(state.historyRaw);
-    renderMessages();
+    renderMessages(); renderSessionTopbar();
   }
 
   // 「能不能实时」与历史并行拿（peek-mode-r1）：`/v1/sessions/:id` 给 `live` + 只增字段
@@ -599,7 +601,7 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
     // 载入最新一页时用户没在读旧页（刚打开）：整屏重画并贴底。
     state.replayFloorMs = historyTsFloor(state.historyRaw);
     state.items = historyToItems(state.historyRaw);
-    renderMessages();
+    renderMessages(); renderSessionTopbar();
     renderHistoryMore();
     saveHistoryCache(id, state.historyRaw);
     // 历史里最后一条 assistant 带 model 就选上（/state 拿不到时的补路，F4）

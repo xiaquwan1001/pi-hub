@@ -55,13 +55,13 @@
       <header class="topbar">
         <div class="title-block">
           <div class="title-row">
-            <!-- 连接/活跃状态点（原在右侧控制区）：点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动不变。 -->
-            <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
+            <!-- 本会话运行态点：生成中/空闲/待唤醒/未运行/不活跃/只读/桌面写（由 session-apply.js#renderSessionTopbar 驱动）。 -->
+            <span id="session-status-dot" class="dot off"></span>
             <span id="session-title" class="title">pi hub</span>
           </div>
-          <!-- `#session-sub` = 一行状态文字；会话有父链时在同一行前置一行血缘面包屑
-               （`祖先 › 父 › 当前`，每段可点跳转；见 web/app.js renderSessionCrumbs）。 -->
-          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><span id="session-sub-text"></span><label id="session-model-meta" class="session-model-meta" for="composer-model-toggle" hidden></label></span>
+          <!-- `#session-sub` = 副标题：模型 + 推理档位（#session-model-meta，可点展开选择器）+ 运行状态（#session-runtime）；
+               队列计数/已删提示等临时文案仍走 #session-sub-text；有父链时在该行前置血缘面包屑。 -->
+          <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><label id="session-model-meta" class="session-model-meta" for="composer-model-toggle" hidden></label><span id="session-runtime" class="session-runtime"></span><span id="session-sub-text"></span></span>
         </div>
         <!-- 会话操作（压缩 / 用量 + 子代理徽标）：**只放本会话级**的键。
              分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
@@ -78,6 +78,8 @@
           <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
           <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
         </div>
+        <!-- 连接状态点（点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动）：移出标题行，避免与会话运行态混淆。 -->
+        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
         <button id="btn-new" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
         <button id="btn-menu" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
         <!-- T14：薄壳内仿原生 ChatTopBar 的自动朗读开关（checkbox+label，无 button/click 监听，不破 A12 基线；浏览器直连隐藏）。 -->

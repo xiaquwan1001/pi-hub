@@ -2,11 +2,11 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
-import { t } from "./i18n.js";
+import { shellDisplayTitle } from "./platform-shell.js";
+import { onLocaleChange, t } from "./i18n.js";
 import { api } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { defaultModelOptionLabel, pickSessionModel, sessionTitle } from "./model.js";
+import { defaultModelOptionLabel, firstUserTextFromItems, pickSessionModel, sessionRuntimeView, sessionTitle, sessionTitleFull } from "./model.js";
 import { explicitModel } from "./session-model-choice.js";
 import { applyPickerDefaults, renderSessionModelMeta, renderThinkingOptions } from "./session-model-meta.js";
 
@@ -17,17 +17,55 @@ export function linkSessionApply(deps) {
   ({ setSubText, renderSessionCrumbs, selectSessionModel, setModelPlaceholder } = deps);
 }
 
+function topbarContext() {
+  const id = state.sessionId;
+  const session = state.session && (!id || state.session.id === id || state.session.sessionId === id) ? state.session : null;
+  if (!id) return { id: null, session: null, row: null, firstUserText: "" };
+  const listRow = (state.sessions ?? []).find((r) => r?.id === id) ?? null;
+  const liveRow = (state.liveSessions ?? []).find((r) => r?.id === id) ?? null;
+  const row = listRow ? { ...listRow, ...(liveRow ?? {}) } : liveRow ?? null;
+  return { id, session, row, firstUserText: firstUserTextFromItems(state.items) };
+}
+
+/** 顶栏：标题（name → 首次用户发言摘要 → pi hub）+ 本会话运行态点与副标题运行状态（唯一渲染出口）。 */
+export function renderSessionTopbar() {
+  if (typeof document === "undefined") return;
+  const ctx = topbarContext();
+  const titleEl = $("session-title");
+  const name = [ctx.session?.name, ctx.row?.name].find((v) => typeof v === "string" && v.trim()) ?? "";
+  const firstText = [ctx.session?.preview, ctx.session?.firstUserText, ctx.row?.preview].find((v) => typeof v === "string" && v.trim()) ?? "";
+  const source = { name, preview: firstText };
+  if (titleEl) {
+    const title = ctx.id ? sessionTitle(source, ctx.firstUserText) : "pi hub";
+    titleEl.textContent = shellDisplayTitle(title);
+    titleEl.title = ctx.id ? sessionTitleFull(source, ctx.firstUserText) : "";
+  }
+  const dot = $("session-status-dot");
+  const runtimeEl = $("session-runtime");
+  if (!ctx.id) {
+    if (dot) { dot.className = "dot off"; dot.title = ""; }
+    if (runtimeEl) runtimeEl.textContent = "";
+    return;
+  }
+  const view = sessionRuntimeView({
+    streaming: state.streaming === true,
+    row: ctx.row,
+    session: ctx.session,
+    peek: state.peek ?? null,
+  });
+  if (dot) {
+    dot.className = view.dotClass;
+    dot.title = t("topbar.sessionStatus", { status: view.text });
+  }
+  if (runtimeEl) runtimeEl.textContent = view.text;
+}
+
 export function applySession(session) {
   if (session?.id && session.id !== state.sessionId) return;
   const choice = explicitModel(state.sessionId);
   if (choice) session = { ...session, model: { provider: choice.provider, id: choice.modelId } };
   state.session = session;
-  const title = sessionTitle(session, state.sessionId);
-  $("session-title").textContent = shellDisplayTitle(title);
-  // 完整值放 title 属性（标题只显示人读的那段，hover 才能看到全路径/全 id）
-  $("session-title").title = session?.name || session?.cwd || session?.id || session?.sessionId || state.sessionId || "";
-  const parts = shellUiActive() ? [session?.status].filter((s) => s && s !== "idle") : [session?.cwd, session?.status].filter(Boolean);
-  setSubText(parts.join(" · "));
+  renderSessionTopbar();
   // 顶栏状态文字变了就顺手重算面包屑：父会话行可能刚随后台列表刷新到（crumbs 只读 `state.sessions`）
   renderSessionCrumbs();
   // 推理强度以 /state 快照为准（live 快照 / 文件快照都带 thinkingLevel）
@@ -57,3 +95,5 @@ export async function loadThinking(id) {
   renderThinkingOptions(state.levels, state.level);
   renderSessionModelMeta();
 }
+
+onLocaleChange(() => { if (typeof document !== "undefined") { renderSessionTopbar(); renderSessionModelMeta(); } });

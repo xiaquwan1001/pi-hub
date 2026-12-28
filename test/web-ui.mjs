@@ -197,20 +197,30 @@ check("不再有旧的单 pre 工具正文函数", !app.includes("function toolB
 // ---------- 5) 新建会话入口 ----------
 check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && /id="btn-new"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) && ZH["drawer.newSession"] === "新建会话");
 check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[\s\S]*<\/header>/.test(html));
-// 活跃/连接状态点 🟢 移到左侧、本会话标题旁（原在右侧控制区）；语义/class/点击接线不变。
+// 顶栏运行态点与会话标题同行；连接状态点（点开连接详情）移出标题行，避免与运行态绿点混淆。
 {
   const topbarHtml = html.slice(html.indexOf('<header class="topbar">'), html.indexOf("</header>"));
   const titleBlock = topbarHtml.slice(topbarHtml.indexOf('<div class="title-block">'), topbarHtml.indexOf('<div id="session-actions"'));
-  const dotAt = titleBlock.indexOf('id="conn-dot"');
+  const statusDotAt = titleBlock.indexOf('id="session-status-dot"');
   const titleAt = titleBlock.indexOf('id="session-title"');
-  const actions = topbarHtml.slice(topbarHtml.indexOf('<div id="session-actions"'), topbarHtml.indexOf('id="btn-new"'));
-  const dotBeforeTitle = dotAt >= 0 && titleAt > dotAt && titleBlock.includes('class="title-row"');
+  const connAt = topbarHtml.indexOf('id="conn-dot"');
+  const actionsEnd = topbarHtml.indexOf('id="btn-new"');
+  const statusBeforeTitle = statusDotAt >= 0 && titleAt > statusDotAt && titleBlock.includes('class="title-row"');
+  const connOutsideTitle = connAt >= topbarHtml.indexOf('</div>') && connAt < actionsEnd && !titleBlock.includes('id="conn-dot"');
   check(
-    "顶栏状态点 #conn-dot 在左侧标题行内、本会话标题左边（不在右侧控制区）",
-    dotBeforeTitle && !actions.includes('id="conn-dot"') &&
+    "顶栏运行态点 #session-status-dot 在标题行内、标题左边；连接点 #conn-dot 移出标题行（仍在顶栏可点开连接详情）",
+    statusBeforeTitle && connOutsideTitle &&
       read("web/net.js").includes('const dot = $("conn-dot")') &&
       read("web/panels.js").includes('$("conn-dot").addEventListener("click", toggleConnDetail)'),
-    `dot=${dotBeforeTitle} actionsHasDot=${actions.includes('id="conn-dot"')}`,
+    `statusDot=${statusBeforeTitle} connOutsideTitle=${connOutsideTitle}`,
+  );
+  check(
+    "顶栏运行状态由 session-apply.js#renderSessionTopbar 统一驱动（标题/运行态点/副标题）；status 事件不再改连接点",
+    read("web/session-apply.js").includes("export function renderSessionTopbar()") &&
+      read("web/session-apply.js").includes('const runtimeEl = $("session-runtime")') &&
+      read("web/session-apply.js").includes('const dot = $("session-status-dot")') &&
+      !/net\.setConn\(busy/.test(read("web/app.js")) &&
+      read("web/app.js").includes("sessions.renderSessionTopbar();"),
   );
 }
 check(
@@ -1829,7 +1839,7 @@ if (process.argv.includes("--selftest")) {
     "index.html：#peek-note 在 footer.composer 内（流内行，空串 hidden）",
     /<footer class="composer">(?:[\s\S]*?)<p id="peek-note" class="peek-note" hidden><\/p>(?:[\s\S]*?)<\/footer>/.test(html),
   );
-  check("applyPeek 落文案：空串就 hidden", peekFn.includes("note.textContent = peek?.note") && peekFn.includes("note.hidden = !peek?.note"));
+  check("applyPeek 落文案：底部只留只读/桌面 attach 提示，未运行不留底（空串就 hidden）", peekFn.includes('peek?.live === false && peek?.viewer?.alive === true') && peekFn.includes("note.textContent = noteText") && peekFn.includes("note.hidden = !noteText"));
   check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
 
   // 4) 发送即接管：claimed:true ⇒ toast + 切回 live；409 session_locked 不自吞

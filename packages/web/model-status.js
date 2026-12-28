@@ -112,6 +112,74 @@ export function sessionBadgeText(row, { streaming = false, time = "" } = {}) {
   return time ?? "";
 }
 
+/** 顶栏会话运行态（modelStatus.* 键）；与 `sessionBadgeText` 同一张 live/liveness 口径，另补 `未运行/只读/桌面正在写`。 */
+const SESSION_RUNTIME_LABEL_KEYS = {
+  generating: "modelStatus.generating",
+  parked: "modelStatus.parked",
+  idle: "modelStatus.idle",
+  inactive: "modelStatus.inactive",
+  notRunning: "modelStatus.notRunning",
+  viewer: "modelStatus.viewer",
+  desktop: "modelStatus.desktop",
+};
+
+/** 顶栏运行态点样式（生成中=绿、空闲=中性、待唤醒=琥珀、只读/桌面=accent、未运行/不活跃=灰）。 */
+const SESSION_RUNTIME_DOT_CLASS = {
+  generating: "dot running",
+  parked: "dot parked",
+  idle: "dot idle",
+  inactive: "dot off",
+  notRunning: "dot off",
+  viewer: "dot attached",
+  desktop: "dot attached",
+};
+
+function sessionBusyOf(session) {
+  if (!session || typeof session !== "object") return false;
+  const status = String(session.status ?? "").trim().toLowerCase();
+  const last = String(session.lastStatus ?? "").trim().toLowerCase();
+  return (
+    session.isStreaming === true ||
+    session.isCompacting === true ||
+    ["starting", "running", "thinking", "compacting"].includes(status) ||
+    last === "running"
+  );
+}
+
+/**
+ * 顶栏「当前会话」运行态（唯一真源，纯函数）：
+ * - generating：本地 streaming / 行忙（rowIsBusy）/ `/state` 快照 isStreaming/compacting/status 忙；
+ * - parked：live 且 liveness=parked（待唤醒）；
+ * - idle：live 且非忙非待唤醒（进程活着但空闲）；
+ * - viewer / desktop：非 live 但别处有活写者（只读打开 / 桌面正在写）；
+ * - inactive：非 live 且会话带 inactive:true 标记；
+ * - notRunning：其余（没有活写者，不冒充运行中）。
+ * @param {{streaming?:boolean, row?:any, session?:any, peek?:any}} [input]
+ * @returns {"generating"|"parked"|"idle"|"viewer"|"desktop"|"inactive"|"notRunning"}
+ */
+export function sessionRuntimeStatus({ streaming = false, row = null, session = null, peek = null } = {}) {
+  if (streaming === true || rowIsBusy(row) || sessionBusyOf(session)) return "generating";
+  if (row?.live === true || peek?.live === true) {
+    const liveness = row ? liveLivenessOf(row) : null;
+    if (liveness === "parked" || (!liveness && row?.parked === true)) return "parked";
+    return "idle";
+  }
+  const viewer = peek?.viewer && peek.viewer.alive === true ? peek.viewer : null;
+  if (viewer) return viewer.mode === "viewer" ? "viewer" : "desktop";
+  if (row?.inactive === true || session?.inactive === true) return "inactive";
+  return "notRunning";
+}
+
+/** 顶栏运行态视图：`{state, text, dotClass}`（文案走 i18n，locale 切换时由渲染层重画）。 */
+export function sessionRuntimeView(input = {}) {
+  const state = sessionRuntimeStatus(input);
+  return {
+    state,
+    text: t(SESSION_RUNTIME_LABEL_KEYS[state]),
+    dotClass: SESSION_RUNTIME_DOT_CLASS[state],
+  };
+}
+
 /**
  * 子代理 run 的状态标识（复用主会话状态口径，仅在 `running`/`queued` 这种与主会话同义的状态上映射；
  * 终态保留服务端 state 原文）。`alive` 只用于轮询/steer/过程组自动展开，不参与状态展示——

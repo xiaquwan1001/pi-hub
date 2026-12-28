@@ -7,7 +7,7 @@ import {
 import { ApiError, api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
-import { applyLocalLiveStatus, becomeLive, loadSessions, openSession } from "./sessions.js";
+import { applyLocalLiveStatus, becomeLive, loadSessions, openSession, renderSessionTopbar } from "./sessions.js";
 import { applyThinkingLevel, changeSessionModel, changeSessionThinking, loadModels, refreshPickerLabels, renderSessionModelMeta, selectSessionModel, setModelSelectorsExpanded, setModelPlaceholder } from "./session-model-meta.js";
 export { loadModels, selectSessionModel, setModelPlaceholder };
 import {
@@ -389,6 +389,7 @@ export async function send() {
       echoItem = optimisticUserItem(finalText, undefined, optimisticAttachments);
       state.items.push(echoItem);
       appendItemEl(echoItem);
+      renderSessionTopbar();
       // F9 + r11 契约 B：执行中发送必须显式声明语义（服务端 readStreamingBehavior 只认 steer/followUp，
       // 不传就会被 pi 以 409 prompt_rejected 拒掉，W-VERIFY 实测）。默认插队，只显式「排队」时才用 followUp。
       if (state.streaming) {
@@ -530,8 +531,8 @@ async function applyNativeResult(result, name) {
 /** /model /thinking /name 改了会话状态：刷新选择器、标题、用量（都是现有函数，不新增状态源）。 */
 async function refreshAfterNativeStateChange(command, result) {
   if (command === "name" && result.name) {
-    $("session-title").textContent = result.name;
-    $("session-title").title = result.name;
+    if (state.session) state.session.name = result.name;
+    renderSessionTopbar();
   }
   // 无参 `/model`：服务端回当前模型 + `list`（可选清单）；只 toast「当前模型 X」等于把清单丢了（V-2）。
   if (command === "model" && result.model) {
