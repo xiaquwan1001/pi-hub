@@ -12,14 +12,16 @@
 //   D 重复文本 / 前缀后缀重叠（mergeStreamText + planReplayText 幂等）
 //   E assistant_message 定稿与 text_delta/text_end 双写；重复 assistant_message / 键失配重复回放不重复建条
 //   F 历史重拉（gap 重连 `renderHistoryPreservingLive`）与 live 项幂等：历史已落盘的汇报不再被 live 副本画第二遍
+//   G 切会话后旧分页 / 跳最早的回包不会拼入新历史、污染缓存或释放新请求的锁
 //
-// 阴性控制（`--selftest`）：把 pi-hub-web 复制到临时目录改出 6 类坏实现后重跑同一套断言，必须判红：
+// 阴性控制（`--selftest`）：把 pi-hub-web 复制到临时目录改出 7 类坏实现后重跑同一套断言，必须判红：
 //   ① model-blocks 退回 `Number(null)===0`（缺 blockIndex 当第 0 块）→ C 红
 //   ② history-paging 去掉 live 去重（历史项与 live 项直接拼接）→ F 红
 //   ③ messages#syncFinalText 去掉多块守卫（定稿聚合串写回末块）→ C 红
 //   ④ stream.js 重连 awaitLive 退回 `cursor === 0` → B 红
 //   ⑤ net.js consumeReplayFrames 去掉键失配的文本/签名去重 → E 红
 //   ⑥ model-blocks#mergeStreamText 退回「重放直接覆盖历史」→ D 红
+//   ⑦ 历史分页不区分同一会话重开前后的请求 → G 红
 //
 // 用法：node test/web-stream-dup.mjs [--selftest]
 // 退出码：0=全过 / 1=有 FAIL。不联网、不启服务（DOM/存储/fetch/EventSource 全打桩）。
@@ -242,7 +244,7 @@ Object.defineProperty(globalThis, "navigator", {
 globalThis.fetch = async (urlPath, opts = {}) => {
   const url = String(urlPath);
   requests.push({ url, method: opts.method ?? "GET", body: typeof opts.body === "string" ? opts.body : null });
-  const { status = 200, body = {}, headers = new Map() } = route(url, opts);
+  const { status = 200, body = {}, headers = new Map() } = await route(url, opts);
   const text = typeof body === "string" ? body : JSON.stringify(body ?? null);
   const res = responseOf(status, text);
   if (headers instanceof Map) {
@@ -898,6 +900,69 @@ async function runAssertions(webRoot) {
     route = () => ({ status: 200, body: {} });
   }
 
+  // G：手动控制两次请求返回顺序，覆盖切走、切回同一 id 以及旧游标报错。
+  {
+    const row = (entryId) => ({ entryId, role: "user", text: entryId });
+    const ids = (rows) => rows.map((m) => m.entryId).join(",");
+    const open = (id) => {
+      resetSession(w);
+      state.sessionId = id;
+      seedHistory(w, [row(id)]);
+      state.historyTotal = 2;
+      state.historyHasMore = true;
+      state.historyNextBefore = id;
+      state.historyLoadingOlder = false;
+      timeline.saveHistoryCache(id, state.historyRaw);
+    };
+    // 重开 A 但还没发起新分页：请求序号没变，旧锁已被切换动作清掉。
+    open("A");
+    const pending = Promise.withResolvers();
+    route = () => pending.promise;
+    const loading = timeline.loadOlderHistory();
+    open("B");
+    open("A");
+    pending.resolve({ body: { messages: [row("stale")], total: 2 } });
+    await loading;
+    check("G0 切回 A 未再次翻页也丢弃旧响应", !state.historyLoadingOlder && ids(state.historyRaw) === "A" && ids(timeline.loadHistoryCache("A")) === "A");
+
+    const jump = () => node("btn-jump-oldest").listeners.click[0]();
+    for (const { name, start = timeline.loadOlderHistory, back, staleCursor } of [
+      { name: "G1 切到 B" },
+      { name: "G2 切回 A", back: true },
+      { name: "G3 旧游标失效", staleCursor: true },
+      { name: "G4 跳最早后切回 A", start: jump, back: true },
+    ]) {
+      let reopened = null;
+      timeline.link({ openSession: async (id) => { reopened = id; } });
+      open("A");
+      const old = Promise.withResolvers();
+      route = () => old.promise;
+      const first = start();
+      open("B");
+      if (back) open("A");
+      const id = state.sessionId;
+      const next = Promise.withResolvers();
+      route = () => next.promise;
+      const second = timeline.loadOlderHistory();
+      old.resolve(staleCursor ? { status: 409, body: { error: { code: "stale_history_cursor" } } }
+        : { body: { messages: [row("stale")], total: 2 } });
+      await first;
+      check(name + "：旧请求不重开会话、不改历史和缓存、不提前解锁",
+        !reopened && state.historyLoadingOlder && ids(state.historyRaw) === id && ids(state.items) === id &&
+        ids(timeline.loadHistoryCache("A")) === "A" && node("btn-load-history").disabled);
+      next.resolve({ body: { messages: [row("fresh")], total: 2 } });
+      await second;
+      check(name + "：当前请求正常拼页并解锁",
+        !state.historyLoadingOlder && ids(state.historyRaw) === "fresh," + id && ids(timeline.loadHistoryCache(id)) === "fresh," + id);
+    }
+    // 对照：当前会话自己的游标失效，仍要清旧缓存并重开。
+    open("A");
+    let reloaded = null;
+    timeline.link({ openSession: async (id) => { reloaded = id; } });
+    route = () => ({ status: 409, body: { error: { code: "stale_history_cursor" } } });
+    await timeline.loadOlderHistory();
+    check("G5 当前游标失效仍清缓存并重开当前会话", reloaded === "A" && !timeline.loadHistoryCache("A").length);
+  }
   return results;
 }
 
@@ -917,6 +982,12 @@ function copyWeb(src, dst) {
 }
 
 const SELFTEST_MUTANTS = [
+  {
+    name: "分页只核对会话 id、不区分重开前后的请求 → G2/G4 必红",
+    file: "history-paging.js",
+    expect: ["G2 切回 A", "G4 跳最早后切回 A"],
+    replace: [[" && seq === historyLoadSeq", ""]],
+  },
   {
     name: "缺 blockIndex 当第 0 块（Number(null)===0 回归）→ C 必红",
     file: "model-blocks.js",

@@ -14,7 +14,7 @@ import { bindJumpRow, refreshJumpRow, scheduleJumpRow } from "./jump-row.js";
 // P3 触发闸（web-scroll-top-jitter-r1）：纯函数在 model-view.js；scroll 事件做防抖后调用。
 import { shouldAutoLoadOlder } from "./model-view.js";
 // 历史分页/缓存/锚点（web-scroll-top-jitter-r1）：实现迁到 history-paging.js（800 行门限），按原名转出。
-import { historyCooldownUntil, link as linkHistoryPaging, loadOlderHistory, renderHistoryMore, renderHistoryPreservingLive } from "./history-paging.js";
+import { beginHistoryLoad, historyCooldownUntil, link as linkHistoryPaging, loadOlderHistory, renderHistoryMore, renderHistoryPreservingLive } from "./history-paging.js";
 export {
   captureScrollAnchor,
   clearHistoryCaches,
@@ -332,11 +332,10 @@ async function jumpToOldest() {
     toast(t("timeline.tooLongUsePaging", { total: plan.total }));
     return false;
   }
-  state.historyLoadingOlder = true;
-  renderHistoryMore();
+  const load = beginHistoryLoad(id);
   try {
     const hist = await api(historyPageQuery(id, null, 0));
-    if (state.sessionId !== id) return false; // 期间切了会话：晚到的全量丢掉
+    if (!load.isCurrent()) return false;
     const all = Array.isArray(hist?.messages) ? hist.messages : [];
     const total = Number.isFinite(Number(hist?.total)) ? Number(hist.total) : all.length;
     // 不缩水守卫（reviewer P2）：服务端回空页/少了消息时（夹具误配、会话被压缩或分叉），
@@ -367,11 +366,10 @@ async function jumpToOldest() {
     refreshJumpRow();
     return true;
   } catch (err) {
-    showError(t("timeline.jumpOldestFailed", { message: err.message }));
+    if (load.isCurrent()) showError(t("timeline.jumpOldestFailed", { message: err.message }));
     return false;
   } finally {
-    state.historyLoadingOlder = false;
-    renderHistoryMore();
+    load.finish();
   }
 }
 
