@@ -734,6 +734,8 @@ export function bindComposer() {
   });
   $("prompt").addEventListener("blur", hideSlash);
   $("prompt").addEventListener("keydown", (event) => {
+    // 选词时按键交给输入法；部分浏览器确认候选时 isComposing 已复位，只剩 229。
+    if (event.isComposing || event.keyCode === 229) return;
     // Alt+↑（TUI `alt+up`）：取回全部排队消息并拼在草稿之前（dispatch-r11 W4）。
     if (event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
@@ -758,8 +760,7 @@ export function bindComposer() {
         return;
       }
     }
-    if (event.key === "Escape" && state.slash.open) hideSlash();
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       send();
     }

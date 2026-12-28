@@ -367,6 +367,39 @@ const PAGE_CHECK = `(async () => {
     }
   }
 
+  // 6e) 确认输入法候选不等于发送、选命令或撤回队列。部分浏览器此时只留下 229。
+  await sess.openSession("s:C");
+  const press = (key, options = {}) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  state.commands = ["fixture", "find"].map((name) => ({ name, source: "extension", supported: true }));
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    const label = ime.isComposing ? "isComposing" : "229";
+    sessionPosts.length = 0;
+    type("候选词");
+    const enter = press("Enter", ime);
+    const up = press("ArrowUp", { ...ime, altKey: true });
+    await tick();
+    check("输入法 " + label + "：不拦截回车或 Alt+↑，不发送、不撤回", !enter && !up && !sessionPosts.length && input.value === "候选词");
+    type("/fi");
+    const handled = ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].map((key) => press(key, ime));
+    check("输入法 " + label + "：不抢命令补全按键", !handled.some(Boolean) && state.slash.open && state.slash.active === 0 && input.value === "/fi");
+  }
+  await tick();
+  type("/fi");
+  check("非组合态：Escape 正常关闭补全", state.slash.open && press("Escape") && !state.slash.open);
+  type("已选定");
+  sessionPosts.length = 0;
+  const newline = press("Enter", { shiftKey: true });
+  await tick();
+  check("非组合态：Shift+Enter 仍可换行", !newline && !sessionPosts.length && input.value === "已选定");
+  const sent = press("Enter");
+  await tick();
+  check("非组合态：Enter 只发送一次", sent && sessionPosts.join() === "/v1/sessions/s:C/prompt" && input.value === "");
+
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
   composer.switchDraft("n:");
   type("");
@@ -583,6 +616,10 @@ const SABOTAGE = {
   sendSource: {
     label: "发送只检查会话 id（不同工作区的新草稿都没有 id）",
     edits: [[' || state.draftKey !== sentDraftKey', '']],
+  },
+  ime: {
+    label: "只看 isComposing，漏掉 keyCode 229",
+    edits: [[' || event.keyCode === 229', '']],
   },
   sendLock: {
     label: "send() 去掉单飞锁（并发两次 send 各发一次 prompt）",
