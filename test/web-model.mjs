@@ -543,29 +543,28 @@ check("运行态：非 live + inactive ⇒ inactive", sessionRuntimeStatus({ row
 check("运行态视图 dot class：未运行=off/生成中=running/空闲=idle", sessionRuntimeView({ row: { live: false } }).dotClass === "dot off" && sessionRuntimeView({ streaming: true }).dotClass === "dot running" && sessionRuntimeView({ row: { live: true, status: "idle" } }).dotClass === "dot idle");
 check("运行态文案：未运行/生成中/空闲/待唤醒走 i18n 键表", sessionRuntimeView({ row: { live: false } }).text === "未运行" && sessionRuntimeView({ streaming: true }).text === "生成中" && sessionRuntimeView({ row: { live: true, status: "idle" } }).text === "空闲" && sessionRuntimeView({ row: { live: true, status: "idle", liveness: "parked" } }).text === "待唤醒");
 
-// ---------- 会话索引信息复制（顶栏 ⋯：仅 resume 命令 + 标题 + 工作目录） ----------
+// ---------- 复制会话索引：完整恢复命令 + 可选单行标题（含省略号最多 18 个 UTF-8 字节） ----------
 const resumeText = sessionResumeInfoText({
   id: "3aa59bb2-f989-423d-9969-fd66996988ac",
-  title: "有agent建议我们的工作进度、待办…\n补充",
-  cwd: "/home/xuqianhui",
-  file: "/home/xuqianhui/.pi/agent/sessions/--home-xuqianhui--/x_3aa59bb2-f989-423d-9969-fd66996988ac.jsonl",
+  title: "你负责接手 pi --session previous",
+  cwd: "/tmp/project",
+  file: "session.jsonl",
   messages: 17,
   model: "ustc-dsf",
   updatedAt: "2026-12-22T20:00:00.000Z",
 });
 check(
-  "resume 正文只含 TUI 提示 + pi --session + 标题/cwd（多余字段省略，标题换行压平）",
-  resumeText === "To resume this session:\npi --session 3aa59bb2-f989-423d-9969-fd66996988ac\ntitle: 有agent建议我们的工作进度、待办… 补充\ncwd: /home/xuqianhui",
+  "resume 只含完整命令和标题前缀，省略号计入字节上限",
+  resumeText === "pi --session 3aa59bb2-f989-423d-9969-fd66996988ac\ntitle: 你负责接手…",
   JSON.stringify(resumeText),
 );
-// 会话行 ⋮ 复用同一份文本口径（任意会话 id）：缺字段整行省略
-check(
-  "resume 缺 title/cwd 时只留 resume 命令",
-  sessionResumeInfoText({ id: "s-1" }) === "To resume this session:\npi --session s-1",
-);
-check("resume 全空只有首段提示（不产 pi --session）", sessionResumeInfoText({}) === "To resume this session:");
-const blankTitleResumeText = sessionResumeInfoText({ id: "s-5", title: "  a\n\t b  ", cwd: "  /tmp/x  " });
-check("resume 标题空白压平成单行 + cwd 去首尾空白", blankTitleResumeText.includes("title: a b") && blankTitleResumeText.includes("cwd: /tmp/x"), blankTitleResumeText);
+const resumeWithTitle = (title) => sessionResumeInfoText({ id: "s-1", title });
+check("resume 无 id 不生成索引", sessionResumeInfoText({ title: "a" }) === "");
+check("resume 缺失或空白标题只留命令", resumeWithTitle() === "pi --session s-1" && resumeWithTitle(" \n\t ") === "pi --session s-1");
+check("resume 标题压平空白后再计字节", resumeWithTitle("  a\n\t b  ") === "pi --session s-1\ntitle: a b");
+check("resume 恰好 18 字节不截断", resumeWithTitle("一二三四五六") === "pi --session s-1\ntitle: 一二三四五六");
+check("resume ASCII 超长只留 15 字节加省略号", resumeWithTitle("abcdefghijklmnopqrs") === "pi --session s-1\ntitle: abcdefghijklmno…");
+check("resume 不拆分组合 emoji", resumeWithTitle("一二三👩‍💻继续") === "pi --session s-1\ntitle: 一二三…");
 
 // ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
 const STATS = {

@@ -105,7 +105,7 @@
            「检查更新」在 `#settings` 弹层（dispatch-r9 R3）——⋮ 里不再有全局项。 -->
       <div id="menu" class="menu" hidden>
         <button id="btn-rename" type="button" data-i18n="menu.renameSession"></button>
-        <!-- 复制会话索引信息（resume 命令 + 会话文件/标题/消息数/年龄，供粘给 TUI 或排障）。 -->
+        <!-- 复制会话索引信息（恢复命令 + 可选标题摘要）。 -->
         <button id="btn-copy-session-info" type="button" data-i18n="menu.copySessionInfo"></button>
         <button id="btn-export" type="button" data-i18n="menu.exportShare"></button>
         <!-- 压缩上下文（mobile-menu-r1）：与顶栏旧 #act-compact 合并为单一入口，点击先 confirmDialog 二次确认。 -->
@@ -467,8 +467,7 @@
       <!-- dispatch-r14 W-PIN：固定会话（本地 prefs 有序列表，文案按 state.pinnedSessions 切
            「固定会话 / 取消固定会话」）；id 不叫 btn-session-*：web-crossalign 按该前缀扫既有项顺序。 -->
       <button id="btn-pin-session" type="button" data-i18n="pins.pinSession"></button>
-      <!-- 复制会话索引信息（该行会话，非当前会话也能复制）：复用顶栏 ⋯ 的拷贝文本口径
-           （resume 命令 + 会话文件/标题/消息数/年龄）。id 不叫 btn-session-*：同上有序断言只扫该前缀。 -->
+      <!-- 复制该行会话索引，格式同顶栏 ⋯。id 不叫 btn-session-*：同上有序断言只扫该前缀。 -->
       <button id="btn-row-copy-session-info" type="button" data-i18n="menu.copySessionInfo"></button>
     </div>
 
