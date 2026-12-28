@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 61dd8972f20f791a240ff81aae5728fd2a282a3cd8ddacff7f21152a60bd46ea）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 1a5f477c9b8401316d1cbab747b8b7a40dd9f935a5a67d6e087fab728bcec8d0）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。

@@ -1533,9 +1533,9 @@ function selftest() {
       "缺 operator 布尔",
     );
     schemaCase(
-      "sessionToken 契约与白名单不一致（handoff true → false）",
+      "sessionToken 契约与白名单不一致（sessions-list true → false）",
       (doc) => {
-        doc.endpoints.find((e) => e.id === "handoff").sessionToken = false;
+        doc.endpoints.find((e) => e.id === "sessions-list").sessionToken = false;
       },
       "sessionToken 契约与 session-token.mjs 白名单不一致",
     );

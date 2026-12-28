@@ -233,7 +233,7 @@ function authenticate(req, token, rawBody, pairing, webAuth, { requireSignature:
       });
     if (!needSignature) {
       if (tokenVerdict.ok) return { ok: true, primary: false, device: tokenVerdict.device, via: "device" };
-      // 会话窄令牌（`PI_HUB_TOKEN`，hub spawn pi 时注入）：只够调交接/投话/abort/续租。
+      // 会话窄令牌（`PI_HUB_TOKEN`，hub spawn pi 时注入）：只够调通用会话探活/建会话/投话/abort/续租。
       // 放在设备令牌之后：两种令牌撞车时以设备令牌（显式配对过）为准。
       const sessionVerdict = verifySessionToken(given);
       if (sessionVerdict.ok) {
@@ -2881,8 +2881,8 @@ export function createHubServer({
         ? { ok: true, primary: true, device: null, via: "proxy", user: proxyIdentity.user }
         : authenticate(req, token, req.rawBody, pairing, webAuth, { requireSignature: needSignature });
       if (!auth.ok) throw new HttpError(auth.status ?? 401, auth.message, auth.code);
-      // 窄令牌白名单：`PI_HUB_TOKEN` 只允许交接/投话/abort/续租，其余 /v1 面一律 403
-      // （含会话列表、设置、登录/配对、文件、导出 —— 见 src/session-token.mjs 的路由表）。
+      // 窄令牌白名单：`PI_HUB_TOKEN` 只允许通用会话探活（GET /v1/sessions）/建会话（POST /v1/sessions）
+      // 与投话/abort/续租，其余 /v1 面一律 403（含设置、登录/配对、文件、导出、插件、命令行 —— 见 src/session-token.mjs）。
       if (auth.scope === "session" && !sessionTokenAllows(method, url.pathname)) {
         throw new HttpError(403, `session token may not call ${method} ${url.pathname}`, "session_token_forbidden");
       }
@@ -3201,6 +3201,13 @@ export function createHubServer({
         const rows = listSessions({ limit: Number.MAX_SAFE_INTEGER });
         const logFn = (line) => log("usage cost read failed", line.file, line.error);
         return json(res, 200, usageToday({ rows, sinceMs, only, log: logFn }));
+      }
+
+      // 会话窄令牌的 GET /v1/sessions 是受限探活形状：插件 hubCapability/hubProbe 只判 200+JSON，
+      // 不需要任何会话行。这里直接回最小形状，不扫描索引/磁盘、不泄漏其它会话的 cwd/preview/lineage。
+      if (method === "GET" && url.pathname === "/v1/sessions" && auth.scope === "session") {
+        const liveProbe = url.searchParams.get("live") === "1";
+        return json(res, 200, { sessions: [], total: 0, truncated: false, ...(liveProbe ? { live: true } : {}) });
       }
 
       // GET /v1/sessions?live=1  只回 registry 快照（maxLive>0 时 ≤ MAX_LIVE 行；0=不限，含 cwd/status）

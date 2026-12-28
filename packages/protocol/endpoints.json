@@ -2288,14 +2288,14 @@
       "path": "/v1/sessions",
       "auth": "device",
       "operator": false,
-      "sessionToken": false,
+      "sessionToken": true,
       "clients": [
         "web",
         "android",
         "cli"
       ],
       "status": "stable",
-      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）；q=会话名/首条用户消息摘要/工作区路径的大小写不敏感子串匹配，只返回命中行（total 只数命中行、truncated=还有命中未返回），与 limit/before/hide_empty 叠加（在 hide_empty 之后、before 游标之前过滤）；q 空或纯空白等价于不带 q，live=1 分支不认 q。cwd=按 POSIX 归一化后的工作区路径**精确相等**筛选（与 /v1/workspaces 的分组键同口径，`/w/` 与 `/w` 同组；q 是子串、不能代替它），在 q 之后、before 游标之前过滤⇒ total/truncated 变成该 cwd 口径（客户端据此在每个工作区组内翻页）；cwd 空或纯空白等价于不带 cwd（不抛 400），live=1 分支不认 cwd；live=1 行含 name（string 或 null，可为空：registry 快照的会话名，客户端活跃清单用）；live 行只增 parked（布尔：仅 idle 且 pi-auto 判 parked 时为 true）与 liveness（active|parked|inactive，细粒度判活状态：活跃干活中=active 永不判 parked/可回收；idle+auto 待唤醒=parked；idle+auto off=inactive 可回收）；live 行与普通行都带 inactive（布尔，缺省 false：会话级不活跃标记）",
+      "summary": "会话库 + 存活状态合并（limit/before/hide_empty；live=1 只列存活）；q=会话名/首条用户消息摘要/工作区路径的大小写不敏感子串匹配，只返回命中行（total 只数命中行、truncated=还有命中未返回），与 limit/before/hide_empty 叠加（在 hide_empty 之后、before 游标之前过滤）；q 空或纯空白等价于不带 q，live=1 分支不认 q。cwd=按 POSIX 归一化后的工作区路径**精确相等**筛选（与 /v1/workspaces 的分组键同口径，`/w/` 与 `/w` 同组；q 是子串、不能代替它），在 q 之后、before 游标之前过滤⇒ total/truncated 变成该 cwd 口径（客户端据此在每个工作区组内翻页）；cwd 空或纯空白等价于不带 cwd（不抛 400），live=1 分支不认 cwd；live=1 行含 name（string 或 null，可为空：registry 快照的会话名，客户端活跃清单用）；live 行只增 parked（布尔：仅 idle 且 pi-auto 判 parked 时为 true）与 liveness（active|parked|inactive，细粒度判活状态：活跃干活中=active 永不判 parked/可回收；idle+auto 待唤醒=parked；idle+auto off=inactive 可回收）；live 行与普通行都带 inactive（布尔，缺省 false：会话级不活跃标记）；会话窄令牌（PI_HUB_TOKEN）只放行只读探活：恒回 200 最小形状 {sessions:[],total:0,truncated:false}（?live=1 同形状并带 live:true），不返回任何会话行、不扫描索引/磁盘（供插件 hubCapability/hubProbe 探活）",
       "response": {
         "fields": [
           {
@@ -2638,14 +2638,14 @@
       "path": "/v1/sessions",
       "auth": "device",
       "operator": false,
-      "sessionToken": false,
+      "sessionToken": true,
       "clients": [
         "web",
         "android",
         "cli"
       ],
       "status": "stable",
-      "summary": "建/续会话 {cwd,id?,name?,model?,boot?,clientRequestId?,extensions?}（model=provider/id 只在新会话生效；boot:true 只加 PI_HUB_BOOT=1；extensions 只影响新 spawn：严格 `\"all\"`/`\"none\"`，非法值 400 invalid_session；`\"none\"` = `--no-extensions` 但**仍加载 hub 自带** hub-tree/hub-sudo-gate（不加载 better-custom-provider/用户扩展），`\"all\"` = 同 env 默认 all；缺省保持进程 env PI_HUB_EXTENSIONS 旧口径；响应只增顶层 `extensions:{requested,mode,hubExtensions,controllable}` 回显实际生效值：已 live 复用回该会话实际 mode，attach（桌面持有、不 spawn）诚实回 controllable:false/mode:null；新会话广播 session_added；clientRequestId=新建会话幂等键：同 auth+key 60s 内重复/并发只建一次并返回同一 session，不带 id 时生效，失败不缓存）",
+      "summary": "建/续会话 {cwd,id?,name?,model?,boot?,clientRequestId?,extensions?}（model=provider/id 只在新会话生效；boot:true 只加 PI_HUB_BOOT=1；extensions 只影响新 spawn：严格 `\"all\"`/`\"none\"`，非法值 400 invalid_session；`\"none\"` = `--no-extensions` 但**仍加载 hub 自带** hub-tree/hub-sudo-gate（不加载 better-custom-provider/用户扩展），`\"all\"` = 同 env 默认 all；缺省保持进程 env PI_HUB_EXTENSIONS 旧口径；响应只增顶层 `extensions:{requested,mode,hubExtensions,controllable}` 回显实际生效值：已 live 复用回该会话实际 mode，attach（桌面持有、不 spawn）诚实回 controllable:false/mode:null；新会话广播 session_added；clientRequestId=新建会话幂等键：同 auth+key 60s 内重复/并发只建一次并返回同一 session，不带 id 时生效，失败不缓存）；会话窄令牌（PI_HUB_TOKEN）放行通用建/续会话（插件 handoff/spawn 传输需要 POST /v1/sessions {cwd,clientRequestId} + prompt）",
       "request": {
         "fields": [
           {
@@ -4481,7 +4481,7 @@
       "path": "/v1/handoff",
       "auth": "device",
       "operator": false,
-      "sessionToken": true,
+      "sessionToken": false,
       "clients": [
         "admin"
       ],
@@ -4494,7 +4494,7 @@
       "path": "/v1/handoff",
       "auth": "device",
       "operator": false,
-      "sessionToken": true,
+      "sessionToken": false,
       "clients": [
         "admin"
       ],

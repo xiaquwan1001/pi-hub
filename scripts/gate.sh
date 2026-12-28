@@ -381,6 +381,8 @@ case "$MODE" in
     run_step "termination:selftest" 300 node "$HUB/test/termination.mjs" --selftest
     # D22 Phase 3（D23 Q7/Q4）：POST /v1/sessions/:id/command 审计元数据（仅元数据、无参数原文/秘密）+ 窄令牌 sessionToken:false 回归
     run_step "command-audit" 240 node "$HUB/test/command-audit.mjs"
+    # 会话窄令牌（PI_HUB_TOKEN）通用会话面：探活/建会话/prompt/abort/lease 正控 + 宽面 403 阴控 + 受限探活形状
+    run_step "session-token" 180 node "$HUB/test/session-token.mjs"
     # `POST /v1/sessions` 幂等键（dup-session-send-r1）：同 auth+clientRequestId 短窗口去重，
     # 顺序/并发重复只建一次、不同 key 各自建、失败可重试；+ selftest 三组坏样本必红。
     run_step "session-create-idem" 120 node "$HUB/test/session-create-idem.mjs"

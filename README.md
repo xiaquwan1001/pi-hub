@@ -290,7 +290,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_UPLOAD_DIR` | `~/.cache/pi-hub/uploads` | 附件落盘目录与 `GET /v1/files` 默认允许根（`install` 写进 hub.env，pi 子进程继承）；`PI_HUB_ALLOW_SESSION_FILES=0` 只留上传目录（403 `session_files_disabled`） |
 | `PI_HUB_NO_AUTH` / `PI_HUB_NO_SYSTEMD` | off | `NO_AUTH=1` 关认证（只本机调试）；`NO_SYSTEMD=1` 强制 detached + reexec 路线（容器/无 systemd） |
 | `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` | off / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表。附件自动 TTL 回收 T5 已冻结关闭（无 env 旋钮） |
-| `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行 `GET\|POST /v1/handoff`（服务端路由已退场，白名单冻结保留）与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`；**不是** hub 的配置项 |
+| `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行通用会话窄口 `GET /v1/sessions`（受限只读探活形状，不回会话行）/ `POST /v1/sessions`（建/续会话）与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`（含设置/文件/导出/配对/插件/命令）；**不是** hub 的配置项 |
 
 ## 设备配对（6 位码，默认）
 

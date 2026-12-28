@@ -186,7 +186,7 @@ export class LiveSession {
     /** spawn 实际生效的扩展口径（snapshot 回显的真相；`start()` 用同一份 `extensionPlan` spawn）。 */
     this.extensionsPlan = extensionPlan({ session: this.extensionsRequested });
     /**
-     * 会话窄令牌：只进子进程 env（`PI_HUB_TOKEN`），**不进 `snapshot()`/任何 API 输出**。
+     * 会话窄令牌（通用会话窄口：探活/建会话/prompt/abort/lease）：只进子进程 env（`PI_HUB_TOKEN`），**不进 `snapshot()`/任何 API 输出**。
      * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
      */
     this.hubToken = opts.token ?? (opts.noToken === true ? null : mintSessionToken(this.id));

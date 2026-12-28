@@ -1,5 +1,14 @@
 # 变更记录（pi-hub）
 
+## 未发布 — 2026-12-28（会话窄令牌通用会话面兼容修复）
+
+> 未 bump 版本、未发版；protocolVersion 仍 1，契约计数 94 端点 / 40 事件 / 150 错误码不变（仅 4 条端点的 `sessionToken` 布尔与摘要说明变化）。
+
+- **会话窄令牌 `PI_HUB_TOKEN` 兼容修复**：0.87.0 删除 `/v1/handoff` 后，窄令牌调用插件主传输的通用会话面被 403 拦下、回退 `/v1/handoff` 又 404（`pi-agent-handoff` hubProvider 不可用 / `pi-peer-agent` 返回 `hub_too_old`）。最小修复 = `src/session-token.mjs` 白名单从死掉的 `GET|POST /v1/handoff` 改为通用会话面：`GET /v1/sessions`（只读探活）/ `POST /v1/sessions`（建/续会话）+ 既有 `POST /v1/sessions/:id/{prompt,abort,lease}`。**不恢复 `/v1/handoff`**（仍 404，未重新引入 per-plugin 路由）。
+- **受限探活形状**：会话窄令牌的 `GET /v1/sessions` 在 `src/server.mjs` 直接回最小形状 `{sessions:[],total:0,truncated:false}`（`?live=1` 加 `live:true`），不返回任何会话行、不扫描索引/磁盘，不泄漏其它会话的 cwd/preview/lineage；主令牌/设备令牌/网页 cookie 的列表行为不变。
+- **宽面仍禁**：窄令牌继续禁止 `/v1/settings`、`/v1/files*`、`/v1/sessions/:id/export`、`/v1/web/*`、`/v1/pair/{code,pending,approve,deny}`、`/v1/plugins*`、`/v1/commands`、`/v1/sessions/:id/command`（Q4 维持 `sessionToken:false`）及会话详情/删除/历史/SSE 等；不得按主令牌权限整体放开。
+- **契约/文档/测试**：`packages/protocol/endpoints.json` 的 `sessions-list`/`sessions-create` `sessionToken:true`、已退场 `handoff`/`handoff-capability` `sessionToken:false`，并同步重生成 `packages/web/protocol.generated.js`+`protocol.lock.json` 与安卓 `ProtocolGenerated.kt`+`protocol.lock.json`+夹具快照；`scripts/check-protocol.mjs` selftest 坏样本改用 `sessions-list`；新增 `test/session-token.mjs`（白名单正/阴控 + 窄令牌端到端探活/建会话/prompt/abort/lease + 宽面 403 阴控 + 撤销 401）并接入 `scripts/gate.sh --fast`；`docs/PROTOCOL.md`/`docs/PLUGIN-BRIDGE.md`/`README.md` 同步。
+
 ## v0.87.0 — 2026-12-27（去插件化：web 移除 per-plugin GUI + 服务端解绑 per-plugin 能力 + mobile-menu-r1 A）
 
 > 矩阵行 | 1 | 0.87.0 | 0.87.0 | 0.67.0 |；protocolVersion 仍 1；契约计数 94 端点 / 40 事件 / 150 错误码（`endpoints.json` 冻结未改）。

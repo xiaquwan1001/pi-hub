@@ -38,7 +38,7 @@ export function liveSessionEnv({ boot, token, url } = {}, base = process.env) {
   // hub 自己的 base URL：插件靠它找 HTTP 端点，不用去猜 listen.json。
   // 只认显式传入的值（serve 用真实绑定地址算好再传），不在这里读配置猜。
   if (typeof url === "string" && /^https?:\/\//.test(url)) env.PI_HUB_URL = url;
-  // 窄令牌（`src/session-token.mjs`）：只够调白名单内的会话/交接窄口。
+  // 窄令牌（`src/session-token.mjs`）：只够调白名单内的通用会话窄口（探活/建会话/prompt/abort/lease）。
   // 主令牌不注入：插件要更高的权限得显式读 `~/.config/pi-hub/token`（那是它自己的选择）。
   if (typeof token === "string" && token) env.PI_HUB_TOKEN = token;
   return env;
