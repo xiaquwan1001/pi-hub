@@ -386,15 +386,8 @@ export function unstore(key) {
   }
 }
 
-// ---------- 输入框草稿（F7：按会话/窗口隔离） ----------
-// 键由 compose.draftKeyOf 决定：会话=会话 id，还没建会话的新窗口=`n:<cwd>`。
-// 隐私模式（localStorage 抛异常）下 store/unstore 静默失败 ⇒ 退化成「刷新即丢」，不是错误；
-// 但**切会话不丢**由 `state.draftsByKey`（内存表）保证，见 composer.js#saveDraft/switchDraft。
-
 // ---------- 排队消息（dispatch-r11 W4：逐字照 TUI alt+up 取回语义） ----------
-// 排队条数据/交互放这一层的原因：base 层自带 `$` 与 `state`、不能静态 import 兄弟模块
-// （net.js 反过来 import 本模块，会成环），所以 `{api, toast, setSubText}` 由 app.js 装配注入
-// （同 composer.link 的破环手法）；composer.js 已 779/800 行门，只留 Alt+Up 键位接线。
+// net.js 反向依赖本模块，故由 app.js 注入排队操作所需的 API，避免循环依赖。
 let queueDeps = { api: null, toast: null, setSubText: null, removeItem: null, renderAttachments: null };
 
 /** 由 app.js 装配：注入 `{api, toast, setSubText, removeItem, renderAttachments}`（不静态 import 兄弟模块，避免成环）。 */

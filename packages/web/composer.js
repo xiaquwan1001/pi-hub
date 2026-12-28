@@ -589,10 +589,7 @@ export async function stop() {
   }
 }
 
-
-
 // ---------- slash 命令补全（GET /v1/commands）----------
-
 // 同一个命令表只拉一次；切换目标后，旧请求既不能回填缓存，也不能清掉新请求。
 let pendingCommands = null;
 export function invalidateCommands() {

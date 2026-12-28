@@ -247,7 +247,8 @@ select:focus {
   align-items: center;
   gap: 8px;
   /* 左侧 48px = 让出 fixed 的 #btn-drawer（窄屏顶栏与它在同一行） */
-  padding: calc(8px + var(--safe-top)) 10px 8px 48px;
+  /* 标题和模型/运行态共两行，在 48px 内垂直居中；大字号仍可自然撑高。 */
+  padding: calc(3px + var(--safe-top)) 10px 3px 48px;
   /* 高度与 `--topbar-h` 锁定：窄屏遮罩从 `--topbar-h` 下沿开始铺（见 `.scrim`），
      两边同一个数才能「刚好不盖住顶栏」（dispatch-r3 WN2 H3）。 */
   min-height: calc(var(--topbar-h) + var(--safe-top));
@@ -4125,7 +4126,6 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   }
 
   .topbar {
-    padding-top: calc(10px + var(--safe-top));
     /* 左侧 56px = 内容区里的 ☰（10 + 36 + 10），标题不被它压住 */
     padding-left: 56px;
     padding-right: 16px;
