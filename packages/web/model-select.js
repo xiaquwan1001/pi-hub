@@ -99,3 +99,24 @@ export function defaultModelOptionLabel(defaultModel, models) {
 export function defaultThinkingOptionLabel(defaultLevel) {
   return defaultLevel ? t("composer.thinkingDefaultWith", { level: thinkingLevelLabel(defaultLevel) }) : t("composer.modelDefault");
 }
+
+/**
+ * 模型下拉应选中的 option value：已有会话命中具体模型项就用它（哪怕等于全局默认，也不折回「默认」行，
+ * 否则上一轮刚好用默认模型时会误导成「默认」）；草稿/新会话才把等于默认模型的值折回空值「默认」项。
+ */
+export function modelOptionValue(matched, { hasSession = true, defaultModelValue = null } = {}) {
+  if (!matched) return "";
+  if (!hasSession && defaultModelValue && matched === defaultModelValue) return "";
+  return matched;
+}
+
+/**
+ * 推理强度下拉应选中的 option value：已有会话一律落到具体档位项（含与全局默认同档，避免显示成「默认」行）；
+ * 草稿/新会话才把空值或等于默认档位的值折回空值「默认」项。
+ */
+export function thinkingOptionValue(level, { hasSession = true, defaultLevel = null } = {}) {
+  const effective = typeof level === "string" ? level : "";
+  if (!effective) return "";
+  if (!hasSession && defaultLevel && effective === defaultLevel) return "";
+  return effective;
+}

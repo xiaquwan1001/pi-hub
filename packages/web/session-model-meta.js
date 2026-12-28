@@ -9,8 +9,8 @@ import { t, tError } from "./i18n.js";
 import { shellUiActive } from "./platform-shell.js";
 import { clearModelChoice, explicitModel, modelChangeFor, switchLiveModel, waitForModel } from "./session-model-choice.js";
 import {
-  defaultModelOptionLabel, defaultThinkingOptionLabel, matchModelValue, modelValueCandidates,
-  pickSessionModel, resolveDefaultModel, thinkingLevelLabel,
+  defaultModelOptionLabel, defaultThinkingOptionLabel, matchModelValue, modelOptionValue, modelValueCandidates,
+  pickSessionModel, resolveDefaultModel, thinkingLevelLabel, thinkingOptionValue,
 } from "./model.js";
 
 /** 模型/强度选择器展开态：首次发送后收起（新草稿仍展开；点顶栏模型/强度标签可再展开）。 */
@@ -86,12 +86,13 @@ export function applyPickerDefaults(data) {
 
 /**
  * 重建推理强度下拉：第一项永远是显式「默认（当前默认档位）」；其余档位 value 保持原始 level。
- * 选中项：空/等于默认档位 → 默认项；否则落到对应档位（不可用时保持默认项）。
+ * 选中项：已有会话落到具体档位项（等于默认档位也是具体项，不在列表就补当前项）；草稿才用默认项。
  */
 export function renderThinkingOptions(levels, selectedLevel = null) {
   const select = $("thinking-select");
   if (!select) return;
   const list = Array.isArray(levels) ? levels.filter((item) => typeof item === "string" && item) : [];
+  const hasSession = Boolean(state.sessionId);
   select.textContent = "";
   select.append(new Option(thinkingDefaultLabel(), ""));
   for (const level of list) {
@@ -101,10 +102,16 @@ export function renderThinkingOptions(levels, selectedLevel = null) {
     option.textContent = thinkingLevelLabel(level);
     select.append(option);
   }
-  const effective = selectedLevel ?? (state.sessionId ? state.level : state.pendingLevel);
-  const usingDefault = !effective || (state.defaultLevel && effective === state.defaultLevel);
-  if (!usingDefault && [...select.options].some((option) => option.value === effective)) select.value = effective;
-  else select.value = "";
+  const effective = selectedLevel ?? (hasSession ? state.level : state.pendingLevel);
+  const value = thinkingOptionValue(effective, { hasSession, defaultLevel: state.defaultLevel });
+  if (value && ![...select.options].some((option) => option.value === value)) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = thinkingLevelLabel(value);
+    option.dataset.current = "1";
+    select.append(option);
+  }
+  select.value = value;
   refreshPickerLabels();
 }
 
@@ -112,13 +119,15 @@ export function renderThinkingOptions(levels, selectedLevel = null) {
 export function renderSessionModelMeta() {
   const el = $("session-model-meta");
   if (!el) return;
-  const model = modelValueCandidates(state.sessionId ? pickSessionModel(state.session?.model, state.items) : state.pendingModel)[0];
+  const hasSession = Boolean(state.sessionId);
+  const model = modelValueCandidates(hasSession ? pickSessionModel(state.session?.model, state.items) : state.pendingModel)[0];
   const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
-  const usingDefaultModel = !model || (defaultModel?.value && defaultModel.value === model);
-  const activeLevel = state.level ?? (state.sessionId ? null : state.pendingLevel);
+  // 已打开会话显示实际模型/档位（与全局默认同值也不改写成「默认」）；只有草稿才用「默认（…）」。
+  const usingDefaultModel = !model || (!hasSession && defaultModel?.value && defaultModel.value === model);
+  const activeLevel = state.level ?? (hasSession ? null : state.pendingLevel);
   const level = !activeLevel
     ? ""
-    : (state.defaultLevel && activeLevel === state.defaultLevel ? thinkingDefaultLabel() : thinkingLevelLabel(activeLevel));
+    : (!hasSession && state.defaultLevel && activeLevel === state.defaultLevel ? thinkingDefaultLabel() : thinkingLevelLabel(activeLevel));
   const parts = [];
   if (usingDefaultModel) parts.push(modelDefaultLabel());
   else parts.push(model);
@@ -135,9 +144,15 @@ export function applyThinkingLevel(level) {
   state.level = level ?? null;
   const select = $("thinking-select");
   if (select) {
-    const usingDefault = !state.level || (state.defaultLevel && state.level === state.defaultLevel);
-    if (usingDefault) select.value = "";
-    else if ([...select.options].some((o) => o.value === state.level)) select.value = state.level;
+    const value = thinkingOptionValue(state.level, { hasSession: Boolean(state.sessionId), defaultLevel: state.defaultLevel });
+    if (value && ![...select.options].some((o) => o.value === value)) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = thinkingLevelLabel(value);
+      option.dataset.current = "1";
+      select.append(option);
+    }
+    select.value = value;
   }
   renderSessionModelMeta();
 }
@@ -172,7 +187,10 @@ export function selectSessionModel(select, model) {
   const matched = matchModelValue(values, model);
   if (matched !== null) {
     const defaultModel = resolveDefaultModel(state.defaultModel, state.models);
-    select.value = defaultModel?.value === matched ? "" : matched;
+    select.value = modelOptionValue(matched, {
+      hasSession: Boolean(state.sessionId),
+      defaultModelValue: defaultModel?.value ?? null,
+    });
     refreshPickerLabels();
     return;
   }
@@ -203,8 +221,14 @@ export async function loadModels() {
       const value = `${model.provider}/${model.id}`;
       select.append(new Option(model.name || model.id, value));
     }
-    if (!state.sessionId) select.value = state.pendingModel;
-    else if (previous && [...select.options].some((option) => option.value === previous)) select.value = previous;
+    if (!state.sessionId) {
+      select.value = state.pendingModel;
+    } else {
+      // 列表晚到也要把已打开会话拉回它真正的模型（别停在默认项/上次残留值）
+      const current = pickSessionModel(state.session?.model, state.items);
+      if (current) selectSessionModel(select, current);
+      else if (previous && [...select.options].some((option) => option.value === previous)) select.value = previous;
+    }
     refreshPickerLabels();
   }
 }

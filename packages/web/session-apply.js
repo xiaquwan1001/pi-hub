@@ -46,7 +46,12 @@ export async function loadThinking(id) {
   const info = await api(endpointPath("session-state", { id })).catch(() => null);
   if (state.sessionId !== id || request !== thinkingRequest) return;
   // 非 live 会话不会收到 SSE ready 帧，模型/工作区展示靠这里补（已打开会话幂等）。
-  if (info?.state) applySession(info.state);
+  if (info?.state) {
+    applySession(info.state);
+    // 快照里已有真实档位时先落选择器（具体档位项），别等 /thinking 回来还停在默认第一行。
+    const levels = state.levels?.length ? state.levels : state.defaultLevels;
+    if (levels?.length) renderThinkingOptions(levels, state.level);
+  }
   const live = info?.live === true;
   const data = live ? await api(endpointPath("session-thinking-get", { id })) : await api(endpointPath("thinking-defaults"));
   if (state.sessionId !== id || request !== thinkingRequest) return;

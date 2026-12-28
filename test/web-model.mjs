@@ -135,7 +135,9 @@ import {
   planSlashSend,
   defaultModelOptionLabel,
   defaultThinkingOptionLabel,
+  modelOptionValue,
   resolveDefaultModel,
+  thinkingOptionValue,
   uiNotifyToastText,
   applyUiNotify,
 } from "../packages/web/model.js";
@@ -593,6 +595,20 @@ check(
   defaultThinkingOptionLabel("medium") === "默认（中）" &&
     defaultThinkingOptionLabel("high") === "默认（高）" &&
     defaultThinkingOptionLabel(null) === "默认",
+);
+check(
+  "已有会话模型等于默认也落具体模型项（不折回「默认」行）；草稿才用默认项",
+  modelOptionValue("prov/m1", { hasSession: true, defaultModelValue: "prov/m1" }) === "prov/m1" &&
+    modelOptionValue("prov/m1", { hasSession: false, defaultModelValue: "prov/m1" }) === "" &&
+    modelOptionValue("prov/m2", { hasSession: false, defaultModelValue: "prov/m1" }) === "prov/m2" &&
+    modelOptionValue("", { hasSession: true, defaultModelValue: "prov/m1" }) === "",
+);
+check(
+  "已有会话强度等于默认也落具体档位项（不折回「默认」行）；草稿才用默认项",
+  thinkingOptionValue("low", { hasSession: true, defaultLevel: "low" }) === "low" &&
+    thinkingOptionValue("low", { hasSession: false, defaultLevel: "low" }) === "" &&
+    thinkingOptionValue("high", { hasSession: false, defaultLevel: "low" }) === "high" &&
+    thinkingOptionValue(null, { hasSession: true, defaultLevel: "low" }) === "",
 );
 
 // ---------- 组头路径（P1-7：名称 + ~ 缩写路径） ----------
