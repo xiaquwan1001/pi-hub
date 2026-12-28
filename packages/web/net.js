@@ -548,8 +548,14 @@ export function connectGlobalStream() {
       onGap: () => {},
       onReload: () => {},
       onState: (phase) => {
-        if (phase === "open") state.globalStreamUp = true;
-        else if (phase === "down") state.globalStreamUp = false;
+        if (phase === "open") {
+          state.globalStreamUp = true;
+          // 全局流建立即服务端可达：连接状态点（抽屉顶栏/顶栏）恢复绿点（旧原生 serverOk 口径）。
+          setConn("", t("net.connected"));
+        } else if (phase === "down") {
+          state.globalStreamUp = false;
+          if (!state.streamUp) setConn("off", t("net.disconnected"));
+        }
       },
       onError: () => { state.globalStreamUp = false; },
     },

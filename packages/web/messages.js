@@ -29,6 +29,8 @@ import { thinkingHint, toolSections } from "./message-parts.js";
 import { t } from "./i18n.js";
 import { rebuildSessionIndex } from "./session-index.js";
 import { USER_TOOL_ICONS, iconSvg } from "./message-icons.js";
+import { shellUiActive } from "./platform-shell.js";
+import { buildShellWelcome } from "./shell-welcome.js";
 // 每轮操作行迁到 turn-actions.js（web-modules S2 800 行余量，P2-4）；此处转出保持原导入面。
 import { linkTurnActions, syncTurnActions } from "./turn-actions.js";
 export { syncTurnActions };
@@ -382,8 +384,7 @@ function buildItemEl(item) {
 
 export function appendItemEl(item) {
   const box = $("messages");
-  const empty = box.querySelector(".empty");
-  if (empty) empty.remove();
+  box.querySelectorAll(".empty, .welcome").forEach((el) => el.remove());
   const el = buildItemEl(item);
   box.append(el);
   patchItem(item);
@@ -501,18 +502,33 @@ function ensureSysTag(item) {
   glyph.textContent = "▸";
   const head = document.createElement("span");
   head.className = "sys-tag-head";
-  head.textContent = t("messages.systemMessage");
   const label = document.createElement("span");
   label.className = "sys-tag-tag";
-  summary.append(glyph, head, label);
+  const more = document.createElement("span");
+  more.className = "sys-tag-more";
+  summary.append(glyph, head, label, more);
   const body = document.createElement("div");
   body.className = "sys-tag-body md";
   bar.append(summary, body);
   item.el.insertBefore(bar, item.el.firstChild);
   item.refs.sysTag = bar;
+  item.refs.sysTagHead = head;
+  item.refs.sysTagMore = more;
   item.refs.sysTagLabel = label;
   item.refs.sysTagBody = body;
+  bar.addEventListener("toggle", () => syncSysTagChrome(item));
+  syncSysTagChrome(item);
   return bar;
+}
+
+/** 系统通知条文案：浏览器「系统消息」（原样）；薄壳「系统提示 + tag + 展开/收起」（P1-7/P0-2）。 */
+function syncSysTagChrome(item) {
+  const refs = item?.refs;
+  const bar = refs?.sysTag;
+  if (!bar) return;
+  const shell = shellUiActive();
+  if (refs.sysTagHead) refs.sysTagHead.textContent = t(shell ? "shell.systemNotice" : "messages.systemMessage");
+  if (refs.sysTagMore) refs.sysTagMore.textContent = shell ? t(bar.open ? "shell.collapse" : "shell.expand") : "";
 }
 
 /**
@@ -549,6 +565,7 @@ function patchUserItem(item) {
   refs.tools.hidden = true;
   refs.sysTagLabel.textContent = tag.tag;
   refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+  syncSysTagChrome(item);
 }
 
 export function patchItem(item) {
@@ -577,12 +594,18 @@ export function patchItem(item) {
   // 每轮一行（R4 用户口径）：`模型（仅变化时） · 耗时 · 缓存命中 · 本轮上下文 216.2k/1M · 速率 · 费用`。
   // meta 行不含 stopReason（`toolUse` 那种值只是个流式阶段的内部标记）；R5 终止/错误另走 `.msg-termination`。
   // 字段顺序与四舍五入都由 model.js#turnUsageText 定，这里只决定「模型名要不要出现」。
+  const shellMeta = shellUiActive();
   const usageText = turnUsageText(item.usage, {
     durationMs: item.durationMs,
+    durationPrefix: shellMeta,
     // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
     contextWindow: renderOverride ? renderOverride.contextWindow : (state.stats?.contextUsage?.contextWindow ?? null),
   });
-  const metaLine = [turnModelLabel(item.model, previousTurnModel(item)), usageText].filter(Boolean).join(" · ");
+  const modelName = String(item.model ?? "").trim();
+  const modelLabel = shellMeta
+    ? (modelName ? `${t("modelFormat.rowModel")} ${modelName}` : "")
+    : turnModelLabel(item.model, previousTurnModel(item));
+  const metaLine = [modelLabel, usageText].filter(Boolean).join(" · ");
   // B-1：每轮只让「最后一条有正文且已落定」的 assistant 挂 meta/usage 行；中间消息（正文空的
   // 思考+工具那一批）不挂，否则组下面会跟一串孤立 usage 行。注：`.meta{display:flex}` 的权重高于
   // UA 的 `[hidden]{display:none}`，所以既置 hidden 也显式 display:none，别留空行高度。
@@ -690,10 +713,14 @@ export function renderMessages({ keepScroll = false } = {}) {
   // 索引重建口径抽到 session-index.js（增量 prepend 走同一份，见 scroll-prepend.js）
   rebuildSessionIndex({ items: state.items, byKey: state.byKey, cardByCallId: state.cardByCallId, progress });
   if (!state.items.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = state.sessionId ? t("messages.emptySession") : t("messages.emptyNoSession");
-    box.append(empty);
+    if (shellUiActive() && !state.streaming) {
+      box.append(buildShellWelcome());
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = state.sessionId ? t("messages.emptySession") : t("messages.emptyNoSession");
+      box.append(empty);
+    }
     progressInvalidate();
     drawProgress();
     refreshRunFoldRow();
@@ -756,4 +783,5 @@ export function bindMessages() {
   bindReadAnchor($("messages"));
   /* intent:I-5 */
   bindRunFold();
+  if (typeof window !== "undefined") window.addEventListener("pihub:shell-ready", () => { if (!state.items.length && !state.streaming) renderMessages(); });
 }

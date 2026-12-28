@@ -83,7 +83,7 @@ check("P2 窄行守卫仍在（`.composer-row` 的 min-width: 0 没被删）",
 check("P2 手机竖屏（≤520px）退回可收缩：两档与输入框的下限归零（D4 窄屏棘轮不再红）",
   /@media \(max-width: 520px\)\s*\{[\s\S]{0,400}\.select,[\s\S]{0,120}min-width:\s*0/.test(css) &&
     /@media \(max-width: 520px\)\s*\{[\s\S]{0,600}\.composer-row textarea\s*\{\s*min-width:\s*0/.test(css));
-check("P2 没有为了修宽度新增控制行（`.composer-row` 仍只有一条）",
+check("P2 没有为了修宽度新增控制行（基座 `.composer-row` 仍只有一条；薄壳作用域覆盖另算）",
   (css.match(/(?:^|\n)\.composer-row\s*\{/g) ?? []).length === 1 && !/\.composer-row-2/.test(css));
 
 // ---------- 3) §4 侧栏变窄 + 刷新键并入工作区排序行 ----------

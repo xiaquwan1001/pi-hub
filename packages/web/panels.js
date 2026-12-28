@@ -28,7 +28,7 @@ import { pruneReadAt } from "./model-status.js";
 import { parsePathList, serializePathList } from "./workspaces.js";
 import { updateDecision } from "./model-update.js";
 import { applyI18nDom, LOCALE_MODES, normalizeLocaleMode, setLocale, t, tError } from "./i18n.js";
-import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
+import { closeModal, openModal, registerModalCloser } from "./modal-focus.js"; import { applyShellLocaleOverrides } from "./shell-locale.js";
 // 子代理只读页（lane W）：panels 只判断这一行能不能点，打开/轮询/关闭在 subagent.js（单向防环）。
 import { closeChildSession, openChildSession, syncChildSession } from "./subagent.js";
 import {
@@ -99,6 +99,7 @@ export function applyFontScale() {
 export function applyLocale() {
   setLocale(store(STORE_KEYS.locale) ?? "follow");
   applyI18nDom();
+  applyShellLocaleOverrides();
 }
 
 /** 切换语言后重渲染可见面（设置/抽屉/输入栏）；不 reload、不动在途会话。 */

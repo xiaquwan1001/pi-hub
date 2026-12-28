@@ -786,17 +786,21 @@ check(
   const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
   const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
   const composerRow = html.slice(html.indexOf('<div class="composer-row">'), html.indexOf("</footer>"));
+  const panelItemsBlock = composerRow.slice(composerRow.indexOf('<div class="composer-panel-items">'), composerRow.indexOf('id="btn-send-mode"'));
   check(
-    "T14 index.html：输入条含 ＋ 开关（checkbox+label，无新增 button/btn-id）与移动面板包裹，原控件顺序不变",
+    "T14 index.html：输入条含 ＋ 开关（checkbox+label，无新增 button/btn-id）与移动面板包裹；P0-3 #btn-send-mode 挪出 ＋ 面板（面板不再有插队行）仍在发送键前",
     composerRow.includes('id="composer-panel-toggle"') &&
       composerRow.includes('class="composer-plus"') &&
       composerRow.includes('<div class="composer-panel-items">') &&
       !/<button[^>]*composer-plus|id="btn-composer/.test(composerRow) &&
       composerRow.indexOf('id="model-select"') < composerRow.indexOf('id="doc-input"') &&
-      composerRow.indexOf('id="doc-input"') < composerRow.indexOf('id="btn-send-mode"') &&
-      composerRow.indexOf('id="btn-send-mode"') < composerRow.indexOf('id="thinking-select"') &&
+      composerRow.indexOf('id="doc-input"') < composerRow.indexOf('id="thinking-select"') &&
       composerRow.indexOf('id="thinking-select"') < composerRow.indexOf('id="image-input"') &&
-      composerRow.indexOf('id="image-input"') < composerRow.indexOf('id="btn-send"'),
+      composerRow.indexOf('id="image-input"') < composerRow.indexOf('id="btn-send-mode"') &&
+      composerRow.indexOf('id="btn-send-mode"') < composerRow.indexOf('id="btn-send"') &&
+      panelItemsBlock.includes('id="panel-plugins-trigger"') &&
+      panelItemsBlock.includes("</div>") &&
+      !panelItemsBlock.includes('id="btn-send-mode"'),
   );
   check(
     "T14 style.css：仿原生样式全部限定 html.pihub-shell（窄屏浏览器旧几何门不受影响）",
@@ -976,6 +980,121 @@ check(
   check(
     "T14 R3 ui_request 深底卡片：标题/排队提示/倒计时显式浅色（Light 主题可读；.row 输入/按钮配色不变）",
     /\.ui-request > div:not\(\.row\)\s*\{[^}]*color:\s*#e6e9ef/.test(rawCss),
+  );
+}
+
+
+// ---------- UI-PARITY-R1 W 车道：薄壳对齐旧原生的静态锚点（全部 html.pihub-shell 作用域） ----------
+
+{
+  const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
+  const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
+  const messagesSrc = fs.readFileSync(path.join(WEB, "messages.js"), "utf8");
+  const welcomeSrc = fs.readFileSync(path.join(WEB, "shell-welcome.js"), "utf8");
+  const shellLocaleSrc = fs.readFileSync(path.join(WEB, "shell-locale.js"), "utf8");
+  const shellMobileSrc = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
+  const turnActionsSrc = fs.readFileSync(path.join(WEB, "turn-actions.js"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(WEB, "drawer.js"), "utf8");
+  const lightAt = rawCss.indexOf(':root[data-theme="light"]');
+  const autoAt = rawCss.indexOf("@media (prefers-color-scheme: light)");
+  const lightBlock = rawCss.slice(lightAt, lightAt + 900);
+  const autoBlock = rawCss.slice(autoAt, autoAt + 900);
+
+  check(
+    "P0-1 Light 主题语义 token：root 暗色保持现值，Light/auto 对齐旧原生（userBubble/userText/codeBg/surfaceVariant/outline），硬编码暗底清零",
+    rawCss.includes("--user-bubble: #1c2a44") && rawCss.includes("--user-text: #eef2f8") && rawCss.includes("--code-bg: #0b0e14") &&
+      rawCss.includes("--surface-variant: #12161f") && rawCss.includes("--outline: #262d3b") &&
+      lightBlock.includes("--user-bubble: #eaf0ff") && lightBlock.includes("--user-text: #141414") &&
+      lightBlock.includes("--code-bg: #f6f7f9") && lightBlock.includes("--surface-variant: #f4f5f7") && lightBlock.includes("--outline: #e4e6eb") &&
+      autoBlock.includes("--user-bubble: #eaf0ff") && autoBlock.includes("--code-bg: #f6f7f9") &&
+      /\.md pre \{\s*background: var\(--code-bg\)/.test(rawCss) && /\.md code \{\s*background: var\(--code-bg\)/.test(rawCss) &&
+      /\.code-card \{[^}]*background: var\(--code-bg\)/.test(rawCss) && /\.process-group \{[^}]*background: var\(--surface-variant\)/.test(rawCss) &&
+      /\.thinking-block \{[^}]*background: var\(--surface-variant\)/.test(rawCss) && /\.tool-card \{[^}]*background: var\(--surface-variant\)/.test(rawCss) &&
+      /\.msg\.user \.bubble \{[^}]*background: var\(--user-bubble\)/.test(rawCss) &&
+      rawCss.includes("html.pihub-shell .msg.user .bubble") && /html\.pihub-shell \.msg\.user \.bubble \{[^}]*color: var\(--user-text\)/.test(rawCss) &&
+      !/\.md pre \{\s*background: #0b0e14/.test(rawCss) && !/\.process-group \{[^}]*background: #12161f/.test(rawCss),
+  );
+  check(
+    "P0-2 消息版式：薄壳 .messages 左右 16px；助手正文去卡片化；系统通知满宽浅灰卡 + 展开/收起",
+    /html\.pihub-shell \.messages \{\s*padding: 44px 16px 32px;/.test(rawCss) &&
+      /html\.pihub-shell \.msg:not\(\.user\) \.bubble \{[^}]*padding: 0;[^}]*border: none;[^}]*background: transparent;/.test(rawCss) &&
+      /html\.pihub-shell \.sys-tag \{[^}]*align-self: stretch;[^}]*max-width: none;[^}]*background: var\(--surface-variant\)/.test(rawCss) &&
+      messagesSrc.includes('shell ? "shell.systemNotice" : "messages.systemMessage"') &&
+      messagesSrc.includes('t(bar.open ? "shell.collapse" : "shell.expand")') &&
+      rawCss.includes(".sys-tag-more {\n  display: none;\n}") && rawCss.includes("html.pihub-shell .sys-tag-more"),
+  );
+  check(
+    "P0-3 输入条：短占位（shell i18n + shell-locale）、发送/停止图标化、＋ 打开变 ×、#btn-send-mode 左侧 ⚡ 且有 data-mode",
+    shellLocaleSrc.includes('t("shell.promptPlaceholder")') &&
+      fs.readFileSync(path.join(WEB, "i18n/shell.zh-CN.js"), "utf8").includes('"shell.promptPlaceholder": "给 Pi 发送消息…"') &&
+      rawCss.includes('html.pihub-shell #btn-send::before') && rawCss.includes('content: "↑";') &&
+      rawCss.includes('html.pihub-shell #btn-stop::before') &&
+      rawCss.includes('html.pihub-shell .composer-plus::before') &&
+      rawCss.includes('html.pihub-shell #composer-panel-toggle:checked + .composer-plus::before') && rawCss.includes('content: "×";') &&
+      rawCss.includes('html.pihub-shell #btn-send-mode') && rawCss.includes('data:image/svg+xml') && rawCss.includes("#btn-send-mode[data-mode=\"followUp\"]") &&
+      fs.readFileSync(path.join(WEB, "composer.js"), "utf8").includes('btn.dataset.mode = steer ? "steer" : "followUp";') &&
+      !html.slice(html.indexOf('<div class="composer-panel-items">'), html.indexOf('<button id="btn-send-mode"')).includes('id="btn-send-mode"'),
+  );
+  check(
+    "P0-4 空首页欢迎态：π 圆标 + 标题 + 两建议 chip（填草稿并聚焦不发送）；仅薄壳无消息/非流式显示（浏览器 .empty 不变）",
+    welcomeSrc.includes('className = "welcome-logo"') && welcomeSrc.includes('t("shell.welcomeTitle")') &&
+      welcomeSrc.includes('["shell.suggestProjects", "shell.suggestToday"]') &&
+      welcomeSrc.includes('prompt.value = t(key)') && welcomeSrc.includes("prompt.focus()") &&
+      !/send\(/.test(welcomeSrc) && !/btn-send/.test(welcomeSrc) &&
+      messagesSrc.includes("shellUiActive() && !state.streaming") && messagesSrc.includes("buildShellWelcome()") &&
+      messagesSrc.includes('box.querySelectorAll(".empty, .welcome").forEach((el) => el.remove())') &&
+      rawCss.includes("html.pihub-shell .welcome-logo"),
+  );
+  check(
+    "P0-6 焦点橙框：薄壳作用域 -webkit-tap-highlight-color: transparent + 非输入框 :focus outline:none（保留输入框 focus 语义）",
+    rawCss.includes("html.pihub-shell * {\n  -webkit-tap-highlight-color: transparent;\n}") &&
+      rawCss.includes("html.pihub-shell :focus:not(input):not(textarea):not(select)") &&
+      rawCss.includes("html.pihub-shell #messages:focus") &&
+      rawCss.includes("html.pihub-shell .composer-row:focus-within"),
+  );
+  check(
+    "P1-1 顶栏：隐藏 cwd 副行与 #conn-dot/#act-compact；自动朗读改单色 SVG；空标题 Pi；⋯ 菜单补回压缩上下文",
+    rawCss.includes("html.pihub-shell .topbar .title-row #conn-dot {\n  display: none;") &&
+      rawCss.includes("html.pihub-shell .topbar #session-actions #act-compact {\n  display: none;") &&
+      html.includes('class="auto-read-off"') && html.includes('class="auto-read-on"') &&
+      !rawCss.includes('content: "🔇"') && !rawCss.includes('content: "🔊"') &&
+      fs.readFileSync(path.join(WEB, "platform-shell.js"), "utf8").includes('return shellUiActive() && text === "pi hub" ? "Pi" : text;') &&
+      shellMobileSrc.includes('#btn-shell-compact') && shellMobileSrc.includes('t("topbar.compact")') &&
+      shellMobileSrc.includes('addEventListener("pointerdown"') &&
+      fs.readFileSync(path.join(WEB, "sessions.js"), "utf8").includes("shellDisplayTitle(title)"),
+  );
+  check(
+    "P1-2/P1-3：隐藏用户气泡常驻 .msg-tools；助手操作行薄壳补「转发」（pointerdown 不破 A12）；回复 meta 补「模型 <name>」「耗时」前缀",
+    rawCss.includes("html.pihub-shell .msg.user .msg-tools {\n  display: none;") &&
+      turnActionsSrc.includes('btn.dataset.act = "share"') && turnActionsSrc.includes('runMsgAction("share", item)') &&
+      turnActionsSrc.includes('btn.addEventListener("pointerdown"') && turnActionsSrc.includes('runMsgAction("share", item);') &&
+      fs.readFileSync(path.join(WEB, "message-icons.js"), "utf8").includes("share:") &&
+      messagesSrc.includes('t("modelFormat.rowModel")') && messagesSrc.includes("durationPrefix: shellMeta") &&
+      fs.readFileSync(path.join(WEB, "model-format.js"), "utf8").includes('t("modelFormat.turnDuration", { duration: took })'),
+  );
+  check(
+    "P1-4 ＋ 面板：薄壳单列 7 行（图片/文件/用量/推理强度/模型/子代理/插件）+ 行标签/图标；模型/推理 select 保留",
+    /html\.pihub-shell \.composer-panel-items \{[^}]*grid-template-columns: minmax\(0, 1fr\);/.test(rawCss) &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > #panel-usage-label { order: 3; }") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > .panel-image { order: 1; }") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > .panel-doc { order: 2; }") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > .panel-thinking { order: 4; }") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > .panel-model { order: 5; }") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items > #panel-plugins-label { order: 7; }") &&
+      html.includes('class="icon-btn file panel-doc"') && html.includes('class="icon-btn file panel-image"') &&
+      html.includes('class="select panel-model"') && html.includes('class="select panel-thinking"') &&
+      html.includes('class="panel-label" data-i18n="composer.panel.file"') &&
+      html.includes('class="panel-label" data-i18n="composer.panel.image"') &&
+      html.includes('id="panel-usage-label"') && html.includes('class="panel-icon"') &&
+      rawCss.includes("html.pihub-shell .composer-panel-items .select .sr"),
+  );
+  check(
+    "P1-5 抽屉：分组尾部完整「＋ 新建分组」、工作区字母头像、会话行 preview 左时间右、抽屉打开时收起 ☰",
+    rawCss.includes("html.pihub-shell .group-tab-create::after") && rawCss.includes("content: attr(aria-label);") &&
+      drawerSrc.includes("cwd.dataset.avatar =") && drawerSrc.includes('--avatar-hue') &&
+      rawCss.includes("html.pihub-shell .group-title .group-toggle .cwd::before") &&
+      drawerSrc.includes('className: "preview"') && rawCss.includes("html.pihub-shell .session-item .line .preview") &&
+      rawCss.includes('html.pihub-shell .drawer-toggle[aria-expanded="true"] {\n  display: none;\n}'),
   );
 }
 

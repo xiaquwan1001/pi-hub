@@ -401,7 +401,7 @@ check(
     && app.includes("turnModelLabel(item.model, previousTurnModel(item))")
     && app.includes("turnUsageText(item.usage"),
 );
-check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join）", /const metaLine = \[turnModelLabel\([\s\S]{0,200}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine"));
+check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join；薄壳作用域补「模型 <name>」+「耗时」前缀）", /const metaLine = \[[^\]]+\][\s\S]{0,220}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine") && app.includes("turnModelLabel(item.model, previousTurnModel(item))") && app.includes('t("modelFormat.rowModel")') && app.includes("durationPrefix: shellMeta"));
 // R5（user-todo-20261222）：消息意外终止/错误收尾条（textContent 纯文本、空正文也显示、i18n 片段齐全）。
 check(
   "R5 终止条：buildItemEl 建 .msg-termination 且 patchItem 用 textContent 渲染（禁 innerHTML）",
@@ -4843,11 +4843,13 @@ function r12w2Checks(src) {
     /display:\s*grid/.test(controlsCss) &&
       /grid-template-columns:\s*minmax\(0, 132px\) 34px minmax\(0, 112px\)/.test(controlsCss) &&
       composerHtml.includes('id="prompt"') &&
+      /#btn-send-mode \{ order: 3; \}/.test(c) &&
       (() => {
-        const c1 = composerHtml.indexOf('id="model-select"'), c2 = composerHtml.indexOf('id="doc-input"'), c3 = composerHtml.indexOf('id="btn-send-mode"');
-        const c4 = composerHtml.indexOf('id="thinking-select"'), c5 = composerHtml.indexOf('id="image-input"'), c6 = composerHtml.indexOf('id="btn-send"');
+        const c1 = composerHtml.indexOf('id="model-select"'), c2 = composerHtml.indexOf('id="doc-input"');
+        const c4 = composerHtml.indexOf('id="thinking-select"'), c5 = composerHtml.indexOf('id="image-input"');
+        const c3 = composerHtml.indexOf('id="btn-send-mode"'), c6 = composerHtml.indexOf('id="btn-send"');
         const c7 = composerHtml.indexOf('id="btn-stop"');
-        return c1 >= 0 && c1 < c2 && c2 < c3 && c3 < c4 && c4 < c5 && c5 < c6 && c6 < c7;
+        return c1 >= 0 && c1 < c2 && c2 < c4 && c4 < c5 && c5 < c3 && c3 < c6 && c6 < c7;
       })() &&
       /\.composer-row textarea\s*\{[^}]*flex:\s*1 1 auto/.test(c),
     controlsCss.trim(),

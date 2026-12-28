@@ -15,6 +15,16 @@
   --danger: #ff6b6b;
   --ok: #4ade80;
   --warn: #fbbf24;
+  /* UI-PARITY-R1 P0-1：历史里直接写死的暗底色收成语义 token（root 暗色 = 改前现值，逐项零漂移）；
+     Light/auto 见 [data-theme="light"] / prefers-color-scheme: light（对齐旧原生 Theme.kt）：
+     userBubble #EAF0FF / userText #141414 / codeBg #F6F7F9 / surfaceVariant #F4F5F7 / outline #E4E6EB。 */
+  --user-bubble: #1c2a44;
+  --user-bubble-border: #263d63;
+  --user-text: #eef2f8;
+  --active-bg: #1c2a44;
+  --code-bg: #0b0e14;
+  --surface-variant: #12161f;
+  --outline: #262d3b;
   --radius: 12px;
   /* 桌面折叠态侧栏宽度（图标栏）；必须与 app.js 的 SIDEBAR_RAIL 一致。 */
   --sidebar-rail: 56px;
@@ -934,7 +944,7 @@ body.creating-session .group-new {
 }
 
 .subagent-item.active {
-  background: #1c2a44;
+  background: var(--active-bg);
 }
 
 .subagent-item.unopenable {
@@ -1060,8 +1070,8 @@ body.creating-session .group-new {
 }
 
 .msg.user .bubble {
-  background: #1c2a44;
-  border-color: #263d63;
+  background: var(--user-bubble);
+  border-color: var(--user-bubble-border);
   max-width: 88%;
 }
 
@@ -1102,6 +1112,9 @@ body.creating-session .group-new {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--fg);
   opacity: 0.8;
+}
+.sys-tag-more {
+  display: none;
 }
 
 .sys-tag-body {
@@ -1477,7 +1490,7 @@ html.pihub-shell #select-text-modal * {
 }
 
 .md code {
-  background: #0b0e14;
+  background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 5px;
   padding: 1px 5px;
@@ -1486,7 +1499,7 @@ html.pihub-shell #select-text-modal * {
 }
 
 .md pre {
-  background: #0b0e14;
+  background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px;
@@ -1525,11 +1538,11 @@ html.pihub-shell #select-text-modal * {
 }
 
 .code-card {
-  border: 1px solid var(--line);
+  border: 1px solid var(--outline);
   border-radius: 10px;
   overflow: hidden;
   margin-bottom: 8px;
-  background: #0b0e14;
+  background: var(--code-bg);
 }
 
 .code-head {
@@ -1553,9 +1566,9 @@ html.pihub-shell #select-text-modal * {
 /* 过程组（用户 2026-12-14：一轮只占一行）：连续的思考块 + 工具卡收进一个可折叠 <details>。
  * 视觉沿用上面的思考块（同款虚线框/字号/▸ 指示器）；组头单行不换行，不抢正文汇报的视觉权重。 */
 .process-group {
-  border: 1px dashed var(--line);
+  border: 1px dashed var(--outline);
   border-radius: 10px;
-  background: #12161f;
+  background: var(--surface-variant);
   font-size: 13px;
   color: var(--fg-dim);
 }
@@ -1627,9 +1640,9 @@ html.pihub-shell #select-text-modal * {
 
 /* 思考 / 工具 */
 .thinking-block {
-  border: 1px dashed var(--line);
+  border: 1px dashed var(--outline);
   border-radius: 10px;
-  background: #12161f;
+  background: var(--surface-variant);
   font-size: 13px;
   color: var(--fg-dim);
 }
@@ -1693,9 +1706,9 @@ html.pihub-shell #select-text-modal * {
 }
 
 .tool-card {
-  border: 1px solid var(--line);
+  border: 1px solid var(--outline);
   border-radius: 10px;
-  background: #12161f;
+  background: var(--surface-variant);
   font-size: 12.5px;
   overflow: hidden;
 }
@@ -2111,6 +2124,15 @@ html.pihub-shell #select-text-modal * {
   min-width: 0;
 }
 
+/* UI-PARITY-R1 P0-3：#btn-send-mode 从 ＋ 面板容器挪到 .composer-controls 直接子级（薄壳里摆放为输入条左侧
+   ⚡ 图标钮；不再作为面板里的「插队」行）。浏览器仍是同一套 grid，用 order 复原原三列顺序（几何零漂移）。 */
+.composer-controls .composer-panel-items > .panel-model { order: 1; }
+.composer-controls .composer-panel-items > .panel-doc { order: 2; }
+.composer-controls > #btn-send-mode { order: 3; }
+.composer-controls .composer-panel-items > .panel-thinking { order: 4; }
+.composer-controls .composer-panel-items > .panel-image { order: 5; }
+.composer-controls > .composer-send-cell { order: 6; }
+
 .composer-controls .select {
   width: 100%;
   min-width: 0;
@@ -2150,6 +2172,7 @@ html.pihub-shell #select-text-modal * {
 }
 
 /* 模型档更宽：模型名（`<vendor>/<model>-preview` 一类）要容得下，强度档只要「1 · 中」+ 箭头。 */
+.select.panel-model,
 .select:has(#model-select) {
   min-width: 90px;
 }
@@ -2160,6 +2183,7 @@ html.pihub-shell #select-text-modal * {
    本批明确不做）。 */
 @media (max-width: 520px) {
   .select,
+  .select.panel-model,
   .select:has(#model-select) {
     flex: 0 1 auto;
     min-width: 0;
@@ -3141,7 +3165,7 @@ html.pihub-shell #select-text-modal * {
 }
 
 .session-item.active {
-  background: #1c2a44;
+  background: var(--active-bg);
 }
 
 .session-item:active {
@@ -4175,6 +4199,13 @@ dialog.modal:not([open]) {
   --danger: #d93025;
   --ok: #16a34a;
   --warn: #b45309;
+  --user-bubble: #eaf0ff;
+  --user-bubble-border: #dbe4ff;
+  --user-text: #141414;
+  --active-bg: #eaf0ff;
+  --code-bg: #f6f7f9;
+  --surface-variant: #f4f5f7;
+  --outline: #e4e6eb;
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme="auto"] {
@@ -4190,6 +4221,13 @@ dialog.modal:not([open]) {
     --danger: #d93025;
     --ok: #16a34a;
     --warn: #b45309;
+    --user-bubble: #eaf0ff;
+    --user-bubble-border: #dbe4ff;
+    --user-text: #141414;
+    --active-bg: #eaf0ff;
+    --code-bg: #f6f7f9;
+    --surface-variant: #f4f5f7;
+    --outline: #e4e6eb;
   }
 }
 
@@ -5427,6 +5465,10 @@ dialog.modal:not([open]) {
 .composer-panel-items > * {
   min-width: 0;
 }
+.panel-icon,
+.panel-label {
+  display: none;
+}
 
 /* T14（D18）：薄壳 WebView 内仿旧原生 pi-hub-android Compose 排版。
    参考旧端：312dp 抽屉、52dp 居中标题顶栏、圆角单行输入条 + ＋ 面板 + 右侧发送列。
@@ -5442,6 +5484,10 @@ html.pihub-shell .drawer-toggle {
   width: 42px;
   height: 42px;
   font-size: 20px;
+}
+/* P1-5：抽屉打开时收起 ☰，避免压在抽屉顶栏上（关闭路径仍是点外/返回/滑动） */
+html.pihub-shell .drawer-toggle[aria-expanded="true"] {
+  display: none;
 }
 html.pihub-shell .topbar {
   padding: calc(4px + var(--safe-top)) 4px 4px 50px;
@@ -5482,7 +5528,7 @@ html.pihub-shell .drawer-head {
 }
 
 html.pihub-shell .messages {
-  padding: 44px 12px 32px;
+  padding: 44px 16px 32px;
   gap: 10px;
 }
 html.pihub-shell .bubble {
@@ -5491,10 +5537,57 @@ html.pihub-shell .bubble {
   font-size: 15px;
   line-height: 1.55;
 }
+/* P0-2：助手正文去卡片化（对齐旧原生：纯白底/透明、无边框、无内边距） */
+html.pihub-shell .msg:not(.user) .bubble {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
 html.pihub-shell .msg.user .bubble {
   max-width: 88%;
-  /* 用户气泡固定深底 #1c2a44；薄壳 Light 主题下 --fg 为深色，显式浅色保证可读。 */
-  color: #eef2f8;
+  background: var(--user-bubble);
+  border-color: var(--user-bubble-border);
+  color: var(--user-text);
+}
+/* P1-2：旧端用户气泡下无恒常图标行（复制/编辑走长按菜单） */
+html.pihub-shell .msg.user .msg-tools {
+  display: none;
+}
+/* P1-7/P0-2：系统通知改满宽浅灰圆角卡（系统提示 + tag + 展开），保留 details 折叠语义 */
+html.pihub-shell .sys-tag {
+  align-self: stretch;
+  max-width: none;
+  border: none;
+  border-radius: 12px;
+  background: var(--surface-variant);
+  font-size: 13px;
+  color: var(--fg);
+}
+html.pihub-shell .sys-tag > summary {
+  gap: 8px;
+  padding: 10px 12px;
+}
+html.pihub-shell .sys-tag-glyph {
+  display: none;
+}
+html.pihub-shell .sys-tag-head {
+  color: var(--fg-dim);
+  font-size: 13px;
+}
+html.pihub-shell .sys-tag-tag {
+  color: var(--accent);
+  opacity: 1;
+  font-size: 13px;
+}
+html.pihub-shell .sys-tag-more {
+  display: inline;
+  color: var(--fg-dim);
+  font-size: 13px;
+}
+html.pihub-shell .sys-tag-body {
+  padding: 0 12px 10px;
+  color: var(--fg);
 }
 
 html.pihub-shell .composer {
@@ -5502,16 +5595,24 @@ html.pihub-shell .composer {
   background: var(--bg);
   border-top: none;
 }
+/* 旧端没有常驻的「未运行 · 发送即启动」提示行；薄壳隐藏，避免额外占行 */
+html.pihub-shell .peek-note {
+  display: none;
+}
 html.pihub-shell .composer-row {
   position: relative;
   align-items: flex-end;
   gap: 4px;
-  padding: 4px 6px 4px 8px;
+  padding: 4px 6px 4px 4px;
   background: var(--bg-soft);
   border: 1px solid var(--line);
   border-radius: 24px;
 }
+html.pihub-shell .composer-row:focus-within {
+  border-color: var(--accent);
+}
 html.pihub-shell .composer-row textarea {
+  order: 1;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 40px;
@@ -5526,11 +5627,46 @@ html.pihub-shell .composer-row textarea {
 html.pihub-shell .composer-row textarea:focus {
   border: none;
 }
+/* P0-3：发送方式 #btn-send-mode 摆在输入条左侧（⚡ 图标，点击切换插队/排队；id/事件/无障碍文案不变） */
+html.pihub-shell #btn-send-mode {
+  order: 0;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 0;
+  line-height: 1;
+}
+html.pihub-shell #btn-send-mode::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M13 2 4.5 13.5H11l-1.5 8.5L19 10h-6.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M13 2 4.5 13.5H11l-1.5 8.5L19 10h-6.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+html.pihub-shell #btn-send-mode[data-mode="followUp"] {
+  color: var(--warn);
+}
+html.pihub-shell #btn-send-mode[data-mode="followUp"]::before {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11.6 3.2 1.9a1 1 0 1 1-1 1.7l-3.7-2.2A1 1 0 0 1 11 14V7a1 1 0 1 1 2 0z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11.6 3.2 1.9a1 1 0 1 1-1 1.7l-3.7-2.2A1 1 0 0 1 11 14V7a1 1 0 1 1 2 0z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 
 html.pihub-shell .composer-controls {
   display: contents;
 }
 html.pihub-shell .composer-send-cell {
+  order: 3;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -5545,11 +5681,33 @@ html.pihub-shell .composer-send-cell .btn {
   min-height: 34px;
   padding: 0;
   border-radius: 17px;
-  font-size: 12px;
+  font-size: 0;
+  line-height: 1;
+}
+html.pihub-shell #btn-send {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+html.pihub-shell #prompt:placeholder-shown ~ .composer-controls #btn-send {
+  background: var(--outline);
+  border-color: var(--outline);
+  color: var(--fg-dim);
+}
+html.pihub-shell #btn-send::before {
+  content: "↑";
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1;
+}
+html.pihub-shell #btn-stop::before {
+  content: "■";
+  font-size: 13px;
   line-height: 1;
 }
 
 html.pihub-shell .composer-plus {
+  order: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5559,54 +5717,121 @@ html.pihub-shell .composer-plus {
   border: 1px solid var(--line);
   border-radius: 50%;
   color: var(--fg-dim);
-  font-size: 20px;
+  font-size: 0;
   line-height: 1;
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
+}
+html.pihub-shell .composer-plus::before {
+  content: "+";
+  font-size: 20px;
+  line-height: 1;
 }
 html.pihub-shell #composer-panel-toggle:checked + .composer-plus {
   color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-dim);
 }
+html.pihub-shell #composer-panel-toggle:checked + .composer-plus::before {
+  content: "×";
+}
 html.pihub-shell .composer-panel-items {
   display: none;
   position: absolute;
-  left: 4px;
-  right: 4px;
+  left: 0;
+  right: 0;
   bottom: calc(100% + 8px);
   z-index: 35;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 8px;
   background: var(--bg-raise);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 18px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
 html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items {
   display: grid;
 }
-html.pihub-shell .composer-panel-items .select {
+/* P1-4：单列 7 行（图片/文件/用量/推理强度/模型/子代理/插件），图标 + 清晰文案；顺序尽量对齐旧端 */
+html.pihub-shell .composer-panel-items > .panel-image { order: 1; }
+html.pihub-shell .composer-panel-items > .panel-doc { order: 2; }
+html.pihub-shell .composer-panel-items > #panel-usage-label { order: 3; }
+html.pihub-shell .composer-panel-items > .panel-thinking { order: 4; }
+html.pihub-shell .composer-panel-items > .panel-model { order: 5; }
+html.pihub-shell .composer-panel-items > #panel-subagent-label { order: 6; }
+html.pihub-shell .composer-panel-items > #panel-plugins-label { order: 7; }
+html.pihub-shell .composer-panel-items .panel-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--fg-dim);
+}
+html.pihub-shell .composer-panel-items .panel-icon svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+html.pihub-shell .composer-panel-items .panel-label {
+  display: inline;
+  flex: none;
+  font-size: 15px;
+  color: var(--fg);
+}
+html.pihub-shell .composer-panel-items .select,
+html.pihub-shell .composer-panel-items .icon-btn.file,
+html.pihub-shell .composer-panel-items .panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
   width: 100%;
   max-width: none;
   min-width: 0;
+  min-height: 46px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 15px;
+  text-align: left;
+}
+html.pihub-shell .composer-panel-items .select .sr {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: normal;
+  flex: none;
+  color: var(--fg);
+  font-size: 15px;
 }
 html.pihub-shell .composer-panel-items .select select {
-  min-height: 38px;
+  margin-left: auto;
+  flex: 0 1 52%;
+  width: auto;
+  max-width: 60%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
+  border-color: var(--line);
+  background: transparent;
+  text-align: right;
 }
-html.pihub-shell .composer-panel-items .icon-btn.file {
-  width: 100%;
-  min-height: 38px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+html.pihub-shell .composer-panel-items .icon-btn.file > span:not(.panel-label):not(.panel-icon) {
+  display: none;
+}
+html.pihub-shell .composer-panel-items .icon-btn.file:active,
+html.pihub-shell .composer-panel-items .select:active,
+html.pihub-shell .composer-panel-items .panel-row:active {
   background: var(--bg-soft);
-}
-html.pihub-shell .composer-panel-items .sendmode {
-  grid-column: 1 / -1;
-  min-height: 38px;
-  padding: 8px 10px;
 }
 
 /* T14 细化：仿原生顶栏/抽屉/＋面板（仍全部限定 html.pihub-shell；浏览器窄屏旧布局不变）。 */
@@ -5638,7 +5863,10 @@ html.pihub-shell .topbar #session-actions #agent-slot {
   display: none;
 }
 html.pihub-shell .topbar .title-row #conn-dot {
-  margin: 0;
+  display: none;
+}
+html.pihub-shell .topbar #session-actions #act-compact {
+  display: none;
 }
 html.pihub-shell .topbar #btn-menu {
   order: 4;
@@ -5657,17 +5885,23 @@ html.pihub-shell .topbar .auto-read-btn {
   padding: 0;
   font-size: 0;
 }
-html.pihub-shell .topbar .auto-read-btn::before {
-  content: "🔇";
-  font-size: 17px;
-  line-height: 1;
+html.pihub-shell .topbar .auto-read-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
   opacity: 0.75;
+}
+html.pihub-shell .topbar .auto-read-btn .auto-read-on {
+  display: none;
 }
 html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn {
   color: var(--accent);
 }
-html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn::before {
-  content: "🔊";
+html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn .auto-read-off {
+  display: none;
+}
+html.pihub-shell .topbar .auto-read-toggle:checked + .auto-read-btn .auto-read-on {
+  display: inline-block;
   opacity: 1;
 }
 html.pihub-shell .topbar #btn-new {
@@ -5685,8 +5919,7 @@ html.pihub-shell .drawer-top {
   align-items: center;
   gap: 8px;
   flex: none;
-  /* 左侧 56px 让位给固定的 ☰（#btn-drawer 压 z-index 42 在抽屉之上，避免盖住 π 圆标）。 */
-  padding: 10px 56px 4px 56px;
+  padding: 10px 56px 4px 16px;
   min-height: 52px;
 }
 html.pihub-shell .drawer-logo {
@@ -5736,23 +5969,13 @@ html.pihub-shell .drawer.drawer-top-collapsed .drawer-head .global-settings-btn 
   display: none;
 }
 
-/* ＋ 面板两行入口（用量 / 插件，复用既有动作入口）。 */
+/* ＋ 面板入口（复用既有动作，统一到单列行样式）。 */
 html.pihub-shell .composer-panel-items .panel-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 38px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-soft);
-  color: var(--fg);
-  font-size: 13px;
   cursor: pointer;
   touch-action: manipulation;
 }
 html.pihub-shell .composer-panel-items .panel-row:active {
-  background: var(--bg-raise);
+  background: var(--bg-soft);
 }
 
 /* T14 细化（真机第三轮）：薄壳 WebView 里消息气泡与会话行的长按必须落到自定义菜单，
@@ -5930,4 +6153,177 @@ html.pihub-shell .msg textarea {
   color: var(--fg-dim);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+/* ---------- UI-PARITY-R1 W 车道：薄壳对齐旧原生（全部限定 html.pihub-shell；浏览器旧布局不动） ---------- */
+/* P0-4 空首页/欢迎态（仅薄壳无消息时由 messages.js 渲染；浏览器 .empty 原样） */
+html.pihub-shell .welcome {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 24px 16px;
+  text-align: center;
+}
+html.pihub-shell .welcome-logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 38px;
+  line-height: 1;
+  font-weight: 600;
+}
+html.pihub-shell .welcome-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--fg);
+}
+html.pihub-shell .welcome-chips {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+html.pihub-shell .welcome-chip {
+  border: none;
+  border-radius: 20px;
+  padding: 10px 18px;
+  background: var(--bg-soft);
+  color: var(--fg);
+  font-size: 15px;
+  line-height: 1.4;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+html.pihub-shell .welcome-chip:active {
+  background: var(--bg-raise);
+}
+
+/* P1-5 抽屉：分组尾部「＋ 新建分组」完整文案（attr 取 aria-label，随语言自动切换） */
+html.pihub-shell .group-tab-create {
+  min-width: 0;
+  padding: 0 8px;
+  border-color: transparent;
+  color: var(--fg-dim);
+  font-size: 0;
+  text-align: left;
+}
+html.pihub-shell .group-tab-create::before {
+  content: "＋ ";
+  font-size: 12px;
+}
+html.pihub-shell .group-tab-create::after {
+  content: attr(aria-label);
+  font-size: 12px;
+}
+
+/* P1-5 工作区头：彩色字母头像（颜色按路径稳定色，由 drawer.js 写 data-avatar/--avatar-hue） */
+html.pihub-shell .group-title {
+  align-items: center;
+  gap: 6px;
+  padding: 10px 2px 4px;
+}
+html.pihub-shell .group-title .group-toggle {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+html.pihub-shell .group-title .group-toggle .cwd {
+  order: 1;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg);
+}
+html.pihub-shell .group-title .group-toggle .cwd::before {
+  content: attr(data-avatar);
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(var(--avatar-hue, 222) 65% 55%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+}
+html.pihub-shell .group-title .group-toggle .cwd-path {
+  order: 3;
+  flex: 0 0 100%;
+  margin-left: 38px;
+  box-sizing: border-box;
+  max-width: calc(100% - 38px);
+  font-size: 11px;
+  opacity: 0.75;
+}
+html.pihub-shell .group-title .group-toggle .count,
+html.pihub-shell .group-title .group-toggle .group-live {
+  order: 2;
+}
+
+/* P1-5 会话行：标题在上；副行 preview 左、时间右；⋮ 常显改为触控菜单（长按可达） */
+html.pihub-shell .session-item {
+  padding: 10px 4px;
+  gap: 4px;
+}
+html.pihub-shell .session-item .name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg);
+}
+html.pihub-shell .session-item .line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0;
+}
+html.pihub-shell .session-item .line .preview {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+html.pihub-shell .session-item .line .badge {
+  order: 2;
+  flex: none;
+  margin-left: auto;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+}
+html.pihub-shell .session-item .session-more {
+  /* 旧端会话行不常显 ⋮（长按菜单仍以它为锚点；保留占位/坐标，只隐藏视觉与点击） */
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* P0-6：消除薄壳 WebView 点按钮/长按消息出现的系统橙色 focus 外框（保留输入框焦点语义） */
+html.pihub-shell * {
+  -webkit-tap-highlight-color: transparent;
+}
+html.pihub-shell :focus:not(input):not(textarea):not(select) {
+  outline: none;
+}
+html.pihub-shell button:focus,
+html.pihub-shell label:focus,
+html.pihub-shell summary:focus,
+html.pihub-shell .session-item:focus,
+html.pihub-shell #messages:focus {
+  outline: none;
 }
