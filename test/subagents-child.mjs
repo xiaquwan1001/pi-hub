@@ -63,9 +63,9 @@ const childRoot = parentFile.replace(/\.jsonl$/, "");
 const childFile = (runId) => path.join(childRoot, runId, "run-0", "session.jsonl");
 
 /** 一份子会话 jsonl：头行 `session`（id/cwd/parentSession）+ 一轮问答。 */
-function writeChildSession(file, { id, cwd = "/tmp/proj", head = null } = {}) {
+function writeChildSession(file, { id, cwd = "/tmp/proj", head = null, parent = parentFile } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const lines = head ?? [{ type: "session", id, cwd, parentSession: parentFile, timestamp: new Date(NOW).toISOString() }];
+  const lines = head ?? [{ type: "session", id, cwd, parentSession: parent, timestamp: new Date(NOW).toISOString() }];
   if (!head) {
     lines.push(
       { type: "message", id: "m1", timestamp: new Date(NOW + 1000).toISOString(), message: { role: "user", content: [{ type: "text", text: "查一下 lane S" }] } },
@@ -77,9 +77,9 @@ function writeChildSession(file, { id, cwd = "/tmp/proj", head = null } = {}) {
 }
 
 /** 父会话 jsonl：头行 + `subagent` toolResult（正文提到 runId，与真实回执同形状）。 */
-function writeParentSession(file, runIds) {
+function writeParentSession(file, runIds, sessionId = P1) {
   const records = [
-    { type: "session", id: P1, cwd: "/tmp/proj", timestamp: new Date(NOW).toISOString() },
+    { type: "session", id: sessionId, cwd: "/tmp/proj", timestamp: new Date(NOW).toISOString() },
     {
       type: "message",
       id: "p1",
@@ -131,6 +131,20 @@ writeRun(RUN_NOSTEP, [{ agent: "worker", status: "complete" }]); // steps 有、
 writeRun(RUN_BADHEAD, [{ agent: "worker", status: "complete", sessionFile: badHeadFile }]);
 // RUN_MISSING：run 目录在（jsonl 提到过），但 status.json 缺失 ⇒ 进 agents[] 但 childSessionId=null
 writeRun(RUN_MISSING, undefined);
+
+// 第二组夹具（P2）：24 个带子会话的 run，用于「多端不同 limit（1/20/50/100）」回归。
+const P2 = uuid(20);
+const P2_COUNT = 24;
+const p2ParentFile = path.join(PROJECT, `${new Date(NOW + 60_000).toISOString().replace(/[:.]/g, "-")}_${P2}.jsonl`);
+const p2ChildRoot = p2ParentFile.replace(/\.jsonl$/, "");
+const p2RunIds = Array.from({ length: P2_COUNT }, (_, i) => uuid(2000 + i));
+const p2ChildIds = new Map(p2RunIds.map((runId, i) => [runId, uuid(3000 + i)]));
+writeParentSession(p2ParentFile, p2RunIds, P2);
+for (const runId of p2RunIds) {
+  const file = path.join(p2ChildRoot, runId, "run-0", "session.jsonl");
+  writeChildSession(file, { id: p2ChildIds.get(runId), parent: p2ParentFile });
+  writeRun(runId, [{ agent: "worker", label: `p2-${runId}`, status: "complete", sessionFile: file }], { sessionFile: p2ParentFile });
+}
 
 const { childSessionOf, clearSubagentCaches, subagentSummary } = await import("../src/subagent-runs.mjs");
 
@@ -378,6 +392,79 @@ check(
   afterGone.status === 200 && goneEntry?.childSessionId === null && goneHistory.status === 404,
   `${afterGone.status} childSessionId=${JSON.stringify(goneEntry?.childSessionId)} history=${goneHistory.status}`,
 );
+
+// ---------- 5. 多端不同 limit 并发：截断不得清掉截断线外的子会话登记 ----------
+{
+  const burst = await Promise.all([
+    call("GET", `/v1/subagents?session=${P2}&agents=1&limit=1`),
+    call("GET", `/v1/subagents?session=${P2}&agents=1&limit=20`),
+    call("GET", `/v1/subagents?session=${P2}&agents=1&limit=50`),
+    call("GET", `/v1/subagents?session=${P2}&agents=1&limit=100`),
+  ]);
+  check(
+    "多端不同 limit 并发：HTTP 响应 agents[] 仍是截断后的 limit 形状（1/20 截断、50/100 全量 24）",
+    burst[0].status === 200 &&
+      burst[0].body.agents?.length === 1 &&
+      burst[0].body.truncated === true &&
+      burst[1].status === 200 &&
+      burst[1].body.agents?.length === 20 &&
+      burst[1].body.truncated === true &&
+      burst[2].status === 200 &&
+      burst[2].body.agents?.length === P2_COUNT &&
+      burst[2].body.truncated === false &&
+      burst[3].status === 200 &&
+      burst[3].body.agents?.length === P2_COUNT &&
+      burst[3].body.truncated === false,
+    JSON.stringify(burst.map((r) => [r.status, r.body?.agents?.length, r.body?.truncated])),
+  );
+  // 再以小 limit=1 轮询一次（徽标/小面板会这么打），然后检查落在截断线外的子会话仍可只读读取。
+  const small = await call("GET", `/v1/subagents?session=${P2}&agents=1&limit=1`);
+  const firstRunId = small.body?.agents?.[0]?.runId ?? null;
+  const beyondRun = p2RunIds.find((runId) => runId !== firstRunId) ?? null;
+  const beyondChild = beyondRun ? p2ChildIds.get(beyondRun) : null;
+  const beyondDetail = beyondChild ? await call("GET", `/v1/sessions/${beyondChild}`) : null;
+  const beyondHistory = beyondChild ? await call("GET", `/v1/sessions/${beyondChild}/history`) : null;
+  check(
+    "小 limit(1) 请求后：截断线外的子会话 detail/history 仍 200（索引按未截断全量快照登记）",
+    small.status === 200 &&
+      beyondRun !== null &&
+      beyondDetail?.status === 200 &&
+      beyondDetail.body?.readOnly === true &&
+      beyondHistory?.status === 200 &&
+      beyondHistory.body?.messages?.length === 2,
+    `small=${small.status} first=${firstRunId} beyond=${beyondRun} detail=${beyondDetail?.status} history=${beyondHistory?.status}`,
+  );
+
+  // status.json 缺失 ⇒ 该 run 逐条失效：旧登记删掉（无幽灵），detail/history 404。
+  const missingRun = beyondRun;
+  const missingChild = p2ChildIds.get(missingRun);
+  fs.rmSync(path.join(RUNS, missingRun, "status.json"), { force: true });
+  const afterMissing = await call("GET", `/v1/subagents?session=${P2}&agents=1`);
+  const missingEntry = afterMissing.body?.agents?.find((entry) => entry.runId === missingRun);
+  const missingDetail = await call("GET", `/v1/sessions/${missingChild}`);
+  const missingHistory = await call("GET", `/v1/sessions/${missingChild}/history`);
+  check(
+    "status.json 缺失 ⇒ 该 run childSessionId=null 且旧登记失效（detail/history 404，无幽灵）",
+    afterMissing.status === 200 &&
+      missingEntry?.childSessionId === null &&
+      missingDetail.status === 404 &&
+      missingHistory.status === 404,
+    `${afterMissing.status} entry=${JSON.stringify(missingEntry?.childSessionId)} detail=${missingDetail.status} history=${missingHistory.status}`,
+  );
+
+  // status.json 无效（坏 JSON）同样逐条失效。
+  const invalidRun = p2RunIds.find((runId) => runId !== missingRun && runId !== firstRunId);
+  const invalidChild = p2ChildIds.get(invalidRun);
+  fs.writeFileSync(path.join(RUNS, invalidRun, "status.json"), "{not json at all\n");
+  const afterInvalid = await call("GET", `/v1/subagents?session=${P2}&agents=1`);
+  const invalidEntry = afterInvalid.body?.agents?.find((entry) => entry.runId === invalidRun);
+  const invalidHistory = await call("GET", `/v1/sessions/${invalidChild}/history`);
+  check(
+    "status.json 无效 ⇒ 该 run childSessionId=null 且旧登记失效（history 404）",
+    afterInvalid.status === 200 && invalidEntry?.childSessionId === null && invalidHistory.status === 404,
+    `${afterInvalid.status} entry=${JSON.stringify(invalidEntry?.childSessionId)} history=${invalidHistory.status}`,
+  );
+}
 
 // ---------- 清理 ----------
 await hub.close?.();

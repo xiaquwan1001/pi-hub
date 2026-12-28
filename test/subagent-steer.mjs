@@ -96,6 +96,8 @@ function respond(rec) {
   if (rec.type === "get_commands") return { commands: JSON.parse(read("commands.json", "[]")) };
   if (rec.type === "prompt") {
     fs.appendFileSync(path.join(ctrl, "prompts.jsonl"), JSON.stringify({ message: rec.message ?? null }) + "\n");
+    const error = read("prompt-error.txt", "").trim();
+    if (error) return { __promptError: error };
     return { disposition: read("disposition.txt", "handled").trim() };
   }
   return {};
@@ -109,7 +111,12 @@ rl.on("line", (line) => {
   } catch {
     return;
   }
-  process.stdout.write(JSON.stringify({ type: "response", id: rec.id, command: rec.type, success: true, data: respond(rec) }) + "\n");
+  const data = respond(rec);
+  if (data && typeof data.__promptError === "string") {
+    process.stdout.write(JSON.stringify({ type: "response", id: rec.id, command: rec.type, success: false, error: data.__promptError }) + "\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify({ type: "response", id: rec.id, command: rec.type, success: true, data }) + "\n");
 });
 rl.on("close", () => process.exit(0));
 `;
@@ -264,6 +271,20 @@ const call = async (method, p, body) => {
 };
 const steer = (runId, body) => call("POST", `/v1/subagents/${runId}/steer`, body);
 const subagents = (query) => call("GET", `/v1/subagents?${query}`, undefined);
+const STEER_SECRET = `S3NTINEL-STEER-${Date.now()}-p@ss`;
+const AUDIT_FILE = path.join(CONF, "command-audit.log");
+const readAudits = () => {
+  try {
+    return fs
+      .readFileSync(AUDIT_FILE, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((row) => row?.kind === "command_audit");
+  } catch {
+    return [];
+  }
+};
 
 /** 假 pi 收到的 `prompt` 报文（按到达顺序）。 */
 const prompts = () => {
@@ -391,18 +412,77 @@ if (SCENARIO === "main") {
   );
   const rejectedBefore = prompts().length;
   fs.writeFileSync(path.join(CTRL, "disposition.txt"), "steer");
-  const rejected = await steer(RUN_HOT, { session: PARENT, text: "x" });
+  const rejected = await steer(RUN_HOT, { session: PARENT, text: STEER_SECRET });
   check(
     "disposition !== handled ⇒ 409 steer_rejected",
     rejected.status === 409 && rejected.body?.error?.code === "steer_rejected",
     `${rejected.status} ${JSON.stringify(rejected.body)}`,
   );
   check(
+    "steer_rejected 响应体脱敏：不含哨兵明文/参数原文",
+    !JSON.stringify(rejected.body).includes(STEER_SECRET),
+    JSON.stringify(rejected.body),
+  );
+  check(
     "steer_rejected 时命令确实已发给 pi（不是提前拒绝）",
     prompts().length === rejectedBefore + 1,
     `${prompts().length - rejectedBefore} 条`,
   );
+  const rejectedAudit = readAudits().at(-1);
+  check(
+    "steer_rejected 落 command-audit 仅元数据（command/source/sessionId/resultCode/durationMs，无哨兵/参数原文）",
+    rejectedAudit &&
+      rejectedAudit.command === "subagents-steer" &&
+      rejectedAudit.source === "subagent-steer" &&
+      rejectedAudit.sessionId === PARENT &&
+      rejectedAudit.resultCode === "steer_rejected" &&
+      Number.isFinite(rejectedAudit.durationMs) &&
+      rejectedAudit.durationMs >= 0 &&
+      Object.keys(rejectedAudit).every((k) => ["kind", "at", "command", "source", "sessionId", "resultCode", "durationMs"].includes(k)) &&
+      !JSON.stringify(rejectedAudit).includes(STEER_SECRET),
+    JSON.stringify(rejectedAudit),
+  );
+  check("command-audit 文件不含哨兵明文/参数原文", !fs.readFileSync(AUDIT_FILE, "utf8").includes(STEER_SECRET));
   fs.writeFileSync(path.join(CTRL, "disposition.txt"), "handled");
+
+  // pi 抛错（err.message 可能带参数原文/秘密）同样脱敏且只落元数据。
+  fs.writeFileSync(path.join(CTRL, "prompt-error.txt"), `steer exploded ${STEER_SECRET}`);
+  let thrown = null;
+  try {
+    thrown = await steer(RUN_HOT, { session: PARENT, text: STEER_SECRET });
+  } finally {
+    fs.rmSync(path.join(CTRL, "prompt-error.txt"), { force: true });
+  }
+  const thrownAudit = readAudits().at(-1);
+  check(
+    "pi 报错 ⇒ 409 steer_rejected 且不回显 err.message（脱敏固定文案）",
+    thrown?.status === 409 &&
+      thrown.body?.error?.code === "steer_rejected" &&
+      !JSON.stringify(thrown.body).includes(STEER_SECRET) &&
+      !String(thrown.body?.error?.message ?? "").includes("steer exploded"),
+    `${thrown?.status} ${JSON.stringify(thrown?.body)}`,
+  );
+  check(
+    "pi 报错分支审计：resultCode=steer_rejected 且无哨兵/err.message 明文",
+    thrownAudit &&
+      thrownAudit.command === "subagents-steer" &&
+      thrownAudit.source === "subagent-steer" &&
+      thrownAudit.sessionId === PARENT &&
+      thrownAudit.resultCode === "steer_rejected" &&
+      !JSON.stringify(thrownAudit).includes(STEER_SECRET) &&
+      !JSON.stringify(thrownAudit).includes("steer exploded"),
+    JSON.stringify(thrownAudit),
+  );
+  const okAudit = readAudits().find((row) => row.command === "subagents-steer" && row.resultCode === "ok");
+  check(
+    "steer 成功路径落 command-audit 元数据（resultCode=ok，无参数原文）",
+    okAudit &&
+      okAudit.source === "subagent-steer" &&
+      okAudit.sessionId === PARENT &&
+      Number.isFinite(okAudit.durationMs) &&
+      !JSON.stringify(okAudit).includes(STEER_SECRET),
+    JSON.stringify(okAudit),
+  );
 }
 
 // ---------- handoff 血缘场景：祖先 A→B，B 能看到但不可 steer；B 直接拥有的 run 仍可 steer ----------
@@ -528,8 +608,8 @@ if (!SELFTEST) process.exit(failures === 0 ? 0 : 1);
 const MUTANTS = [
   {
     name: "删运行作用域校验（不查 agents[] 直接往下走）",
-    find: '          const agent = agents.find((entry) => entry.runId === runId) ?? null;\n          if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");',
-    replace: "          const agent = agents.find((entry) => entry.runId === runId) ?? agents[0] ?? null;",
+    find: '            const agent = agents.find((entry) => entry.runId === runId) ?? null;\n            if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");',
+    replace: "            const agent = agents.find((entry) => entry.runId === runId) ?? agents[0] ?? null;",
     expect: "作用域：别的会话的 run ⇒ 404 unknown_run",  },
   {
     name: "caps 恒真（不看命令表）",
@@ -547,8 +627,8 @@ const MUTANTS = [
     name: "删掉 steerable 归属闸（祖先 run 也放行 ⇒ 旧 202 泄漏）",
     file: "server.mjs",
     find:
-      '          if (agent.steerable !== true) {\n            throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");\n          }',
-    replace: "          // 坏实现：不查归属闸，照旧往当前 pi 投 /subagents-steer",
+      '            if (agent.steerable !== true) {\n              throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");\n            }',
+    replace: "            // 坏实现：不查归属闸，照旧往当前 pi 投 /subagents-steer",
     expect: "handoff：祖先 run ⇒ 409 not_steerable",
   },
   {

@@ -322,6 +322,30 @@ export function subagentSummary(sessionFile, opts = {}) {
 }
 
 /**
+ * 全量（**未截断**）子会话映射：供 hub 的 `childSessions` 索引登记用。
+ * 必须取完整快照而不是按 `limit` 截断后的 `agents[]`：否则一端用较小 limit（如徽标 limit=1/20）
+ * 请求时，落在截断线外的 run 会被当成「已消失」从索引删掉，另一端已打开的只读详情/历史随即 404。
+ * 每个 runId 仍走 `childSessionOf`（UUID 形状门 + 越界前缀校验 + 头行校验 + 缓存）。
+ * @param {string} sessionFile
+ * @param {{root?:string, force?:boolean}} [opts]
+ * @returns {Array<{runId:string, resolved:{childSessionId:string,file:string,cwd:string|null,name:string|null}|null}>}
+ */
+export function subagentChildIndex(sessionFile, opts = {}) {
+  const root = opts.root ?? runsRoot();
+  const key = snapshotKey(sessionFile, root);
+  const now = Date.now();
+  let hit = opts.force ? null : snapshotCache.get(key);
+  if (!hit || now - hit.at >= SNAPSHOT_TTL_MS) {
+    hit = { at: now, ...buildSummary(sessionFile, root) };
+    snapshotCache.set(key, hit);
+  }
+  return hit.agents.map((entry) => ({
+    runId: entry.runId,
+    resolved: childSessionOf(sessionFile, entry.runId, { root }),
+  }));
+}
+
+/**
  * 子会话文件（`<父会话 sessionRoot>/<childRunId>/run-0/session.jsonl`）的**按需**解析。
  *
  * 真源只有一个：`<runDir>/status.json` 的 `steps[].sessionFile`（插件落的绝对路径）。口径：
@@ -846,6 +870,8 @@ function captureHandoffEntry(runId, status, capState, root) {
 
 /**
  * 重启前采集：本会话「此刻仍可能活跃」的 run（杀前主证据，不复用复核的终态口径）。
+ * **未接线（D27 第 3 条）**：依赖插件私有 `status.json`，不恢复重启子代理交接；勿在 `admin.mjs`
+ * 的 `captureInterrupted` 里恢复调用，也不宣称「已恢复重启交接」。
  * 只收 `alive === true && state ∉ TERMINAL_STATES`；`state === "unknown"` 保留（不猜死）；
  * **只写 `hasSessionFile`，绝不写 `resumable`**（`resumable` 只在重启后复核期算）。
  * `sessionFile` 不存在/为空 ⇒ 在任何 `readdirSync(root/.active-runs)` 之前短路返回空。
@@ -918,6 +944,7 @@ function recheckVerdict(status, boot) {
  * 终态条目原样保留并标 `verdict:"terminal"`（重启后 run 常被 stale reconciliation 改写成 `failed`）。
  * `resumable` 只在这里算：有保存会话文件 && state ∈ {paused,failed,complete,completed}；读不到/未知 ⇒ null。
  * @param {any[]} items 快照里的采集条目（至少带 `runId`）
+ * **未接线（D27 第 3 条）**：依赖插件私有 `status.json`，不恢复重启子代理交接。
  * @param {{root?:string, now?:number|(() => number), limit?:number}} [opts]
  * @returns {{items: any[], total: number, truncated: boolean}}
  */

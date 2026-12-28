@@ -37,7 +37,7 @@ import {
   setInactive as setSessionInactiveState,
   writeInactiveState as writeSessionInactiveState,
 } from "./session-inactive.mjs";
-import { childSessionOf, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
+import { subagentChildIndex, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { PairingStore, publicDevice, requireSignature } from "./pairing.mjs";
@@ -1016,24 +1016,35 @@ function fileMtimeMs(file) {
   }
 }
 
+/** 把某个 run 在本父会话下的旧子会话登记逐条删掉（用于解析失败/文件消失的失效路径）。 */
+function dropChildSessionRuns(parentId, runId) {
+  for (const [childId, info] of childSessions) {
+    if (info.parentId === parentId && info.runId === runId) childSessions.delete(childId);
+  }
+}
+
 /**
- * 把一次 `agents[]` 解析结果登记进 `childSessions`：只登记**本次解析到**的（`childSessionId` 非空）；
- * 解析不到（status.json 没 sessionFile / 越界 / 文件没了）的子会话 id 从索引里删掉，不留幽灵。
+ * 把一次**未截断全量**子会话映射（`subagentChildIndex`）登记进 `childSessions`：
+ * - 每条只做 upsert/更新 mtime；解析不到（status.json 缺失/无效、越界、文件没了）⇒ 逐条失效，
+ *   把该 run 之前的登记删掉（不留幽灵）；
+ * - 全量映射里已经不再出现的 run（被清掉/不再归属）⇒ 差集删旧条目。
+ * 入参必须是完整快照而不是按 `limit` 截断后的 `agents[]`：否则小 limit 请求会把截断线外的
+ * 子会话登记误删，另一端已打开的 detail/history 会 404。
  */
-function syncChildSessions(parentFile, parentId, agents) {
-  /** 本次解析到的 runId：同一父会话里没出现在这里的旧登记一律删。 */
+function syncChildSessions(parentId, entries) {
+  /** 本次全量快照认领的 runId：同一父会话里没出现在这里的旧登记一律删。 */
   const resolvedRuns = new Set();
-  for (const entry of Array.isArray(agents) ? agents : []) {
-    const childId = entry?.childSessionId;
-    if (!childId) continue;
-    const resolved = childSessionOf(parentFile, entry.runId);
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const runId = entry?.runId;
+    if (typeof runId !== "string" || !runId) continue;
+    resolvedRuns.add(runId);
+    const resolved = entry?.resolved ?? null;
     const mtimeMs = resolved ? fileMtimeMs(resolved.file) : null;
     if (!resolved || mtimeMs === null) {
-      childSessions.delete(childId);
+      dropChildSessionRuns(parentId, runId);
       continue;
     }
-    childSessions.set(childId, { file: resolved.file, parentId, runId: entry.runId, mtimeMs });
-    resolvedRuns.add(entry.runId);
+    childSessions.set(resolved.childSessionId, { file: resolved.file, parentId, runId, mtimeMs });
   }
   // 文件消失/越界/run 被清掉：旧条目不能留在索引里（否则客户端会点开一个不存在的只读会话）。
   for (const [childId, info] of childSessions) {
@@ -3537,8 +3548,9 @@ export function createHubServer({
           limit = parsed;
         }
         const summary = subagentSummary(file, wantAgents ? { agents: true, limit } : undefined);
-        // 子会话登记与响应同一拍：本次解析到的进索引（文件 mtime 变了就更新），解析不到的就删。
-        if (wantAgents) syncChildSessions(file, summary.session ?? sessionId, summary.agents);
+        // 子会话登记用**未截断的全量快照**（limit 只截断 HTTP 响应 agents[]）：避免小 limit 请求
+        // 把截断线外的子会话登记删掉；逐条重解析失败（status.json 缺失/无效/文件没了）仍逐条失效。
+        if (wantAgents) syncChildSessions(summary.session ?? sessionId, subagentChildIndex(file));
         // 只增字段 `caps`（dispatch-r6）：`["subagent-steer"]` = 这条会话的 pi 有 `/subagents-steer` 命令
         // ⇒ `POST /v1/subagents/:runId/steer` 可用；不可用时给空数组（客户端缺字段/空数组都当不可用）。
         // 判据与端点的 409 server_no_steer 同一份（`hasSubagentSteerCommand()`），走 listCommands 的 5 min 缓存。
@@ -3557,51 +3569,66 @@ export function createHubServer({
         // **不**写 run 目录的 `control/steer-requests/`（那是插件私有格式，本批不用）⇒ 也不需要有写权限。
         // 已声明局限（docs/PROTOCOL.md 同文）：① 斜杠命令把多行压成一行；② 只承诺 202 accepted，不承诺 delivered。
         if (method === "POST" && leaf === "steer") {
-          const body = await readJsonBody(req);
-          const sessionId = typeof body.session === "string" ? body.session.trim() : "";
-          if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
-          const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text || Buffer.byteLength(text, "utf8") > MAX_STEER_TEXT_BYTES) {
-            throw new HttpError(400, `text must be non-empty and at most ${MAX_STEER_TEXT_BYTES} bytes`, "invalid_text");
+          const auditStart = process.hrtime.bigint();
+          const audit = { command: SUBAGENTS_STEER_COMMAND, source: "subagent-steer", sessionId: null, resultCode: "ok" };
+          try {
+            const body = await readJsonBody(req);
+            const sessionId = typeof body.session === "string" ? body.session.trim() : "";
+            audit.sessionId = sessionId || null;
+            if (!sessionId) throw new HttpError(400, "session is required", "invalid_session");
+            const text = typeof body.text === "string" ? body.text.trim() : "";
+            if (!text || Buffer.byteLength(text, "utf8") > MAX_STEER_TEXT_BYTES) {
+              throw new HttpError(400, `text must be non-empty and at most ${MAX_STEER_TEXT_BYTES} bytes`, "invalid_text");
+            }
+            const childId = typeof body.childId === "string" ? body.childId.trim() : "";
+            // 作用域校验（run 归属的唯一判据）：runId 必须在**这个会话**的 `agents[]` 里。
+            // 取 limit=MAX_AGENT_LIMIT（100）：超出该上限的 run 一律 404（见 PROTOCOL.md 端点说明）。
+            const file = registry.get(sessionId)?.sessionFile ?? findSession(sessionId)?.file ?? null;
+            const agents = file ? subagentSummary(file, { agents: true, limit: MAX_AGENT_LIMIT }).agents : [];
+            const agent = agents.find((entry) => entry.runId === runId) ?? null;
+            if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
+            // 归属闸（与 agents[].steerable 同一判定）：只有**当前会话直接拥有**的 run 才允许投
+            // `/subagents-steer`。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但 pi-subagents
+            // 的 run ownership 只在同进程 succession 链里继承；hub handoff 新 spawn pi 并停旧进程 ⇒
+            // 跨进程不继承 ownership，插件会 ownsRun 拒收并落 isError，hub 若照旧回 202 就是谎报。
+            // 无权时直接 409 not_steerable，绝不向当前 pi 注入 `/subagents-steer`。
+            if (agent.steerable !== true) {
+              throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");
+            }
+            // 插件侧门限：只有 running/queued 能 steer，终态要 `subagent_resume`。
+            if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
+              throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
+            }
+            // 通道前提两项，同一错误码：命令表里没有 `subagents-steer`，或父会话不是本 hub 的写者
+            // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
+            if (!(await hasSubagentSteerCommand())) {
+              throw new HttpError(409, "hub cannot steer subagents (subagents-steer command is unavailable)", "server_no_steer");
+            }
+            const session = registry.get(sessionId) ?? null;
+            if (!session || session.mode === "attached") {
+              throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
+            }
+            const message = `/subagents-steer ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
+            // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
+            const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch(() => {
+              // Q7 阴控：不回显 pi 原始 error 文本（可能带参数原文/秘密），七码冻结不加 session_locked。
+              throw new HttpError(409, "子代理插话被 pi 拒绝（会话已关闭或正忙）", "steer_rejected");
+            });
+            // 只认 `handled`：其它 disposition 意味着命令没被派发（例如被当成普通消息排队）。
+            if (data?.disposition !== "handled") {
+              throw new HttpError(409, "子代理插话被 pi 拒绝（会话已关闭或正忙）", "steer_rejected");
+            }
+            return json(res, 202, { accepted: true, runId, channel: "prompt" });
+          } catch (err) {
+            audit.resultCode =
+              typeof err?.code === "string" && err.code
+                ? err.code
+                : `http_${err?.status ?? err?.statusCode ?? 500}`;
+            throw err;
+          } finally {
+            const durationMs = Number(process.hrtime.bigint() - auditStart) / 1e6;
+            auditCommandCall({ ...audit, durationMs });
           }
-          const childId = typeof body.childId === "string" ? body.childId.trim() : "";
-          // 作用域校验（run 归属的唯一判据）：runId 必须在**这个会话**的 `agents[]` 里。
-          // 取 limit=MAX_AGENT_LIMIT（100）：超出该上限的 run 一律 404（见 PROTOCOL.md 端点说明）。
-          const file = registry.get(sessionId)?.sessionFile ?? findSession(sessionId)?.file ?? null;
-          const agents = file ? subagentSummary(file, { agents: true, limit: MAX_AGENT_LIMIT }).agents : [];
-          const agent = agents.find((entry) => entry.runId === runId) ?? null;
-          if (!agent) throw new HttpError(404, `unknown run ${runId} for session ${sessionId}`, "unknown_run");
-          // 归属闸（与 agents[].steerable 同一判定）：只有**当前会话直接拥有**的 run 才允许投
-          // `/subagents-steer`。祖先/fork/handoff 血缘来的 run 在 agents[] 里仍可展示，但 pi-subagents
-          // 的 run ownership 只在同进程 succession 链里继承；hub handoff 新 spawn pi 并停旧进程 ⇒
-          // 跨进程不继承 ownership，插件会 ownsRun 拒收并落 isError，hub 若照旧回 202 就是谎报。
-          // 无权时直接 409 not_steerable，绝不向当前 pi 注入 `/subagents-steer`。
-          if (agent.steerable !== true) {
-            throw new HttpError(409, `run ${runId} is not owned by session ${sessionId} and cannot be steered`, "not_steerable");
-          }
-          // 插件侧门限：只有 running/queued 能 steer，终态要 `subagent_resume`。
-          if (agent.alive !== true || !STEERABLE_RUN_STATES.has(String(agent.state))) {
-            throw new HttpError(409, `run ${runId} is ${agent.state} and cannot be steered`, "not_alive");
-          }
-          // 通道前提两项，同一错误码：命令表里没有 `subagents-steer`，或父会话不是本 hub 的写者
-          // （attach = 桌面持有写权，命令在那边执行也不会被派发，见通道 B 结论）。
-          if (!(await hasSubagentSteerCommand())) {
-            throw new HttpError(409, "hub cannot steer subagents (subagents-steer command is unavailable)", "server_no_steer");
-          }
-          const session = registry.get(sessionId) ?? null;
-          if (!session || session.mode === "attached") {
-            throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
-          }
-          const message = `/subagents-steer ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
-          // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
-          const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch((err) => {
-            throw new HttpError(409, err.message, "steer_rejected");
-          });
-          // 只认 `handled`：其它 disposition 意味着命令没被派发（例如被当成普通消息排队）。
-          if (data?.disposition !== "handled") {
-            throw new HttpError(409, `pi did not handle the steer command (disposition: ${data?.disposition ?? "none"})`, "steer_rejected");
-          }
-          return json(res, 202, { accepted: true, runId, channel: "prompt" });
         }
       }
 

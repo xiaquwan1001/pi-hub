@@ -8,7 +8,7 @@ import path from "node:path";
 import { CONFIG_DIR } from "./config.mjs";
 
 export const COMMAND_AUDIT_FILE = "command-audit.log";
-const SOURCES = new Set(["builtin", "extension", "unknown"]);
+const SOURCES = new Set(["builtin", "extension", "subagent-steer", "unknown"]);
 const COMMAND_NAME_RE = /^[a-z0-9][a-z0-9_.:-]{0,80}$/i;
 
 /** 命令名只接受短标识符；不合法（例如把一堆参数/令牌塞进首 token）一律落 null。 */

@@ -565,7 +565,7 @@ export function resumeSkipReason(err) {
 
 /** 重启重建后投给会话的「继续」系统提示（文案冻结，带 notifyTag 供 web/android 收成系统条）。 */
 export const RESTART_RESUME_PROMPT =
-  "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发（若已收口则简述结论后 auto_switch off）。";
+  "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发，已收口的简述结论即可。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
 function withTimeout(promise, ms) {
@@ -1005,6 +1005,8 @@ export class AdminControl {
       resumeSelected: selection ? selection.has(row.sessionId) : true,
       ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
       // 去插件化后不再采集子代理清单：字段保留为空默认值以维持 admin-status 契约形状。
+      // 不恢复重启子代理交接（D27 第 3 条）：依赖插件私有 status.json，captureSubagentHandoff/
+      // recheckSubagentHandoff 保持不接线，也不再宣称「已恢复重启交接」。
       interruptedSubagents: [],
       interruptedSubagentsTotal: 0,
       interruptedSubagentsTruncated: false,
