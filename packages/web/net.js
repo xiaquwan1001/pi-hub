@@ -184,11 +184,15 @@ export async function checkProtocolNegotiation() {
   }
 }
 
-export async function refreshStats() {
-  if (!state.sessionId) return;
+// 换叶不换会话 id：旧请求即使最后返回也不能盖过新的活动分支。
+export async function refreshStats({ clear = false } = {}) {
+  const id = state.sessionId;
+  const request = ++state.statsRequest;
+  if (clear) applyStats(null);
+  if (!id) return;
   try {
-    const data = await api(endpointPath("session-stats", { id: state.sessionId }));
-    applyStats(data?.stats ?? null);
+    const data = await api(endpointPath("session-stats", { id }));
+    if (request === state.statsRequest && id === state.sessionId) applyStats(data?.stats ?? null);
   } catch {
     // 统计失败不影响聊天
   }
@@ -592,6 +596,7 @@ export async function reloadAfterGap(id) {
     state.replayFloorMs = Math.max(Number(state.replayFloorMs) || 0, historyTsFloor(state.historyRaw));
     renderHistoryPreservingLive();
     saveHistoryCache(id, state.historyRaw);
+    refreshStats({ clear: true });
   } catch (err) {
     showError(t("net.historyReloadFailed", { message: err.message }));
   }

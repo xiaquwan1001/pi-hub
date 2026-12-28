@@ -8,7 +8,7 @@
 //   - 轮次 key = 该轮首条消息的身份（web：历史消息用 `entryId`，live 用 `key`；comparable 仅限同会话内）。
 // 不碰 DOM：副作用（拉历史 / 弹预览 / 改 state）在 `selection.js`。
 
-import { normalizeWorkspacePath, orderBlocks } from "./model.js";
+import { hasTurnUsage, normalizeWorkspacePath, orderBlocks } from "./model.js";
 import { t } from "./i18n.js";
 
 /**
@@ -239,6 +239,15 @@ export function buildTurns(items) {
     }
   });
   return turns;
+}
+
+/** 只读选中轮的已定稿请求；分页从轮中间开始时不冒充完整的一轮。 */
+export function turnUsageDetail(item, items, hasOlder) {
+  const turn = buildTurns(items).find((group) => group.items.includes(item));
+  const calls = (turn?.items ?? [item]).filter(hasTurnUsage);
+  if (!calls.length) return null;
+  const partial = Boolean((hasOlder && turn?.items[0]?.role !== "user") || turn?.items.some(it => it.usageTruncated));
+  return { calls, partial };
 }
 
 /** 这条消息所属轮的 key：往前找最近的 user（没有 user 的会话首轮取首条身份）。找不到返回 null。 */

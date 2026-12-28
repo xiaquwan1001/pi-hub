@@ -774,11 +774,11 @@
 
 
 
-    <!-- 用量统计弹层（W4）：顶栏直达条 饼图 用量入口，字段全部来自 /v1/sessions/:id/stats（state.stats）。
-         会话累计口径；每轮的数字在每条 assistant 消息末尾的 .turn-usage 行里。 -->
+    <!-- 顶栏展示会话累计；回答操作行展示所选轮次与逐次请求。 -->
     <dialog id="usage-stats" class="modal" aria-labelledby="usage-stats-title">
       <div class="modal-card">
         <h2 id="usage-stats-title" data-i18n="usageStats.title"></h2>
+        <select id="usage-call" data-i18n-attr="aria-label:usageStats.scope" hidden></select>
         <div id="usage-stats-grid" class="usage-stats-grid"></div>
         <div class="modal-actions">
           <button id="usage-stats-close" class="btn primary" type="button" data-i18n="common.close"></button>

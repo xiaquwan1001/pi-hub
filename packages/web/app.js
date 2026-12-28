@@ -29,6 +29,7 @@ export function handleEvent(ev) {
       break;
     }
     case "user_message": {
+      state.activeAssistant = null;
       sessions.noteCurrentRead();
       // attach 模式下服务端也会回显用户消息（`source:"attach"`，桌面 TUI / 插件队列写进文件的那句）：
       // 命中本机刚发的乐观气泡 ⇒ 只标已确认（DOM 不动）；否则新增。判据是纯函数（web/echo.js）；spawn 回显同通路。
@@ -58,6 +59,7 @@ export function handleEvent(ev) {
     case "assistant_start": {
       const item = messages.ensureAssistant(ev);
       item.streaming = true;
+      state.activeAssistant = item;
       messages.patchItem(item);
       composer.setStreamingUi(true); sessions.applyLocalLiveStatus({ id: state.sessionId, status: "thinking", streaming: true, compacting: false });
       break;
@@ -90,26 +92,16 @@ export function handleEvent(ev) {
     }
     case "assistant_message": {
       const item = messages.finalizeMessage(messages.ensureAssistant(ev), ev);
+      state.activeAssistant = item;
       item.streaming = false;
       messages.flushPatch(item);
       sessions.noteCurrentRead();
-      // 本轮定稿 ⇒ 服务端多了一条 ai 检查点：重拉全局刻度（不占用贴底/跟随那条路径）
+      if (ev.stopReason === "error" || ev.stopReason === "aborted") net.refreshStats({ clear: true });
       timeline.loadMarks(state.sessionId).catch(() => {});
-      // 轮次结束：贴底才收尾（走闸门，不再无条件跟随）
       messages.relocateFor("turnEnd");
       break;
     }
-    case "turn_end": {
-      const item = messages.lastAssistant();
-      if (item && ev.usage) {
-        item.usage = ev.usage;
-        // 本轮速率要 `durationMs`：`src/pi-session.mjs` 的 turn_end 透传（服务端只增字段）
-        if (ev.durationMs !== undefined && ev.durationMs !== null) item.durationMs = ev.durationMs;
-        state.usage = ev.usage;
-        messages.patchItem(item);
-      }
-      break;
-    }
+    case "turn_end": messages.finishTurn(ev); break;
     case "settled": {
       sessions.noteCurrentRead();
       // P0：会话级流式态先落地，本轮过程组才能在 settled 这一帧收敛（不在下一帧补折）。
@@ -119,6 +111,7 @@ export function handleEvent(ev) {
         item.streaming = false;
         messages.patchItem(item);
       }
+      state.activeAssistant = null;
       // 空轮收口（abort/没有 assistant_message）只到这里：必须在这里同步一次操作行，
       // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
       messages.syncTurnActions();
@@ -149,7 +142,7 @@ export function handleEvent(ev) {
     }
     case "compaction_end": {
       net.toast(t("app.compactionEnd"));
-      net.refreshStats();
+      net.refreshStats({ clear: true });
       break;
     }
     case "ui_request": {
@@ -161,6 +154,8 @@ export function handleEvent(ev) {
       break;
     }
     case "error": {
+      state.activeAssistant = null;
+      net.refreshStats({ clear: true });
       net.toast(t("app.sessionError", { message: ev.message ?? t("app.unknown") }));
       break;
     }
@@ -204,7 +199,10 @@ export function handleEvent(ev) {
     }
     case "closed": {
       net.setConn("off", t("app.childExited"));
+      state.activeAssistant = null;
+      net.refreshStats({ clear: true });
       composer.setStreamingUi(false); sessions.applyLocalLiveStatus({ id: state.sessionId, status: "idle", streaming: false, compacting: false }); actions.notifyStreamSettled();
+      messages.syncTurnActions();
       break;
     }
     default:
@@ -376,6 +374,7 @@ function linkModules() {
     copySessionInfo: actions.copySessionInfo,
   });
   composer.link({
+    rewindSessionAt: actions.rewindSessionAt,
     loadThinking: panels.loadThinking,
     downloadBlob: actions.downloadBlob,
     openDrawer: dialogs.openDrawer,

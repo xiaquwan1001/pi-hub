@@ -470,7 +470,7 @@ function resetSession(w) {
   s.historyTotal = 0;
   s.replayFloorMs = 0;
   s.streaming = false;
-  s.usage = null;
+  s.activeAssistant = s.usageDetail = null;
   s.stats = null;
   const box = node("messages");
   box.textContent = "";
@@ -833,6 +833,33 @@ async function runAssertions(webRoot) {
       beforeCount === 1 && afterCount === 1 && countOccurrences(state.items.find((it) => it.role === "assistant")?.text, "最终汇报全文：全部完成。") === 1,
       `before=${beforeCount} after=${afterCount} text=${JSON.stringify(state.items.find((it) => it.role === "assistant")?.text)}`,
     );
+  }
+
+  // E3：网关错误可能没有 assistant_start/turn_end，或补一个全零 turn_end。
+  {
+    resetSession(w);
+    const previous = seedHistory(w, [{ role: "assistant", text: "旧答", usage: { input: 77 }, turnIndex: 1, messageIndex: 1 }])[0];
+    app.handleEvent({ type: "turn_end", usage: { totalTokens: 0 } });
+    check("孤立 turn_end 不改历史用量", previous.usage.input === 77);
+    const key = { turnIndex: 2, messageIndex: 1 };
+    app.handleEvent({ type: "assistant_message", ...key, text: "新答", model: "group/m", provider: "new", usage: { input: 300, output: 12 } });
+    const reply = state.items.at(-1);
+    check("定稿即有用量与模型，不必等 turn_end", reply.usage?.input === 300 && reply.model === "new/group/m");
+    app.handleEvent({ type: "turn_end", durationMs: 1234, usage: { input: 0, output: 0 } });
+    check("turn_end 只补耗时，不用零占位覆盖定稿", reply.usage?.input === 300 && reply.durationMs === 1234);
+    state.stats = { contextUsage: { tokens: 123456 } };
+    const pending = Promise.withResolvers();
+    route = url => url.endsWith("/stats") ? pending.promise : { body: {} };
+    app.handleEvent({ type: "assistant_message", stopReason: "error", errorMessage: "502 Bad Gateway", usage: { input: 0, output: 0 } });
+    check("无身份的网关错误另起一条；立即使旧占用失效", state.items.at(-1) !== reply && reply.usage?.input === 300 && state.stats === null);
+    pending.resolve({ body: { stats: { contextUsage: null, tokens: { total: 999999 } } } });
+    await wait(10);
+    check("网关错误即使缺 settled 也刷新统计", state.stats?.tokens?.total === 999999 && !state.stats.contextUsage);
+    app.handleEvent({ type: "assistant_start", turnIndex: 3, messageIndex: 1 });
+    app.handleEvent({ type: "turn_end", usage: { input: 40 } });
+    app.handleEvent({ type: "turn_end", usage: { input: 0 } });
+    check("旧帧仅 turn_end 有用量时仍补入当前请求且仅一次", state.items.at(-1).usage?.input === 40);
+    route = () => ({ body: {} });
   }
 
   // ================= F) 历史重拉（gap 重连 renderHistoryPreservingLive）与 live 项幂等 =================

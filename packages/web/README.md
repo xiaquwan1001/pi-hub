@@ -31,6 +31,12 @@ PI_HUB_WEB_ROOT=/srv/pi-hub/dist pi-hub start
   [WEB-SURFACE.md](https://github.com/xiaquwan1001/pi-hub/blob/master/docs/WEB-SURFACE.md)；
   `PI_HUB_WEB=off` 时 `/`、`/index.html`、`/v1/web/*` 全部 404。
 
+## 查看用量
+
+- 顶栏饼图打开会话累计统计。当前上下文只显示服务端提供的估算值，回退后重新获取；未提供时不拿累计 tokens 代替。
+- 点回答下方的「用量」查看这一轮的合计。若有多次模型调用，可在弹窗中切换到单次请求，查看输入、输出、缓存、成本和该次请求的上下文。单次上下文按输入加缓存读写计算，不含输出，也不跨请求相加。
+- 只统计有用量记录的请求。中断时的全零占位不计入；若本轮跨越已加载的历史边界，弹窗会标明仅统计已加载部分。
+
 ## 兼容边界
 
 `package.json#piHub` 声明本包能跟哪种服务端/哪代契约配合：

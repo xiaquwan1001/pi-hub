@@ -226,7 +226,7 @@ export function usagePieLitCount(percent) {
  * @param {{durationMs?:number|null, contextWindow?:number|null}} [opts]
  * @returns {string} `3.7s · 缓存命中 99.9% · 本轮上下文 216.2k/1M · 速率 62.8 tok/s · $0.022` 或 `""`
  */
-export function turnUsageText(usage, { durationMs = null, contextWindow = null, durationPrefix = false } = {}) {
+export function turnUsageText(usage, { durationMs = null, contextWindow = null, durationPrefix = false, stopReason = null } = {}) {
   const parts = [];
   const took = formatTurnSeconds(durationMs);
   // durationPrefix（薄壳对齐旧原生 P1-3）：耗时段带「耗时」前缀；浏览器默认 false 保持原「3.7s · …」口径。
@@ -234,7 +234,7 @@ export function turnUsageText(usage, { durationMs = null, contextWindow = null, 
   if (!usage || typeof usage !== "object") return parts.join(" · ");
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const prompt = num(usage.input) + num(usage.cacheRead) + num(usage.cacheWrite);
-  if (prompt > 0) {
+  if (prompt > 0 && stopReason !== "error" && stopReason !== "aborted") {
     parts.push(t("modelFormat.turnCacheHit", { hit: formatPercent(num(usage.cacheRead) / prompt, 1) }));
     const win = formatContextWindow(contextWindow);
     parts.push(t("modelFormat.turnContext", { tokens: `${formatTokens(prompt)}${win ? `/${win}` : ""}` }));
@@ -303,8 +303,8 @@ export function usageStatRows(stats) {
   const push = (field, value) => rows.push({ field, value });
   const ctx = stats?.contextUsage ?? null;
   if (ctx && Number.isFinite(ctx.percent)) push("contextPercent", formatPercent(ctx.percent / 100, 0));
-  const ctxTokens = Number.isFinite(ctx?.tokens) ? ctx.tokens : stats?.tokens?.total;
-  if (Number.isFinite(ctxTokens)) push("contextTokens", formatTokens(ctxTokens));
+  // 累计账单含旧分支和多次请求，不能代替未知的当前上下文（如压缩后、只读跟随）。
+  if (Number.isFinite(ctx?.tokens)) push("contextTokens", formatTokens(ctx.tokens));
   if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatContextWindow(ctx.contextWindow));
   const model = String(stats?.model ?? "").trim();
   if (model) push("model", model);
@@ -321,9 +321,45 @@ export function usageStatRows(stats) {
   if (Number.isFinite(cost) && cost > 0) push("cost", formatCost(cost, 3));
   const rate = Number(stats?.tokensPerSecond);
   if (Number.isFinite(rate) && rate > 0) push("speed", t("modelFormat.rateValue", { rate: formatDecimal(rate, 1) }));
-  const hit = Number(stats?.cacheHitRate);
+  const hit = stats?.cacheHitRate;
   if (Number.isFinite(hit) && hit >= 0) push("cacheHit", formatPercent(hit, 1));
   return rows;
+}
+
+/** 网关失败、空轮可能带全零占位；有实际计费的中断仍可查账，但不能用来估算上下文。 */
+export function hasTurnUsage(item) {
+  const u = item?.usage;
+  return item?.role === "assistant" && !item.streaming && !!u &&
+    [u.input, u.output, u.cacheRead, u.cacheWrite, u.totalTokens, u.cost?.total ?? u.cost].some((n) => Number.isFinite(n) && n > 0);
+}
+
+/** 一次请求或一轮内多次请求。只合计可加的量；上下文属于单次请求，不能相加。 */
+export function turnUsageStats(calls, contextWindow = null) {
+  if (!calls?.length) return null;
+  const single = calls.length === 1 ? calls[0] : null;
+  const tokens = {};
+  let cost = 0;
+  let duration = 0;
+  const add = (key, n) => {
+    if (Number.isFinite(n) && n >= 0) tokens[key] = (tokens[key] ?? 0) + n;
+  };
+  for (const { usage: u, durationMs } of calls) {
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"]) add(key, u[key]);
+    const parts = [u.input, u.output, u.cacheRead, u.cacheWrite].filter(Number.isFinite);
+    add("total", u.totalTokens > 0 ? u.totalTokens : parts.length ? parts.reduce((a, b) => a + b, 0) : null);
+    const price = u.cost?.total ?? u.cost;
+    if (Number.isFinite(price)) cost += price;
+    duration += Number.isFinite(durationMs) && durationMs > 0 ? durationMs : NaN;
+  }
+  const prompt = (tokens.input ?? 0) + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0);
+  const measured = single && prompt > 0 && single.stopReason !== "error" && single.stopReason !== "aborted";
+  return {
+    model: single?.model,
+    contextUsage: measured ? { tokens: prompt, contextWindow, percent: contextWindow > 0 ? 100 * prompt / contextWindow : null } : null,
+    tokens, cost,
+    tokensPerSecond: duration > 0 && tokens.output > 0 ? tokens.output * 1000 / duration : null,
+    cacheHitRate: prompt > 0 && tokens.cacheRead != null ? tokens.cacheRead / prompt : null,
+  };
 }
 
 /** 字段 → 弹层行标签键（`statsUsageRows` 把统一字段表映射成 [标签, 值]）。 */
@@ -349,6 +385,22 @@ const USAGE_STAT_LABEL_KEY = {
  */
 export function statsUsageRows(stats) {
   return usageStatRows(stats).map((row) => [t(USAGE_STAT_LABEL_KEY[row.field] ?? row.field), row.value]);
+}
+
+/** 本轮与单次明细复用同一字段表，仅替换累计标签；缓存写非零时也列出，便于核账。 */
+export function turnStatsUsageRows(stats, aggregate) {
+  const labels = {
+    ...USAGE_STAT_LABEL_KEY,
+    cost: aggregate ? "usageStats.turnCost" : "usageStats.callCost",
+    tokensTotal: aggregate ? "usageStats.turnTokensTotal" : "usageStats.callTokensTotal",
+    tokensCacheWrite: "usageStats.cacheWrite",
+  };
+  const rows = usageStatRows(stats);
+  if (stats?.tokens?.cacheWrite > 0) {
+    const at = rows.findIndex(({ field }) => field === "tokensOutput" || field === "tokensTotal");
+    rows.splice(at < 0 ? rows.length : at, 0, { field: "tokensCacheWrite", value: formatTokens(stats.tokens.cacheWrite) });
+  }
+  return rows.map(({ field, value }) => [t(labels[field]), value]);
 }
 
 /** 用量统计的统一动作去向（B-33/R-6）：点每轮用量 = 打开统计弹层并定位本轮。 */

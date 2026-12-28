@@ -5,7 +5,7 @@
 // 本文件只留「每轮用量 / 进度条 / 血缘 / 抽屉行徽标 / 插件标签 / 子代理面板」；
 // 格式化、块构建、视图与偏好、更新与斜杠、工作区排序已按域拆到 model-*.js / workspaces.js，
 // 末尾按名转出以保持消费者（9 个 web 模块 + 单测）零改动。
-import { formatDuration } from "./model-format.js";
+import { formatDuration, hasTurnUsage } from "./model-format.js";
 import { endpointPath } from "./protocol-path.js";
 import { normalizeWorkspacePath } from "./workspaces.js";
 import { t } from "./i18n.js";
@@ -21,7 +21,7 @@ import { PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE, PEEK_NOTE_VIEWER } from "./model-sta
  *
  * @param {Array<any>} items `state.items`（historyToItems + 流式事件拼出来的渲染项）
  * @param {{streaming?:boolean}} [opts] 整条会话是否正在生成（尾部那条即使 `streaming` 标还没置上也跳过）
- * @returns {Array<{reply:any, user:any|null}>}
+ * @returns {Array<{reply:any, user:any|null, hasUsage:boolean}>}
  */
 export function turnTails(items, { streaming = false } = {}) {
   const list = Array.isArray(items) ? items : [];
@@ -43,7 +43,7 @@ export function turnTails(items, { streaming = false } = {}) {
     }
     if (!reply) reply = fallback;
     const user = turn.find((m) => m.role === "user") ?? null;
-    if (reply && !(streaming && reply === last)) out.push({ reply, user });
+    if (reply && !(streaming && reply === last)) out.push({ reply, user, hasUsage: turn.some(hasTurnUsage) });
   };
   for (const item of list) {
     if (item.role === "user") {
@@ -694,9 +694,9 @@ export {
   formatTokens,
   usageLines,
   usagePieLitCount, toolInputText,
-  turnUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, usageActionTarget,
+  turnUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, hasTurnUsage, turnUsageStats, turnStatsUsageRows, usageActionTarget,
 } from "./model-format.js";
-export { modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel, resolveDefaultModel, defaultModelOptionLabel, defaultThinkingOptionLabel, modelOptionValue, thinkingOptionValue } from "./model-select.js";
+export { usageContextWindow, modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel, resolveDefaultModel, defaultModelOptionLabel, defaultThinkingOptionLabel, modelOptionValue, thinkingOptionValue } from "./model-select.js";
 export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems, liveMessageKey, mergeStreamText, planReplayText, blockIndexFromEvent, terminationNotice } from "./model-blocks.js";
 export {
   menuPlacement,

@@ -8,7 +8,7 @@ import {
   loadMarks,
   progress,
   progressInvalidate,
-  renderHistoryMore, renderUsagePie,
+  renderHistoryMore, resetUsageView,
   saveHistoryCache,
 } from "./timeline.js";
 import { draftCwdOfKey, draftKeyOf } from "./compose.js";
@@ -487,6 +487,7 @@ export function becomeLive() {
 
 export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   state.sessionId = id;
+  resetUsageView();
   // 切换会话先清空上一会话的模型/强度快照：否则历史先回来时会拿旧 state.session.model 回填
   // 选择器与顶栏（用户 2026-12-28 报的「跨会话模型后端串台」）。
   resetSessionModelUi({ expanded: true });
@@ -532,8 +533,6 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   progress.entryIndex = new Map();
   progressInvalidate();
   state.streaming = false;
-  state.stats = null; renderUsagePie(null);
-  state.usage = null;
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   hideSlash();
   setStreamingUi(false);

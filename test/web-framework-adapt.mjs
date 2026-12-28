@@ -180,7 +180,7 @@ function staticChecks(src) {
     ["ops-panel closeOpsPanel", fnBody(src.opsPanel, "export function closeOpsPanel()"), 'closeModal("ops-panel")'],
     ["pi-config openPiConfigPanel", fnBody(src.piConfigPanel, "export function openPiConfigPanel()"), 'openModal("pi-config-panel")'],
     ["pi-config closePiConfigPanel", fnBody(src.piConfigPanel, "export function closePiConfigPanel()"), 'closeModal("pi-config-panel")'],
-    ["timeline openUsageStats", fnBody(src.timeline, "export function openUsageStats()"), 'openModal("usage-stats")'],
+    ["timeline openUsageStats", fnBody(src.timeline, "export function openUsageStats("), 'openModal("usage-stats")'],
     ["timeline closeUsageStats", fnBody(src.timeline, "export function closeUsageStats()"), 'closeModal("usage-stats")'],
   ];
   const missingWiring = wiring.filter(([, body, needle]) => !body.includes(needle)).map(([label]) => label);

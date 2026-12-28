@@ -85,7 +85,7 @@ export function syncTurnActions() {
       speak.classList.toggle("active", speakOn);
     }
     const usage = refs.actions.querySelector('[data-act="usage"]');
-    if (usage) usage.hidden = !item.usage;
+    if (usage) usage.hidden = !tail.hasUsage;
     // 分叉/回滚都要落到「这一轮的 user 消息」上（服务端按 entryId / userIndex 分叉）：
     // 会话首条 assistant（前面没有 user）就没地方可分 —— 与安卓 `canFork` / `rollbackEntryId` 同口径。
     const fork = refs.actions.querySelector('[data-act="fork"]');

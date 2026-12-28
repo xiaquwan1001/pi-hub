@@ -32,7 +32,7 @@ import {
 } from "./model.js";
 
 // 上行回调（打破 import 环）：上层模块函数由 app.js 在 boot() 前用 link() 注入，调用写法不变。
-let loadThinking, downloadBlob, openDrawer;
+let loadThinking, downloadBlob, openDrawer, rewindSessionAt;
 
 /** 发送在飞锁（单飞）：连点发送 / 连按 Enter 只让第一个 send() 进入；finally 释放（失败不卡死）。 */
 let sendInFlight = false;
@@ -44,7 +44,7 @@ let sessionCreateAttempt = null;
 const promptAttempt = { attempt: null };
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
-  ({ loadThinking, downloadBlob, openDrawer } = deps);
+  ({ loadThinking, downloadBlob, openDrawer, rewindSessionAt } = deps);
 }
 
 /** 写一份文字草稿：空文本 = 删键（与附件表同口径），不改入参（返回新 Map）。 */
@@ -477,14 +477,19 @@ async function runNativeSlash(route, input, rawText = input.value.trim()) {
   const text = rawText;
   const sentDraftKey = state.draftKey;
   try {
-    const result = await api(endpointPath("session-command", { id: state.sessionId }), { method: "POST", body: { text } });
+    // 手输 /tree 也走回退入口；回包的 text 是被撤回的原文，不是 /copy 的剪贴板内容。
+    const tree = parsed.cmd.source === "builtin" && name === "tree";
+    const result = tree
+      ? await rewindSessionAt({ entryId: parsed.args })
+      : await api(endpointPath("session-command", { id: state.sessionId }), { method: "POST", body: { text } });
+    if (state.draftKey !== sentDraftKey || (tree && !result)) return;
     input.value = "";
     saveDraft(sentDraftKey, "");
     saveDraft(state.draftKey, "");
     hideSlash();
     autosize();
     input.focus();
-    await applyNativeResult(result, name);
+    if (!tree) await applyNativeResult(result, name);
   } catch (err) {
     // 400 的 code/hint 是契约（unsupported/invalid args）；hint 优于服务端 message
     toast(t("composer.nativeFailed", { name, message: err.hint || tError(err) }));

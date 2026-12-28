@@ -44,6 +44,16 @@ export function matchModelValue(values, model) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+/** 历史请求只能用自己的窗口；当前模型的 RPC 窗口不可借给另一个模型或同名后端。 */
+export function usageContextWindow(model, models, currentModel, currentWindow) {
+  if (!model) return null;
+  const current = modelValueCandidates(currentModel)[0];
+  if (current && current === model && Number.isFinite(currentWindow) && currentWindow > 0) return currentWindow;
+  const value = resolveDefaultModel(model, models)?.value;
+  const match = value && models?.find((m) => m && `${m.provider}/${m.id}` === value);
+  return Number.isFinite(match?.contextWindow) && match.contextWindow > 0 ? match.contextWindow : null;
+}
+
 /**
  * 会话用的模型：优先 `/state` 的会话快照，其次历史里最后一条带 model 的 assistant 消息。
  * `starting` 的新会话 live 快照常常还没有 model（F4 用户截图），没有它就只能停在占位；
