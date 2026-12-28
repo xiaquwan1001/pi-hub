@@ -166,13 +166,13 @@ export function kickLiveSnapshot() {
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, loadThinking, refreshLiveSettings, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog;
+let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge, loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({
-    hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft,
-    loadThinking, refreshLiveSettings, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog,
+    hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge,
+    loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog,
   } = deps);
 }
 
@@ -561,6 +561,9 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   setModelPlaceholder($("model-select"), t("composer.modelDefault"));
   $("session-actions").hidden = sessionActionIds(Boolean(id)).length === 0;
   refreshLiveSettings();
+  // 子代理徽标跟会话走：先清掉上一个会话的计数，再拉本会话的
+  clearAgentBadge();
+  refreshSubagents({ force: true });
   $("messages").textContent = "";
   renderHistoryMore();
   refreshRunFoldRow();

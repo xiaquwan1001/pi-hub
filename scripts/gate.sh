@@ -460,6 +460,15 @@ case "$MODE" in
     run_step "rewind-live-ring:selftest" 480 node "$HUB/test/rewind-live-ring.mjs" --selftest
     run_step "history-tree" 120 node "$HUB/test/history-tree.mjs"
     run_step "history-tree:selftest" 180 node "$HUB/test/history-tree.mjs" --selftest
+    # 子代理面板/只读页/steer（用户 2026-12-28 要求恢复）：fork 血缘归属 + 只读子会话 + steer 端点 + 面板口径
+    run_step "subagents-fork-lineage" 180 node "$HUB/test/subagents-fork-lineage.mjs"
+    run_step "subagents-fork-lineage:selftest" 300 node "$HUB/test/subagents-fork-lineage.mjs" --selftest
+    # 跑法必须 `env -u PI_SUBAGENT_CHILD`（否则 pi-subagents 自禁用，命令表里没 `subagents-steer`）。
+    run_step "subagent-steer" 420 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs"
+    run_step "subagent-steer:selftest" 900 env -u PI_SUBAGENT_CHILD node "$HUB/test/subagent-steer.mjs" --selftest
+    run_step "subagents" 300 node "$HUB/test/subagents.mjs"
+    run_step "subagents-child" 240 node "$HUB/test/subagents-child.mjs"
+    run_step "web-subagent" 240 node "$HUB/test/web-subagent.mjs"
     # 管理面（重启/自更新/中断恢复）单测 + 路由端到端 + 阴控 —— 重启交接链同源
     run_step "admin" 420 node "$HUB/test/admin.mjs"
     run_step "restart-resume" 240 node "$HUB/test/restart-resume.mjs"

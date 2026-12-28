@@ -75,6 +75,8 @@
                未点亮扇区弱化（style 的 opacity），点亮 = .lit；条数由 stats.contextUsage.percent 按 25/50/75/100 基线算。
                currentColor 跟随 .act 的主题色；SVG aria-hidden 避免重复朗读，无障碍名仍在 button 的 aria-label/title。 -->
           <button id="act-usage" class="act" type="button" data-i18n-attr="aria-label:topbar.usage;title:topbar.usage"><svg class="usage-pie" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path class="usage-pie-seg" d="M 8 8 L 8.593 1.226 A 6.8 6.8 0 0 1 14.774 7.407 Z" data-seg="0"/><path class="usage-pie-seg" d="M 8 8 L 14.774 8.593 A 6.8 6.8 0 0 1 8.593 14.774 Z" data-seg="1"/><path class="usage-pie-seg" d="M 8 8 L 7.407 14.774 A 6.8 6.8 0 0 1 1.226 8.593 Z" data-seg="2"/><path class="usage-pie-seg" d="M 8 8 L 1.226 7.407 A 6.8 6.8 0 0 1 7.407 1.226 Z" data-seg="3"/></svg></button>
+          <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
+          <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
         </div>
         <button id="btn-new" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
         <button id="btn-menu" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
@@ -202,9 +204,11 @@
                 <input id="image-input" type="file" accept="image/*" multiple hidden />
                 <span>🖼</span>
               </label>
-              <!-- T14：薄壳 ＋ 面板补齐 用量 / 插件（复用既有入口；checkbox+label + change 监听，不新增 button/click 锚点；i18n 键复用 composer.panel.*）。 -->
+              <!-- T14：薄壳 ＋ 面板补齐 用量 / 子代理 / 插件（复用既有入口；checkbox+label + change 监听，不新增 button/click 锚点；i18n 键复用 composer.panel.*）。 -->
               <input id="panel-usage-trigger" class="panel-trigger" type="checkbox" aria-label="usage" />
               <label id="panel-usage-label" class="panel-row" for="panel-usage-trigger"><span data-i18n="composer.panel.usage"></span></label>
+              <input id="panel-subagent-trigger" class="panel-trigger" type="checkbox" aria-label="subagent" />
+              <label id="panel-subagent-label" class="panel-row" for="panel-subagent-trigger"><span data-i18n="composer.panel.subagent"></span></label>
               <input id="panel-plugins-trigger" class="panel-trigger" type="checkbox" aria-label="plugins" />
               <label id="panel-plugins-label" class="panel-row" for="panel-plugins-trigger"><span data-i18n="composer.panel.plugins"></span></label>
             </div>
@@ -216,6 +220,47 @@
           </div>
         </div>
       </footer>
+    </section>
+
+    <!-- 子代理只读会话页（subagent-visibility-r1 lane W；dispatch-r4 W3 加同级切换）：点子代理面板的一行
+         从子会话 `GET /v1/sessions/<childId>/history` 现拉，画在这层覆盖面上（正文容器是独立的
+         `#subagent-view-body`，不是 `#messages`：父会话的流不能被这套渲染打断）。
+         W3 起是「列表栏 + 正文栏」两级同屏：列表 = 本会话的 `agents[]`（行形状照侧边栏会话列表），
+         点另一行**就地换正文**（不关层、不重进、不动父会话）。
+         只读靠结构落地：这里没有 composer/模型选择，子会话在服务端也是 `readOnly`。
+         dispatch-r6 W2：页头 steer 区是唯一的写入口，且受服务端能力位控制——`GET /v1/subagents`
+         回来的 `caps[]` 含 `subagent-steer` 才可用（单行输入框 + 「发送」），不含就是下面这个
+         `disabled` 的静态默认（旧服务端没有该字段 ⇒ 永远这条外观）。
+         必须在 `.app` 外：`.app` 是 position:fixed 栈上下文，放里面压不过抽屉/菜单。 -->
+    <section id="subagent-view" class="subagent-view" role="dialog" aria-modal="true" aria-labelledby="subagent-view-title" hidden>
+      <header class="subagent-head">
+        <div class="title-block">
+          <span id="subagent-view-title" class="title" data-i18n="subagent.title"></span>
+          <span id="subagent-view-sub" class="sub"></span>
+        </div>
+        <input id="subagent-steer-input" class="subagent-steer-input" type="text" disabled
+               autocomplete="off" spellcheck="false"
+               data-i18n-attr="placeholder:subagent.steer.disabled;aria-label:subagent.steer.inputAria" />
+        <button id="subagent-steer" class="btn subagent-steer" type="button" disabled
+                data-i18n="subagent.steer.button" data-i18n-attr="title:subagent.steer.titleStatic"></button>
+        <!-- dispatch-r15 W-SUB：只读页自己的「复制全文」（正文文本不入剪贴板就不写任何状态；文案由 JS 走键表） -->
+        <button id="subagent-copy-all" class="btn subagent-copy-all" type="button"></button>
+        <button id="subagent-view-back" class="btn subagent-back" type="button"
+                data-i18n="subagent.back" data-i18n-attr="title:subagent.backTitle"></button>
+      </header>
+      <!-- role=status + aria-live：steer 结果与顶部错误横幅都要被读屏器播报（审计 A1）；
+           错误改横幅后不再清正文（E3）。 -->
+      <p id="subagent-steer-result" class="subagent-steer-result hint small" role="status" aria-live="polite" hidden></p>
+      <div id="subagent-error" class="subagent-error-banner" role="status" aria-live="polite" hidden></div>
+      <p id="subagent-view-note" class="subagent-note hint small" data-i18n="subagent.note.readOnly"></p>
+      <div id="subagent-view-failure" class="agent-row-failure subagent-failure" hidden></div>
+      <!-- 两级同屏（W3）：宽屏左列表右正文；窄屏列表是页头下面一行（可横滑），不遮挡标题/状态。 -->
+      <div class="subagent-split">
+        <nav id="subagent-view-list" class="subagent-list" role="listbox" data-i18n-attr="aria-label:subagent.list.aria"></nav>
+        <main id="subagent-view-body" class="messages subagent-body" tabindex="0"></main>
+        <!-- 「↓ 最新」回底键（审计 S1/S2）：不贴底才显；文案由 JS 走键表（不抬高 index.html 的 CJK 基线） -->
+        <button id="subagent-jump-latest" class="jump subagent-jump-latest" type="button" hidden></button>
+      </div>
     </section>
 
     <!-- 会话抽屉：搜索 / 分组 / 新建 -->
@@ -386,6 +431,13 @@
          用 openMenuAt 定位、net.js#renderConnDetail 逐行 textContent 写入（地址/掩码 token/最后错误/状态）。 -->
     <div id="conn-detail" class="menu conn-detail" hidden></div>
 
+
+    <!-- 子代理面板（r7 V2）：点徽标从 /v1/subagents?agents=1 现取，逐条显示 label / agent /
+         状态 / 时长 / 工具次数 / 失败原因。旧服务端没有 agents 字段 ⇒ 「无法枚举」，不报错不空面板。 -->
+    <div id="agent-panel" class="menu agent-panel" hidden>
+      <div class="live-menu-head"><span data-i18n="subagent.title"></span><span id="agent-panel-count"></span></div>
+      <div id="agent-panel-list" class="live-menu-list agent-panel-list"></div>
+    </div>
 
     <!-- 会话行 ⋮ 的菜单（W3；web-pin-menu-r1 U2 精简）：与顶栏 ⋯ / 组头 ⋮ 共用同一个 openMenuAt(anchor) 定位器。
          只保留**列表级**操作，顺序固定：重命名 / 删除 / 回收槽位（标记不活跃）/ 多选（选择会话）/ 固定会话

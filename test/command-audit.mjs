@@ -377,13 +377,11 @@ try {
       revokeSessionToken("s-q4-list");
     }
 
-    // 已删除的 per-plugin 路由仍 404 no_route（不新增 per-plugin 端点、不恢复 legacy 路由）
+    // 已删除的 per-plugin 路由仍 404 no_route（子代理面板/steer 路由按用户要求恢复，不在此列）
     const removedRoutes = [
       ["GET", "/v1/plugins/search?q=anything"],
       ["POST", "/v1/plugins/install", { source: "npm:foo" }],
       ["POST", "/v1/plugins/remove", { source: "npm:foo" }],
-      ["GET", "/v1/subagents?session=s-any"],
-      ["POST", "/v1/subagents/run-1/steer", { session: "s-any", text: "x" }],
       ["GET", "/v1/handoff"],
       ["POST", "/v1/handoff", { from: "s-any", cwd: TMP, brief: "x".repeat(80) }],
       ["GET", "/v1/ops/boot-list"],
@@ -412,7 +410,6 @@ try {
       "/v1/plugins/search",
       "/v1/plugins/install",
       "/v1/plugins/remove",
-      "/v1/subagents",
       "/v1/handoff",
       "/v1/ops/boot-list",
       "/v1/workspaces/boot-inbox",
@@ -426,14 +423,13 @@ try {
       leftoverRoutes.join(","),
     );
     const webRoot = path.join(ROOT, "packages/web");
-    const removedGuiModules = ["boot-panel.js", "bridge-request.js", "subagent.js", "model-subagent.js"];
+    const removedGuiModules = ["boot-panel.js", "bridge-request.js"];
     const leftoverGui = removedGuiModules.filter((f) => fs.existsSync(path.join(webRoot, f)));
-    check("per-plugin GUI：web 已删除 boot/bridge/subagent 模块", leftoverGui.length === 0, leftoverGui.join(","));
+    check("per-plugin GUI：web 已删除 boot/bridge 模块（子代理面板按用户要求恢复）", leftoverGui.length === 0, leftoverGui.join(","));
     const forbiddenWebIds = [
       "plugins-search",
       "plugins-install",
       "plugins-remove",
-      "subagent-steer",
       "session-bridge-answer",
       "handoff-capability",
       "ops-boot-list-get",

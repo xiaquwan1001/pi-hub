@@ -5,7 +5,7 @@
 maintenance-slim-r2 T4 起插件依赖收薄（契约包降 `devDependencies`，插件管理不再 spawn）；T9 起契约曾扩至四份；
 2026-12-27 保活简化轮起插件侧判活契约 `pi-auto-unattended/contract` **已退役**（不再加载或声明该依赖）；**2026-12-28 宿主保活轮**新增通用 `session-liveness.mjs` 桥：由 hub 自带扩展在 pi 内安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` registry，经私有 RPC 位向 hub 报后台工作租约（`parked`），不恢复任何插件的业务面/契约；
 **2026-12-27 去插件化收口（unbind-plugin-server）**：服务端删除 per-plugin 运行时能力，边界只余 `contracts.mjs`（mailbox / integrity core 两份契约）/ `env.mjs`（历史 wire env 卫生 + `PI_HUB*` 注入）/ `attach-relay*.mjs` / `http.mjs`（`GET /v1/plugins` 只读清单 + health 插件字段）/ `http-error.mjs`：
-`sudo-bridge*.mjs`、`/bridge/:reqId`、4 个 bridge env 注入、`extensions/hub-sudo-gate.js`、`boot-config.mjs`（boot 4 路由）、`handoff.mjs`（`/v1/handoff`）、`subagent-runs.mjs`（`/v1/subagents*`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）与对应测试全部物理删除；这些端点/事件/错误码在 `packages/protocol/endpoints.json` 与 `docs/PROTOCOL.md` 按冻结保留（`protocolVersion=1` 不变，`check-protocol` 按 `SERVER_UNBOUND_ENDPOINTS` / `SERVER_UNBOUND_ERROR_CODES` 记 WARN）；通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request(masked/sensitive)`/`ui_notify`/回答与 `command-audit` 不退化。
+`sudo-bridge*.mjs`、`/bridge/:reqId`、4 个 bridge env 注入、`extensions/hub-sudo-gate.js`、`boot-config.mjs`（boot 4 路由）、`handoff.mjs`（`/v1/handoff`）、`plugin-boundary/ops.mjs`（`/v1/plugins/{search,install,remove}`）与对应测试全部物理删除；**例外（2026-12-28 用户要求恢复）**：`src/subagent-runs.mjs` 与 `/v1/subagents*`（子代理徽标/面板/只读页/steer）及 `test/subagents*.mjs`/`test/subagent-steer.mjs` 已恢复；其余这些端点/事件/错误码在 `packages/protocol/endpoints.json` 与 `docs/PROTOCOL.md` 按冻结保留（`protocolVersion=1` 不变，`check-protocol` 按 `SERVER_UNBOUND_ENDPOINTS` / `SERVER_UNBOUND_ERROR_CODES` 记 WARN）；通用 `/v1/commands` + `/v1/sessions/:id/command` 原文透传、`ui_request(masked/sensitive)`/`ui_notify`/回答与 `command-audit` 不退化。
 **`GET /v1/plugins` 是通用 pi 资源只读清单（不是自研插件能力/权限注册表）**：`host` 段只列主机 pi 资源
 （`settingsPackages`/`extensions`/`npmPackages`/`localPackages` + `counts`），`hub` 段只列 hub 自己的扩展加载状态，
 `clientIntegrationPoints` 只列 hub 通用接缝；hub 不定义、不存储、不暴露任何 per-plugin 能力/权限/失败语义（per-plugin 能力与失败语义归插件自身）；
@@ -95,7 +95,7 @@ src/plugin-boundary/
   第一次 `agent_settled` 后 `held true` → 自动唤醒第二轮 → 最终 `held false` → `release settled`；需设置
   `PI_HUB_PI_BIN` 与 `PI_HUB_TEST_PROVIDER`，见测试文件头注释；加 `--long` 让真实后台任务等待超过首次租约期限，核验续期）。
 - **sudo bridge / boot 面板 / handoff / 子代理端点已退场（去插件化）**：`sudo-bridge*.mjs`、`boot-config.mjs`、`handoff.mjs`、
-  `subagent-runs.mjs`、`ops.mjs` 与对应路由全部删除；密码/确认统一走通用 `ui_request`（`masked`/`sensitive` +
+  `ops.mjs` 与对应路由全部删除（`subagent-runs.mjs` 与 `/v1/subagents*` 按用户要求恢复，见顶部例外）；密码/确认统一走通用 `ui_request`（`masked`/`sensitive` +
   `POST /v1/sessions/:id/ui/:uiId`，掩码答案仍受 TLS/本机传输门）；`handoff-lineage.mjs` 只读血缘与 `handoffs.json` 口径按冻结保留；
   契约 legacy/stable 条目与 `protocolVersion=1` 不动。
 - **owner 指针只读（经 `pi-session-integrity/core` 契约读取）**：`session-owner.mjs` 只读不写；owner/owner 指针的路径解析、
@@ -134,7 +134,7 @@ src/plugin-boundary/
 | `node test/plugin-boundary.mjs` | 契约归一/降级、env 卫生/注入、attach-relay socket 入口 create/close、HTTP 只读 manifest/health、旧导出名 identity；不 spawn 真 pi |
 | `node test/plugin-core-api.mjs` / `owner-attach.mjs` / `ui-confirm-timeout.mjs` | 插件契约与 UI 请求行为真集成（测试需本仓 devDependencies 已安装；缺依赖按原口径 77/SKIP 不算绿）；判活/等待旧测试已随插件保活退役移除 |
 | `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单：20 条（`ops.mjs` / `boot-config.mjs` 已删除） |
-| `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门（去插件化删除的 bridge/boot/handoff/subagents/plugin-ops 测试步骤已移出） |
+| `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门（去插件化删除的 bridge/boot/handoff/plugin-ops 测试步骤已移出；子代理 `subagents*`/`subagent-steer`/`web-subagent` 已恢复接入） |
 
 `attach-relay.mjs` 由 `attach-relay-config.mjs` 拆分以满足单文件 ≤500 行预算；`contracts.mjs` 是两份在役插件契约的唯一加载点
 （`pi-auto-unattended` 判活契约已退役、`pi-auto-boot` 契约随去插件化退场），勿再在核心就地补实现。
@@ -142,7 +142,7 @@ src/plugin-boundary/
 ## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
 
 > **历史记录（已被 2026-12-27 去插件化收口取代）**：下表记录 T9 当时的落地态；随后 C-2 收口删除了 sudo bridge / boot-config /
-> handoff / subagent-runs / ops 的服务端实现与路由，仅契约条目冻结保留。新状态以本文件顶部与 §1–§5 为准。
+> handoff / ops 的服务端实现与路由已删除（subagent-runs 已按用户要求恢复），其余契约条目冻结保留。新状态以本文件顶部与 §1–§5 为准。
 
 **2026-12-27 落地态**：插件侧已实际落盘、提交并推送（`pi-plugins-src` main `018efa4a`），且本轮用 keyring 凭据完成 npm 发版：
 `pi-auto-core@0.5.0`、`pi-auto-boot@0.2.0`、`pi-mailbox@0.18.0`、`pi-auto-unattended@7.7.0`、

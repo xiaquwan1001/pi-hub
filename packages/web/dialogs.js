@@ -525,7 +525,7 @@ export function toggleGroupCollapsed() {
 // dialogs.js 798 行撞 800 行模块门（test/web-modules.mjs S2）。这里只转出入口、保留事件接线。
 /** 菜单内容区 pointerdown 隔离（外部销毁由 anchored-popup.js 统一：pointerdown/blur/scroll/resize/Esc）。 */
 export function bindAnchoredMenu() {
-  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]) {
+  for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]) {
     menu.addEventListener("pointerdown", (event) => event.stopPropagation());
   }
 }

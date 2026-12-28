@@ -541,7 +541,7 @@ check("HTML 有组头菜单两项（折叠/展开 + 删除工作区）", html.in
 check("组头菜单挂在 .app 外（否则被 drawer 的 40 层级盖住）", html.indexOf('id="group-menu"') > html.indexOf('id="scrim"'));
 check("组头菜单项 = 折叠该组 / 删除工作区（红字）", app.includes('t("dialogs.collapseGroup")') && /id="btn-group-delete"[^>]*class="danger"[^>]*data-i18n="groupMenu\.deleteWorkspace"/.test(html) && ZH["dialogs.collapseGroup"] === "折叠该组" && ZH["groupMenu.deleteWorkspace"] === "删除工作区" && !/查看全部会话（/.test(app));
 check("组头 ⋮ 复用 openMenuAt(anchor)（不新写定位器）", /function toggleGroupMenu\(anchor\)[\s\S]{0,900}openMenuAt\(menu, anchor\)/.test(app));
-check("锚定菜单（顶栏/组头/会话行/活跃清单）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu")])'));
+check("锚定菜单（顶栏/组头/会话行/活跃清单/子代理）共用销毁路径", app.includes('for (const menu of [$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")])'));
 check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css));
 
 // ---------- 19) web-login 并入 web（2026-12-06）；0.22 起它不再是命令 ----------
@@ -1228,7 +1228,7 @@ if (process.argv.includes("--selftest")) {
   check("部分失败提示写明「工作区入口未移除、目录/其它文件未动」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区入口未移除，工作区目录及其中的其它文件未动）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
   check("直达条只留会话级用量键（压缩在 ⋯；分叉/回滚只在每轮末尾）", html.includes('id="act-usage"') && !/id="act-(compact|fork|rewind|export|share)"/.test(html));
-  check("活跃清单接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu")]'));
+  check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
 }
 
 // ---------- 31) 网页「思考/工具」块顺序（mobile-r15 #3） ----------

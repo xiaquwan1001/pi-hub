@@ -825,8 +825,6 @@ const SERVER_UNBOUND_ENDPOINTS = new Map([
   ["GET /v1/plugins/search", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
   ["POST /v1/plugins/install", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
   ["POST /v1/plugins/remove", "去插件化：per-plugin 管理端点退场（契约冻结保留）"],
-  ["GET /v1/subagents", "去插件化：子代理面板端点退场（契约冻结保留）"],
-  ["POST /v1/subagents/*/steer", "去插件化：子代理插话端点退场（契约冻结保留）"],
 ]);
 /** 服务端去插件化退场端点附属的错误码（契约冻结保留；源码已无 ⇒ WARN 而非 FAIL，与 legacy 同口径）。 */
 /** web 薄壳去 per-plugin GUI 退场（契约冻结保留，android 旧原生仍标注消费；web 不再消费 ⇒ WARN 非 FAIL）。 */
@@ -837,8 +835,6 @@ const WEB_UNBOUND_ENDPOINTS = new Map([
   ["PUT /v1/ops/boot-list", "web 移除 boot 专属面板（去插件 GUI）"],
   ["GET /v1/workspaces/boot-inbox", "web 移除 boot 专属面板（去插件 GUI）"],
   ["PUT /v1/workspaces/boot-inbox", "web 移除 boot 专属面板（去插件 GUI）"],
-  ["GET /v1/subagents", "web 移除子代理专属面板（去插件 GUI）"],
-  ["POST /v1/subagents/*/steer", "web 移除子代理专属 steer UI（改走通用 /command）"],
   ["POST /v1/sessions/*/bridge/*", "web 移除 sudo bridge 专属弹窗（改走通用 ui_request masked）"],
   ["GET /v1/plugins/search", "web 移除 per-plugin 管理 GUI（去插件化）"],
   ["POST /v1/plugins/install", "web 移除 per-plugin 管理 GUI（去插件化）"],
@@ -850,12 +846,6 @@ const SERVER_UNBOUND_ERROR_CODES = new Set([
   "from_not_found",
   "old_busy",
   "same_session",
-  "not_alive",
-  "not_steerable",
-  "read_only_session",
-  "server_no_steer",
-  "steer_rejected",
-  "unknown_run",
   "invalid_boot_content",
   "workspace_not_found",
   "boot_read_failed",

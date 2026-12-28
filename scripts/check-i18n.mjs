@@ -106,6 +106,11 @@ const CJK_BASELINE = {
  */
 export const SHARED_COPY_WHITELIST = [
   // dual-client-align-r2 g0 历史 26 条已在 web 精简后全部对齐/随 per-plugin GUI 退场清理（2026-12-27）。
+  // 2026-12-28 恢复 web 子代理面板/只读页后，两条端适配差异重新登记（非语义漂移）：
+  { key: "subagent.badge", lang: "zh-CN", decision: "exempt", reason: "端适配：占位符名不同（web {active} / android {running}），对齐需改调用方", date: "2026-12-28" },
+  { key: "subagent.badge", lang: "en", decision: "exempt", reason: "端适配：占位符名不同（web {active} / android {running}），对齐需改调用方", date: "2026-12-28" },
+  { key: "subagent.back", lang: "zh-CN", decision: "exempt", reason: "端适配：web 文案内嵌返回箭头「← 返回父会话」，android 用返回图标 +「返回父会话」", date: "2026-12-28" },
+  { key: "subagent.back", lang: "en", decision: "exempt", reason: '端适配：web 文案内嵌返回箭头 "← Back to parent"，android 用返回图标 + "Back to parent session"', date: "2026-12-28" },
 ];
 
 /**
@@ -629,7 +634,7 @@ async function runSelftest() {
     check("坏样本 j：白名单条目坏日期 ⇒ 必红", badDateRes.failures.some((f) => f.includes("坏 date")), badDateRes.failures.join(" | "));
     const staleRes = classifySharedDiffs([], wl);
     check("好样本：白名单条目已对齐无差异 ⇒ 不算红（stale 提示可清理）", staleRes.failures.length === 0 && staleRes.stale.length === 1, JSON.stringify(staleRes));
-    // 真实仓库：实际 26 条差异必须与白名单一致（工会），且表内条目本身都合法
+    // 真实仓库：实际差异必须与白名单一致（工会），且表内条目本身都合法
     const realRes = classifySharedDiffs(
       Object.keys(zh).flatMap((key) => {
         const out = [];
@@ -642,9 +647,9 @@ async function runSelftest() {
     const realAlign = realRes.listed.filter((d) => d.decision === "align").length;
     const realExempt = realRes.listed.filter((d) => d.decision === "exempt").length;
     check(
-      "真实仓库：--shared 实际差异与 SHARED_COPY_WHITELIST 一致（白名单已清空：listed=0 / stale=0）",
-      realRes.failures.length === 0 && realRes.unlisted.length === 0 && realRes.listed.length === 0
-        && realRes.stale.length === 0 && SHARED_COPY_WHITELIST.length === 0,
+      "真实仓库：--shared 实际差异与 SHARED_COPY_WHITELIST 一致（4 条 subagent 端适配豁免全部登记）",
+      realRes.failures.length === 0 && realRes.unlisted.length === 0 && realRes.listed.length === 4
+        && realRes.stale.length === 0 && SHARED_COPY_WHITELIST.length === 4,
       realRes.failures.join(" | ") || `align=${realAlign} exempt=${realExempt} listed=${realRes.listed.length} stale=${realRes.stale.length}`,
     );
   }

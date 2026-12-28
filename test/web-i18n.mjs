@@ -368,16 +368,15 @@ if (!SELFTEST) {
       if (ktEn[key] !== undefined && EN[key] !== ktEn[key]) diffs.push({ key, lang: "en", web: EN[key], android: ktEn[key] });
     }
     const res = i18nGate.classifySharedDiffs(diffs, i18nGate.SHARED_COPY_WHITELIST);
-    // web 薄壳移除 subagent.* 键后白名单已清空（2026-12-27）；当前双端同键同值。
-    // 仍严格守：无未登记同键不同值、无坏白名单条目、每条白名单带 reason + YYYY-MM-DD。
+    // web 恢复子代理面板/只读页后，4 条端适配差异重新列入白名单（无未登记差异）。
     check(
-      "G-2 --shared 白名单：无未登记差异；白名单已清空（listed=0/stale=0）",
-      res.failures.length === 0 && res.unlisted.length === 0 && res.listed.length === 0
-        && res.stale.length === i18nGate.SHARED_COPY_WHITELIST.length,
+      "G-2 --shared 白名单：无未登记差异；4 条 subagent 端适配差异全部登记在案",
+      res.failures.length === 0 && res.unlisted.length === 0 && res.listed.length === 4
+        && res.stale.length === 0 && i18nGate.SHARED_COPY_WHITELIST.length === 4,
       res.failures.join(" | ") || `listed=${res.listed.length} stale=${res.stale.length} whitelist=${i18nGate.SHARED_COPY_WHITELIST.length}`,
     );
     const wl = i18nGate.SHARED_COPY_WHITELIST;
-    check("G-2 --shared 裁定：白名单条目仍全部带 reason + YYYY-MM-DD（已清空）",
+    check("G-2 --shared 裁定：白名单条目仍全部带 reason + YYYY-MM-DD",
       wl.every((e) => String(e.reason ?? "").trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date ?? ""))),
       `wl=${wl.length}`);
     const syn = i18nGate.SHARED_SYNONYM_KEYS;

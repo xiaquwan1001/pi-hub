@@ -82,6 +82,8 @@ export function handleEvent(ev) {
     case "tool_end": {
       // 四类工具事件落到同一张卡（按 tool_use.id / blockIndex 归位），不按到达顺序叠卡
       messages.upsertToolBlock(ev);
+      // 子代理经 subagent 工具启动/收尾：徽标跟着工具事件走（5 s 节流，不会多打请求）
+      panels.refreshSubagents();
       break;
     }
     case "assistant_message": {
@@ -119,6 +121,7 @@ export function handleEvent(ev) {
       // 否则「撤回本轮」要等下一条消息的 flushPatch 才出现（用户报告的就是这个）。
       messages.syncTurnActions();
       actions.notifyStreamSettled(); net.refreshStats(); actions.reconcileLiveEntryIds().catch(() => {}); // N1：轮收口后补 live 气泡 entryId
+      panels.refreshSubagents();
       break;
     }
     case "status": {
@@ -253,6 +256,7 @@ async function logout() {
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
   $("session-actions").hidden = true; $("live-slot").hidden = true;
+  panels.clearAgentBadge();
   showLogin();
 }
 
@@ -353,8 +357,10 @@ function linkModules() {
     setModelPlaceholder: composer.setModelPlaceholder,
     setStreamingUi: composer.setStreamingUi,
     switchDraft: composer.switchDraft,
+    clearAgentBadge: panels.clearAgentBadge,
     loadThinking: panels.loadThinking,
     refreshLiveSettings: panels.refreshLiveSettings,
+    refreshSubagents: panels.refreshSubagents,
     newSessionIn: actions.newSessionIn,
     setNewSessionOpen: actions.setNewSessionOpen,
     closeDrawer: dialogs.closeDrawer,
