@@ -52,7 +52,7 @@ import {
   processFoldLabel,
   processGroupHeaderLabel,
   processGroupLabel,
-  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems,
+  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems, draftSessionTitle,
   sessionRuntimeStatus, sessionRuntimeView,
   setProcessFolded,
   shouldAutoCheckUpdate,
@@ -527,6 +527,10 @@ check(
   sessionTitle({ cwd: "/home/me/pi-hub-suite/", sessionId: "01a248f5-eb99-767c-a52b-a39162540514" }) === "pi hub",
 );
 check("全空给默认标题", sessionTitle(null) === "pi hub");
+// 新会话草稿（还没建会话）标题必须跟着草稿工作区走（0.88.0 回归：点 ＋ 后标题一直是 pi hub）。
+check("草稿标题：有工作区用工作区名（cwd 末段，含尾斜杠）", draftSessionTitle("/home/me/lobcorp-remake-rs/") === "lobcorp-remake-rs");
+check("草稿标题：根目录保留 /", draftSessionTitle("/") === "/");
+check("草稿标题：无工作区回落占位 pi hub", draftSessionTitle("") === "pi hub" && draftSessionTitle(null) === "pi hub");
 
 // ---------- 顶栏会话运行态（不把未运行当运行中；连接状态另属 #conn-dot） ----------
 check("运行态：streaming ⇒ generating", sessionRuntimeStatus({ streaming: true }) === "generating");

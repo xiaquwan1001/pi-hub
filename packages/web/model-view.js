@@ -90,6 +90,15 @@ export function workspaceHeader(cwd, home) {
   return { name, path: path === name ? "" : path };
 }
 
+/**
+ * 新会话草稿（还没建服务端会话）的顶栏标题：有工作区 ⇒ 工作区名（cwd 末段，与抽屉组头同口径）；
+ * 无工作区 ⇒ 占位「pi hub」。0.88.0 把草稿标题并进 renderSessionTopbar 时漏了这一支，回退成永远 pi hub。
+ */
+export function draftSessionTitle(cwd) {
+  const raw = String(cwd ?? "").trim();
+  return raw ? workspaceHeader(raw, null).name : "pi hub";
+}
+
 /** 工作区分组折叠态存成 JSON 数组（按 cwd 记，含「未分类」组用的那句占位 cwd）。 */
 export function parseCollapsedGroups(raw) {
   try {

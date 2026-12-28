@@ -326,6 +326,12 @@ const SELFTEST_PATCHES = [
     why: "H3 抽屉重新吃满 86vw（393px 时盖住 ＋ 中心）",
   },
   {
+    file: "model-view.js",
+    from: 'export function draftSessionTitle(cwd) {\n  const raw = String(cwd ?? "").trim();\n  return raw ? workspaceHeader(raw, null).name : "pi hub";\n}',
+    to: 'export function draftSessionTitle(cwd) {\n  return "pi hub";\n}',
+    why: "L 草稿标题回退成占位 pi hub（0.88.0 回归）",
+  },
+  {
     file: "actions.js",
     from: '    const path = await prepareNewSession(target);\n    resetNewDraft(path);',
     to: '    const path = await prepareNewSession(target);\n    await api(endpointPath("sessions-create"), { method: "POST", body: { cwd: path } });\n    resetNewDraft(path);',
@@ -480,6 +486,7 @@ const pageSnapshot = async () => {
     bodyClass: document.body.className,
     groupNewOpacity: groupNew ? getComputedStyle(groupNew).opacity : null,
     title: $("session-title").textContent,
+    titleAttr: $("session-title").title,
     stateSessionId: state.sessionId,
     draftKey: state.draftKey,
     pendingModel: state.pendingModel,
@@ -883,12 +890,13 @@ line(
 );
 
 line(
-  "[LAZY] 点 ＋ 后是本地草稿窗口：sessionId=null / 草稿键 n:<cwd> / 标题=占位（pi hub） / #session-actions hidden",
+  "[LAZY] 点 ＋ 后是本地草稿窗口：sessionId=null / 草稿键 n:<cwd> / 标题=当前工作区名（hover 全路径，不是 pi hub） / #session-actions hidden",
   h1.settled.stateSessionId === null &&
     h1.settled.draftKey === `n:${WS_A}` &&
-    h1.settled.title === "pi hub" &&
+    h1.settled.title === path.basename(WS_A) &&
+    h1.settled.titleAttr === WS_A &&
     h1.settled.sessionActionsHidden === true,
-  `sessionId=${h1.settled.stateSessionId} draftKey=${JSON.stringify(h1.settled.draftKey)} title=${JSON.stringify(h1.settled.title)} sessionActionsHidden=${h1.settled.sessionActionsHidden}`,
+  `sessionId=${h1.settled.stateSessionId} draftKey=${JSON.stringify(h1.settled.draftKey)} title=${JSON.stringify(h1.settled.title)} titleAttr=${JSON.stringify(h1.settled.titleAttr)} sessionActionsHidden=${h1.settled.sessionActionsHidden}`,
 );
 line(
   "[LAZY] 点 ＋ 不 POST /v1/sessions、不新增侧栏会话行（0 次 POST / 侧栏行数不变）",
@@ -999,6 +1007,7 @@ const formOk = JSON.parse(
       errorHidden: document.getElementById("new-error").hidden,
       sessionActionsHidden: document.getElementById("session-actions").hidden,
       title: document.getElementById("session-title").textContent,
+      titleAttr: document.getElementById("session-title").title,
       hasNewModel,
     });
   `),
@@ -1013,7 +1022,8 @@ line(
     formOk.afterRows === formOk.beforeRows &&
     formOk.errorHidden === true &&
     formOk.sessionActionsHidden === true &&
-    formOk.title === "pi hub",
+    formOk.title === path.basename(WS_B) &&
+    formOk.titleAttr === WS_B,
   JSON.stringify(formOk),
 );
 line(

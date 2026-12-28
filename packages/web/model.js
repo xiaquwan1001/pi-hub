@@ -703,6 +703,7 @@ export {
   guessHome,
   displayPathLabel,
   workspaceHeader,
+  draftSessionTitle,
   parseCollapsedGroups,
   toggleCollapsedGroup,
   parseProcessFolded,

@@ -6,7 +6,7 @@
 import { endpointPath } from "./protocol-path.js";
 import { SHARED } from "./protocol.generated.js";
 import { t } from "./i18n.js";
-import { AUTO_LOAD_TOP_PX } from "./model-view.js";
+import { AUTO_LOAD_TOP_PX, HISTORY_CACHE_PREFIX } from "./model-view.js";
 import { queuedEchoIndex } from "./echo.js";
 // B-4（platform-intent-r1）：队列帧/行/附件尾注/取回计划是纯函数，已抽到模型层叶子 model-queue.js；
 // 这里 import 供本模块调用，并 re-export 兼容既有调用方与单测。queue-reorder-r1 Stage 2 的改序/切 kind/
@@ -353,7 +353,21 @@ export const state = {
 export function store(key, value) {
   try {
     if (value === undefined) return localStorage.getItem(key);
-    localStorage.setItem(key, value);
+    let caches;
+    for (;;) {
+      try {
+        localStorage.setItem(key, value);
+        break;
+      } catch (err) {
+        // 历史缓存占满配额时，分组偏好只在内存里生效，F5 就丢。按需腾出可重建的缓存再写。
+        if (err?.name !== "QuotaExceededError" ||
+            ![STORE_KEYS.workspaceGroups, STORE_KEYS.activeWorkspaceGroupTab, STORE_KEYS.hideUngroupedWorkspaces].includes(key)) break;
+        caches ??= Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+          .filter((k) => k?.startsWith(HISTORY_CACHE_PREFIX));
+        if (!caches.length) break;
+        localStorage.removeItem(caches.pop());
+      }
+    }
   } catch {
     // 隐私模式下 localStorage 可能不可写：会话记忆丢失不算错误
   }

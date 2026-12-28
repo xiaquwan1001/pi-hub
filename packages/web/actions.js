@@ -449,6 +449,8 @@ export function resetNewDraft(cwd) {
   // 薄壳新会话草稿也是「无消息」：重画以落到欢迎态（旧原生 EmptyState 口径）；浏览器维持原空区。
   if (shellUiActive()) renderMessages();
   else $("messages").textContent = "";
+  // 先换草稿键再画顶栏：草稿键 n:<cwd> 是草稿标题（工作区名）的唯一来源（0.88.0 回归修复）。
+  switchDraft(draftKeyOf(null, cwd));
   renderSessionTopbar();
   setSubText("");
   renderSessionCrumbs();
@@ -460,7 +462,6 @@ export function resetNewDraft(cwd) {
   refreshRunFoldRow();
   $("session-actions").hidden = true;
   renderHistoryMore();
-  switchDraft(draftKeyOf(null, cwd));
   setNewSessionOpen(false);
   closeDrawer();
   renderDrawer();

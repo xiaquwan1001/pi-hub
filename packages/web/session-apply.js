@@ -6,7 +6,8 @@ import { shellDisplayTitle } from "./platform-shell.js";
 import { onLocaleChange, t } from "./i18n.js";
 import { api } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { defaultModelOptionLabel, firstUserTextFromItems, pickSessionModel, sessionRuntimeView, sessionTitle, sessionTitleFull } from "./model.js";
+import { defaultModelOptionLabel, draftSessionTitle, firstUserTextFromItems, pickSessionModel, sessionRuntimeView, sessionTitle, sessionTitleFull } from "./model.js";
+import { draftCwdOfKey } from "./compose.js";
 import { explicitModel } from "./session-model-choice.js";
 import { applyPickerDefaults, renderSessionModelMeta, renderThinkingOptions } from "./session-model-meta.js";
 
@@ -20,7 +21,7 @@ export function linkSessionApply(deps) {
 function topbarContext() {
   const id = state.sessionId;
   const session = state.session && (!id || state.session.id === id || state.session.sessionId === id) ? state.session : null;
-  if (!id) return { id: null, session: null, row: null, firstUserText: "" };
+  if (!id) return { id: null, session: null, row: null, firstUserText: "", draftCwd: draftCwdOfKey(state.draftKey) };
   const listRow = (state.sessions ?? []).find((r) => r?.id === id) ?? null;
   const liveRow = (state.liveSessions ?? []).find((r) => r?.id === id) ?? null;
   const row = listRow ? { ...listRow, ...(liveRow ?? {}) } : liveRow ?? null;
@@ -36,9 +37,9 @@ export function renderSessionTopbar() {
   const firstText = [ctx.session?.preview, ctx.session?.firstUserText, ctx.row?.preview].find((v) => typeof v === "string" && v.trim()) ?? "";
   const source = { name, preview: firstText };
   if (titleEl) {
-    const title = ctx.id ? sessionTitle(source, ctx.firstUserText) : "pi hub";
+    const title = ctx.id ? sessionTitle(source, ctx.firstUserText) : draftSessionTitle(ctx.draftCwd);
     titleEl.textContent = shellDisplayTitle(title);
-    titleEl.title = ctx.id ? sessionTitleFull(source, ctx.firstUserText) : "";
+    titleEl.title = ctx.id ? sessionTitleFull(source, ctx.firstUserText) : ctx.draftCwd;
   }
   const dot = $("session-status-dot");
   const runtimeEl = $("session-runtime");

@@ -278,9 +278,16 @@ const row = (id, cwd, ms, extra = {}) => ({
 
   // 真实 localStorage 回放：模拟旧版只剩 pihub.workspaceSort（无交互键）与旧键 pihub.recentCwds 升级。
   const mem = new Map();
+  let quota = Infinity;
+  const used = () => [...mem.values()].reduce((n, value) => n + value.length, 0);
   globalThis.localStorage = {
+    get length() { return mem.size; },
+    key: (i) => [...mem.keys()][i] ?? null,
     getItem: (key) => (mem.has(key) ? mem.get(key) : null),
-    setItem: (key, value) => { mem.set(key, String(value)); },
+    setItem: (key, value) => {
+      if (used() - (mem.get(key)?.length ?? 0) + String(value).length > quota) throw new DOMException("full", "QuotaExceededError");
+      mem.set(key, String(value));
+    },
     removeItem: (key) => { mem.delete(key); },
   };
   const { loadWorkspaceInteractionPrefs } = await mod("session-prefs.js");
@@ -353,6 +360,33 @@ const row = (id, cwd, ms, extra = {}) => ({
   loadWorkspaceGroupPrefs();
   check("F5 回放：持久化 tab 指向已删分组/坏值时归一回落默认",
     sharedState.activeWorkspaceGroupTab === "__all__", sharedState.activeWorkspaceGroupTab);
+
+  // 历史缓存占满配额时，原实现只改了内存和短 tab 键，F5 读到的仍是旧组表。
+  const groups = await mod("workspace-groups.js");
+  mem.clear();
+  saveWorkspaceGroups([{ id: "g1", name: "原组", paths: ["/a", "/b"] }]);
+  setActiveWorkspaceGroupTab("g1");
+  mem.set("pihub.draft.s:1", "保留草稿");
+  mem.set("pihub.history.1", "x".repeat(512));
+  mem.set("pihub.history.2", "y".repeat(512));
+  quota = used();
+  const reloadGroups = () => {
+    sharedState.workspaceGroups = [];
+    sharedState.activeWorkspaceGroupTab = "__all__";
+    return loadWorkspaceGroupPrefs();
+  };
+  saveWorkspaceGroups(groups.createWorkspaceGroupWithPaths(sharedState.workspaceGroups, "新组", ["/a"]));
+  setActiveWorkspaceGroupTab("g2");
+  check("F5 配额满：新组、成员和选中态均能回放；只腾出一条历史缓存，保留草稿",
+    reloadGroups().length === 2 && sharedState.activeWorkspaceGroupTab === "g2" &&
+      groups.groupOfWorkspace(sharedState.workspaceGroups, "/a") === "g2" && mem.get("pihub.draft.s:1") === "保留草稿" &&
+      [...mem.keys()].filter((k) => k.startsWith("pihub.history.")).length === 1);
+  saveWorkspaceGroups(groups.renameWorkspaceGroup(sharedState.workspaceGroups, "g2", "改名"));
+  saveWorkspaceGroups(groups.moveWorkspaceToGroup(sharedState.workspaceGroups, "/b", "g2"));
+  saveWorkspaceGroups(groups.moveWorkspaceGroupToIndex(sharedState.workspaceGroups, "g2", 0));
+  check("F5 回放：改名、移动成员、拖拽排序", reloadGroups()[0]?.name === "改名" && sharedState.workspaceGroups[0].paths.join() === "/a,/b");
+  saveWorkspaceGroups(groups.deleteWorkspaceGroup(sharedState.workspaceGroups, "g2"));
+  check("F5 回放：删除选中组后只剩原组且回落默认", reloadGroups().length === 1 && sharedState.workspaceGroups[0].id === "g1" && sharedState.activeWorkspaceGroupTab === "__all__");
 }
 
 // 接线断言（行为面已在上面验证；这里防刷新/实时/渲染入口被绕过）
