@@ -271,8 +271,7 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
       const res = applyLiveSnapshot(state, liveData.sessions);
       if (res.changed && older) patchDrawerLive(res);
     }
-    if (!older) lastLiveRelistAt = Date.now();
-    if (!older && pruneIndex) refreshWorkspaceSortStateForCurrentMode();
+    if (!older) { lastLiveRelistAt = Date.now(); if (pruneIndex) refreshWorkspaceSortStateForCurrentMode(); }
     // 非翻页（首屏/刷新）在这里重画；翻页的重画与复位在 finally 里同批做，见下。
     if (!older) renderDrawer();
     if (!older) renderSessionTopbar();
