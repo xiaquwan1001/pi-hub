@@ -102,20 +102,31 @@ export function sessionTitle(session, firstUserText = "") {
   return "pi hub";
 }
 
-/**
- * 顶栏 ⋯「复制会话索引信息」的正文（纯函数，Node 可单测）。
- * 只保留恢复会话需要的三项：原版 pi TUI 同形的 resume 命令 + 标题 + 工作目录；
- * 不含重复的 session id、完整文件路径、消息数/模型/更新时间等冗余字段。
- */
+// 复制用的标题不解析来源，按完整字素截取；UTF-8 字节上限含省略号，不含「title: 」。
+const SESSION_INDEX_TITLE_BYTES = 18;
+
+function sessionIndexTitle(raw) {
+  const title = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const utf8 = new TextEncoder();
+  if (utf8.encode(title).length <= SESSION_INDEX_TITLE_BYTES) return title;
+
+  let remaining = SESSION_INDEX_TITLE_BYTES - utf8.encode("…").length;
+  let prefix = "";
+  for (const { segment } of new Intl.Segmenter().segment(title)) {
+    remaining -= utf8.encode(segment).length;
+    if (remaining < 0) break;
+    prefix += segment;
+  }
+  return `${prefix.trimEnd()}…`;
+}
+
+/** 顶栏与会话行共用：完整恢复命令 + 可选标题摘要。 */
 export function sessionResumeInfoText(info = {}) {
   const id = String(info?.id ?? info?.sessionId ?? "").trim();
-  const title = String(info?.title ?? "").replace(/\s+/g, " ").trim();
-  const cwd = String(info?.cwd ?? "").trim();
-  const lines = ["To resume this session:"];
-  if (id) lines.push(`pi --session ${id}`);
-  if (title) lines.push(`title: ${title}`);
-  if (cwd) lines.push(`cwd: ${cwd}`);
-  return lines.join("\n");
+  if (!id) return "";
+  const command = `pi --session ${id}`;
+  const title = sessionIndexTitle(info?.title);
+  return title ? `${command}\ntitle: ${title}` : command;
 }
 
 /**

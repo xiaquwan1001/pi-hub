@@ -690,7 +690,7 @@ export function togglePinSession(id = state.sessionId) {
 }
 
 /** 会话动作：新建表单提交、顶栏直达条、会话行 ⋮ 菜单项、删除会话（由 app.js#wire 调用）。 */
-/** 复制指定行或当前会话的 resume 命令、标题与工作目录。 */
+/** 复制指定行或当前会话的恢复命令与标题摘要。 */
 export async function copySessionInfo(id = state.sessionId) {
   if (!id) {
     toast(t("actions.copySessionInfoFailed"));
@@ -702,11 +702,7 @@ export async function copySessionInfo(id = state.sessionId) {
   const row = state.sessions.find((r) => r?.id === id) ?? null;
   const title = [row?.name, row?.preview, snap?.name, snap?.firstUserText]
     .find((v) => typeof v === "string" && v.trim()) ?? "";
-  const text = sessionResumeInfoText({
-    id,
-    title,
-    cwd: snap?.cwd ?? row?.cwd ?? "",
-  });
+  const text = sessionResumeInfoText({ id, title });
   if (await copyText(text)) toast(t("actions.copySessionInfoDone"));
   else toast(t("actions.copySessionInfoFailed"));
 }
@@ -786,7 +782,7 @@ export function bindSessionActions() {
     openExportFormatMenu($("btn-export"), (format) => shareSession(state.sessionId, format));
     closeAnchoredMenu();
   });
-  // 顶栏 ⋯「复制会话索引信息」：原版 TUI 的 resume 命令 + 标题/工作目录。
+  // 顶栏 ⋯「复制会话索引信息」：默认使用当前会话。
   $("btn-copy-session-info").addEventListener("click", async () => {
     closeAnchoredMenu();
     await copySessionInfo();

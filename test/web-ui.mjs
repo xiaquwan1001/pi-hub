@@ -7942,7 +7942,7 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
-// ---------- 32) 会话行 ⋮「复制会话索引信息」（复用顶栏文案口径 + 只传 id/title/cwd） ----------
+// ---------- 32) 会话行 ⋮「复制会话索引信息」（复用顶栏文案口径 + 只传 id/title） ----------
 const ROW_COPY_SESSION_SRC = { html, actions: read("web/actions.js"), ZH };
 function rowCopySessionChecks(src) {
   const results = [];
@@ -7971,8 +7971,8 @@ function rowCopySessionChecks(src) {
       /\$\("btn-copy-session-info"\)\.addEventListener\("click", async \(\) => \{\s*closeAnchoredMenu\(\);\s*await copySessionInfo\(\);\s*\}\);/.test(src.actions),
   );
   add(
-    "copySessionInfo 只传 id/title/cwd（不拉 /stats、不带 file/messages/model/updatedAt 冗余字段）",
-    src.actions.includes("sessionResumeInfoText({\n    id,\n    title,\n    cwd: snap?.cwd ?? row?.cwd ?? \"\",\n  })") &&
+    "copySessionInfo 只传 id/title（不拉 /stats、不带 cwd 等冗余字段）",
+    src.actions.includes("sessionResumeInfoText({ id, title })") &&
       !src.actions.includes("session-stats") &&
       !src.actions.includes("updatedAt"),
   );
@@ -7994,7 +7994,7 @@ if (process.argv.includes("--selftest")) {
     { label: "删掉行级复制按钮", needle: "行级复制会话索引信息", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-row-copy-session-info"[^>]*><\/button>/, "") }) },
     { label: "行级监听改成不带 id（拷当前会话而不是该行）", needle: "行级绑定", mut: (s) => ({ ...s, actions: s.actions.replace("await copySessionInfo(id);", "await copySessionInfo();") }) },
     { label: "删掉顶栏 ⋯ 复制入口", needle: "顶栏 ⋯ 入口保留", mut: (s) => ({ ...s, html: s.html.replace(/\s*<button id="btn-copy-session-info"[^>]*><\/button>/, "") }) },
-    { label: "拷贝流程回退为拉 /stats 带 messages 冗余字段", needle: "copySessionInfo 只传", mut: (s) => ({ ...s, actions: s.actions.replace("cwd: snap?.cwd ?? row?.cwd ?? \"\",", "cwd: snap?.cwd ?? row?.cwd ?? \"\",\n    file: snap?.sessionFile ?? \"\",\n    messages: statsData?.stats?.totalMessages,") }) },
+    { label: "拷贝流程重新带上 cwd", needle: "copySessionInfo 只传", mut: (s) => ({ ...s, actions: s.actions.replace("sessionResumeInfoText({ id, title })", "sessionResumeInfoText({ id, title, cwd: snap?.cwd })") }) },
     { label: "拷贝流程改成静默失败（去掉失败 toast）", needle: "copySessionInfo 仍支持任意 id", mut: (s) => ({ ...s, actions: s.actions.replace('toast(t("actions.copySessionInfoFailed"))', "") }) },
   ];
   for (const control of rowCopyControls) {
