@@ -18,11 +18,10 @@
  *      清一条只清一条、空 cwd 的新窗口键 `n:` 不受影响；
  *   8. **存储不可用**（`dom.storage.enabled=false`，`localStorage` 是 null）那一页：文字必须和附件一样
  *      靠内存表活下来 —— 这正是用户报障的形状（附件留、文字丢）；
- *   9. 两页都无脚本错误（window.__errs 为空）。
+ *   9. 加载命令表时换会话或新草稿：不发到新目标，两份草稿都保留，切回可重发；
+ *  10. 两页都无脚本错误（window.__errs 为空）。
  *
- * `--selftest`（阴性控制，规则 30）：两条各自单独跑一个场景，都必须判红：
- *   text        = 把文字草稿改回「不按会话键存」（都塞进同一把 "draft" 键）；
- *   attachments = 切键时不还原附件、直接清空视图（ui-r19 之前的实现）。
+ * `--selftest`（阴性控制，规则 30）：每种坏实现单独跑一个场景，都必须判红（见 SABOTAGE）。
  *
  * 依赖本机无头 Firefox（`PI_FIREFOX_BIN` 可覆盖）；缺 Firefox / 起不来 ⇒ SKIP 77（不是 PASS）。
  * 用法：node test/web-drafts.mjs [--selftest]
@@ -72,14 +71,18 @@ const freePort = () =>
  * `switchDraft`。真会话文件要现造（还会 spawn pi、占会话锁），在门里是不可接受的副作用；桩掉三个
  * 假会话的 detail/history/state/stats/marks 之后，`openSession` 的其余部分（换草稿、换标题、清视图）
  * 全是本地逻辑，断言的仍是同一条代码路径。
- * 只拦这三个 id，其它请求一律透传真服务端（命令表、子代理列表等）。
+ * 只拦假会话、新建会话相关请求和指定的命令表请求，其它请求一律透传真服务端。
  */
 const FETCH_STUB = `
   const realFetch = window.fetch.bind(window);
   let __stubNewSeq = 0;
+  let delayedCommands = null;
+  const sessionPosts = [];
   window.fetch = (input, init) => {
     const url = typeof input === "string" ? input : String(input && input.url);
     const method = (init && init.method) || "GET";
+    if (url === "/v1/commands" && delayedCommands) return delayedCommands.promise;
+    if (method === "POST" && url.startsWith("/v1/sessions")) sessionPosts.push(decodeURIComponent(url));
     const json = (body, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
     if (url.includes("/v1/workspace?") && (url.includes("tmp%2Fproj") || url.includes("/tmp/proj"))) {
       return json({ exists: true, isDir: true, path: "/tmp/proj" });
@@ -111,7 +114,7 @@ const FETCH_STUB = `
  * `dropDraftAttachments`）与真实 DOM。返回 `{ results: [[name, ok], ...] }`。
  */
 const PAGE_CHECK = `(async () => {
-  const { state } = await import("/state.js");
+  const { state, STORE_KEYS } = await import("/state.js");
   const composer = await import("/composer.js");
   const sess = await import("/sessions.js");
   const results = [];
@@ -336,6 +339,34 @@ const PAGE_CHECK = `(async () => {
     input.value === "" && state.draftKey === state.sessionId,
   );
 
+  // 6d) 冷加载命令表期间切换目标：既不能把消息/命令发到 B，也不能在另一工作区建会话。
+  for (const [text, route] of [["A 的消息", "prompt"], ["/fixture hello", "command"], ["未建会话的消息", null]]) {
+    if (route) await sess.openSession("s:A");
+    else actions.resetNewDraft("/tmp/a");
+    const oldKey = state.draftKey;
+    type(text);
+    state.commands = null;
+    localStorage.removeItem(STORE_KEYS.commands);
+    sessionPosts.length = 0;
+    delayedCommands = Promise.withResolvers();
+    const sending = composer.send();
+    if (route) await sess.openSession("s:B");
+    else actions.resetNewDraft("/tmp/b");
+    type("B 的新草稿");
+    delayedCommands.resolve(new Response(JSON.stringify({ commands: [{ name: "fixture", source: "extension", supported: true }] })));
+    await sending;
+    delayedCommands = null;
+    check("加载命令表时切换：取消发送并保留两份草稿 - " + text,
+      sessionPosts.length === 0 && state.sessionId === (route ? "s:B" : null) &&
+      state.draftKey === (route ? "s:B" : "n:/tmp/b") && input.value === "B 的新草稿" && state.draftsByKey.get(oldKey) === text);
+    if (route) {
+      await sess.openSession("s:A");
+      sessionPosts.length = 0;
+      await composer.send();
+      check("切回 A 可以重发 - " + route, sessionPosts.length === 1 && sessionPosts[0] === "/v1/sessions/s:A/" + route);
+    }
+  }
+
   // 7) 收尾：把视图停在干净状态，别给后面的判据留垃圾
   composer.switchDraft("n:");
   type("");
@@ -548,6 +579,10 @@ const SABOTAGE = {
   ensureSessionReuse: {
     label: "ensureSession 去掉进行中 Promise 复用（并发各发一次 POST /v1/sessions）",
     edits: [['  if (ensureSessionInFlight) return ensureSessionInFlight;\n', '']],
+  },
+  sendSource: {
+    label: "发送只检查会话 id（不同工作区的新草稿都没有 id）",
+    edits: [[' || state.draftKey !== sentDraftKey', '']],
   },
   sendLock: {
     label: "send() 去掉单飞锁（并发两次 send 各发一次 prompt）",
