@@ -476,6 +476,7 @@ export const ZH_CN = {
   "modelFormat.rowMessageCount": "消息条数",
   "modelFormat.rowToolThinking": "工具调用/思考总次数",
   "modelFormat.rowUserMessages": "用户对话次数",
+  "modelFormat.rowPiTurns": "Pi 轮数",
   // ---------- messages（消息渲染 / 工具卡空态 / 每轮操作行） ----------
   "messages.toolNoOutput": "（这次调用没有文本输出）",
   "messages.toolWaitingOutput": "等待输出…",

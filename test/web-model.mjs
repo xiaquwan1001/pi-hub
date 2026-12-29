@@ -4141,6 +4141,7 @@ function w2FormatChecks(impl, sink) {
     toolCalls: 3,
     thinkingBlocks: 2,
     userMessages: 2,
+    assistantMessages: 3,
     cost: 1.235,
     tokensPerSecond: 100.24,
     cacheHitRate: 0.8,
@@ -4157,12 +4158,17 @@ function w2FormatChecks(impl, sink) {
       { field: "messages", value: "8" },
       { field: "toolThinking", value: "5" },
       { field: "userMessages", value: "2" },
+      { field: "assistantMessages", value: "3" },
       { field: "cost", value: "$1.235" },
       { field: "speed", value: "100.2 tok/s" },
       { field: "cacheHit", value: "80.0%" },
     ]),
     JSON.stringify(statRows),
   );
+  sink("B-33 usageStatRows：缺少助手消息数时不从消息、用户或工具次数推算 Pi 轮数",
+    [undefined, null, "3", NaN].every(assistantMessages =>
+      !impl.usageStatRows({ totalMessages: 45, userMessages: 3, toolCalls: 19, assistantMessages })
+        .some(row => row.field === "assistantMessages")));
   const sparseRows = impl.usageStatRows({ contextUsage: { percent: 0, tokens: 0, contextWindow: 200000 }, cost: 0.5 });
   sink(
     "B-33 usageStatRows：缺 model/tokens 不编行（上下文 0/200k · $0.500）",

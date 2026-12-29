@@ -304,7 +304,7 @@ export function turnUsageLine(input = {}) {
 /**
  * 顶栏 ⋯「用量统计」弹层的统一字段表（B-33/R-6；跨端夹具 `usage-stat-rows-*` 的期望形状）：
  * `[{field, value}]`，顺序 `context → model → tokensInput → tokensCacheRead → tokensOutput →
- * tokensTotal → messages → toolThinking → userMessages → cost → speed → cacheHit`，缺失字段不出现。
+ * tokensTotal → messages → toolThinking → userMessages → assistantMessages → cost → speed → cacheHit`，缺失字段不出现。
  * 上下文合并为一行：`已用 tokens/上下文窗口总量`（无窗口就只报已用 tokens）。
  * `toolThinking` = `toolCalls + thinkingBlocks`（思考块计数由服务端聚合，缺任一项按 0 计）。
  * 数字口径与 B-24 同源（`formatTokens` / `formatContextWindow` / `formatPercent` / `formatCost`）。
@@ -336,6 +336,7 @@ export function usageStatRows(stats) {
   const thinkingBlocks = Number.isFinite(stats?.thinkingBlocks) ? stats.thinkingBlocks : null;
   if (toolCalls !== null || thinkingBlocks !== null) push("toolThinking", String((toolCalls ?? 0) + (thinkingBlocks ?? 0)));
   if (Number.isFinite(stats?.userMessages)) push("userMessages", String(stats.userMessages));
+  if (Number.isFinite(stats?.assistantMessages)) push("assistantMessages", String(stats.assistantMessages));
   const cost = Number(stats?.cost);
   if (Number.isFinite(cost) && cost > 0) push("cost", formatCost(cost, 3));
   const rate = Number(stats?.tokensPerSecond);
@@ -392,6 +393,7 @@ const USAGE_STAT_LABEL_KEY = {
   messages: "modelFormat.rowMessageCount",
   toolThinking: "modelFormat.rowToolThinking",
   userMessages: "modelFormat.rowUserMessages",
+  assistantMessages: "modelFormat.rowPiTurns",
   cost: "modelFormat.rowCost",
   speed: "modelFormat.rowRate",
   cacheHit: "modelFormat.rowCacheHit",
