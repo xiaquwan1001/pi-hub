@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 b50ec7abfface907afa4606d19e395b99f4bafdf3e00b276acf02b8416aecb43）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 9df7c33382ed5f0f72ecc287c340c6ec12de8943b2a40e2b6a013d51812efec9）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -1373,6 +1373,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
       Object.freeze({ name: "id", type: "string", required: false, nullable: false }),
       Object.freeze({ name: "name", type: "string", required: false, nullable: false }),
       Object.freeze({ name: "model", type: "string", required: false, nullable: false }),
+      Object.freeze({ name: "thinkingLevel", type: "string", required: false, nullable: false }),
       Object.freeze({ name: "boot", type: "boolean", required: false, nullable: false }),
       Object.freeze({ name: "clientRequestId", type: "string", required: false, nullable: false }),
       Object.freeze({ name: "extensions", type: "string", required: false, nullable: false }),
@@ -1899,6 +1900,22 @@ export const ENDPOINT_FIELDS = Object.freeze({
       Object.freeze({ name: "levels", type: "array", required: true, nullable: false,
         items: Object.freeze({ type: "string", nullable: false }) }),
       Object.freeze({ name: "model", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "defaultModel", type: "string", required: false, nullable: true }),
+      Object.freeze({ name: "defaultThinkingLevel", type: "string", required: false, nullable: true }),
+    ])
+  }),
+  "thinking-defaults-set": Object.freeze({
+    request: Object.freeze([
+      Object.freeze({ name: "defaultModel", type: "string", required: false, nullable: true }),
+      Object.freeze({ name: "defaultThinkingLevel", type: "string", required: false, nullable: true }),
+    ]),
+    response: Object.freeze([
+      Object.freeze({ name: "level", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "levels", type: "array", required: true, nullable: false,
+        items: Object.freeze({ type: "string", nullable: false }) }),
+      Object.freeze({ name: "model", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "defaultModel", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "defaultThinkingLevel", type: "string", required: true, nullable: true }),
     ])
   }),
   "files": Object.freeze({
@@ -2667,6 +2684,7 @@ export const ENDPOINTS = Object.freeze({
   "commands": Object.freeze({ method: "GET", path: "/v1/commands", auth: "device" }),
   "upload": Object.freeze({ method: "POST", path: "/v1/upload", auth: "device" }),
   "thinking-defaults": Object.freeze({ method: "GET", path: "/v1/thinking", auth: "device" }),
+  "thinking-defaults-set": Object.freeze({ method: "POST", path: "/v1/settings/session-defaults", auth: "device" }),
   "files": Object.freeze({ method: "GET", path: "/v1/files", auth: "device" }),
   "files-head": Object.freeze({ method: "HEAD", path: "/v1/files", auth: "device" }),
   "files-list": Object.freeze({ method: "GET", path: "/v1/files/list", auth: "device" }),

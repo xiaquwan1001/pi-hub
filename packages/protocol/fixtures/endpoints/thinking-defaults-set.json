@@ -1,0 +1,19 @@
+{
+  "why": "只设新会话默认模型，思考强度跟随 pi",
+  "request": {
+    "defaultModel": "chosen/group/model",
+    "defaultThinkingLevel": null
+  },
+  "response": {
+    "level": "medium",
+    "levels": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "model": "chosen/group/model",
+    "defaultModel": "chosen/group/model",
+    "defaultThinkingLevel": null
+  }
+}

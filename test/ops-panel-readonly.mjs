@@ -96,6 +96,10 @@ try {
       `${denied.status}/${deniedDiag.status}`,
     );
     const remoteMaxLive = await call("POST", "/v1/settings", { headers: withRemote(cookieHeaders), body: { maxLive: 2 } });
+    const remoteDefaults = await call("POST", "/v1/settings/session-defaults", { headers: withRemote(cookieHeaders), body: { defaultModel: null } });
+    const noCsrf = await call("POST", "/v1/settings/session-defaults", { headers: { cookie, "content-type": "application/json" }, body: { defaultModel: null } });
+    check("新会话默认值：远端 viewer 只读，operator 写仍需 CSRF",
+      remoteDefaults.status === 403 && remoteDefaults.body?.error?.code === "operator_required" && noCsrf.body?.error?.code === "csrf");
     const remoteWsInactive = await call("POST", "/v1/workspaces/inactive", { headers: withRemote(cookieHeaders), body: { path: "/tmp/ops-panel-ws", inactive: true } });
     check(
       "R1 负控（代理头）：远端 viewer cookie 写 POST /v1/settings 与 POST /v1/workspaces/inactive ⇒ 403 operator_required",

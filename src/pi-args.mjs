@@ -107,7 +107,7 @@ function existsFile(p) {
 }
 
 /**
- * @param {{cwd?:string, sessionId?:string, name?:string|null, model?:string|null, noSession?:boolean,
+ * @param {{cwd?:string, sessionId?:string, name?:string|null, model?:string|null, thinkingLevel?:string|null, noSession?:boolean,
  *          extensions?:"all"|"none"|null}} opts
  *   `extensions` = per-session 扩展请求（additive；省略/null = 走 env `PI_HUB_EXTENSIONS`）。
  * @returns {string[]}
@@ -123,6 +123,7 @@ export function piArgs(opts = {}) {
   if (opts.sessionId) args.push("--session-id", opts.sessionId);
   if (opts.name) args.push("--name", opts.name);
   if (opts.model) args.push("--model", opts.model);
+  if (opts.thinkingLevel) args.push("--thinking", opts.thinkingLevel);
   return args;
 }
 

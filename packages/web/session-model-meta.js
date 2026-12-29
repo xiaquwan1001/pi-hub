@@ -72,7 +72,8 @@ export function applyPickerDefaults(data) {
     const levels = source.levels.filter((level) => typeof level === "string" && level);
     if (levels.length) state.defaultLevels = levels;
   }
-  if (typeof source.model === "string" && source.model) state.defaultModel = source.model;
+  if (Object.hasOwn(source, "model")) state.defaultModel = source.model || null;
+  if (data) state.supportsSessionDefaults = Object.hasOwn(source, "defaultThinkingLevel");
   refreshModelDefaultOption();
   if (!state.sessionId) {
     renderThinkingOptions(state.defaultLevels, state.pendingLevel);
@@ -206,12 +207,15 @@ export function selectSessionModel(select, model) {
 
 /** 拉可选模型表和全局默认（/v1/models + /v1/thinking），重建模型下拉默认项。 */
 export async function loadModels() {
+  const revision = state.defaultsRevision;
   const [modelsResult, defaultsResult] = await Promise.allSettled([
     api(endpointPath("models")),
     api(endpointPath("thinking-defaults")),
   ]);
-  state.models = modelsResult.status === "fulfilled" ? (modelsResult.value?.models ?? []) : [];
-  applyPickerDefaults(defaultsResult.status === "fulfilled" ? defaultsResult.value : null);
+  if (revision !== state.defaultsRevision) return null;
+  if (modelsResult.status === "fulfilled") state.models = modelsResult.value?.models ?? [];
+  const defaults = defaultsResult.status === "fulfilled" ? defaultsResult.value : null;
+  applyPickerDefaults(defaults);
   const select = $("model-select");
   if (select) {
     const previous = select.value;
@@ -231,6 +235,7 @@ export async function loadModels() {
     }
     refreshPickerLabels();
   }
+  return defaults;
 }
 
 /** 切换当前会话模型（无会话时只记 pendingModel，首次建会话带上）。 */

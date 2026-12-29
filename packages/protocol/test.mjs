@@ -388,8 +388,17 @@ ok(
     .join(", ")}`,
 );
 ok(
-  "字段面补全后 56/94 端点有 schema（会话命令/插件/扩展/更新/原生配置/开机/用量/正文搜索等 20+ 条新增）",
-  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 56,
+  "新会话覆盖字段为可选、可清除，写入限 operator；建会话另支持可选 thinkingLevel",
+  endpoint("thinking-defaults-set")?.operator === true && endpoint("thinking-defaults-set")?.sessionToken === false &&
+    ["defaultModel", "defaultThinkingLevel"].every((name) =>
+      [endpoint("thinking-defaults")?.response, endpoint("thinking-defaults-set")?.request].every((shape) =>
+        shape?.fields?.some((f) => f.name === name && f.type === "string" && f.required === false && f.nullable === true)) &&
+      endpoint("thinking-defaults-set")?.response?.fields?.some((f) => f.name === name && f.type === "string" && f.nullable === true)) &&
+    endpoint("sessions-create")?.request?.fields?.some((f) => f.name === "thinkingLevel" && f.type === "string" && f.required === false),
+);
+ok(
+  "字段面补全后 57/95 端点有 schema（会话命令/插件/扩展/更新/原生配置/开机/用量/正文搜索等 20+ 条新增）",
+  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 57,
 );
 ok(
   "坏样本：删掉 E1 二期端点的 response.fields（extensions）→ schema 校验红",

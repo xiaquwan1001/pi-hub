@@ -19,6 +19,7 @@ function createSelect(id) {
     children,
     dataset: {},
     attrs: {},
+    addEventListener(type, fn) { el[type] = fn; },
     _value: "",
     textContent: "",
     get options() {
@@ -150,6 +151,72 @@ check("草稿强度等于默认时用默认项", thinkingSelect.value === "", `v
 state.pendingLevel = "high";
 ui.renderThinkingOptions(["off", "low", "high"], "high");
 check("草稿选了非默认档位时落具体项", thinkingSelect.value === "high", `value=${thinkingSelect.value}`);
+
+// 4) 真实设置绑定 + 网络桩。默认值和草稿、live 选择相互独立；失败、权限与旧版降级。
+const panel = await import(pathToFileURL(path.join(WEB, "session-defaults.js")).href);
+const model = elementOf("settings-default-model");
+const level = elementOf("settings-default-level");
+const status = elementOf("settings-default-status");
+const change = (el, value) => { el.value = value; return el.change({ target: el }); };
+let prefs = { defaultModel: null, defaultThinkingLevel: null };
+const defaults = () => ({ ...prefs, model: prefs.defaultModel || "prov/m1", level: prefs.defaultThinkingLevel || "low", levels: ["off", "low", "high"] });
+const writes = [];
+let fail = null;
+let delay = null;
+globalThis.fetch = async (url, options) => {
+  if (url === "/v1/models") return Response.json({ models: [{ provider: "prov", id: "m1" }, { provider: "other", id: "group/m1" }] });
+  if (url === "/v1/thinking") return delay ?? Response.json(defaults());
+  if (url !== "/v1/settings/session-defaults" || options.method !== "POST") throw new Error(`unexpected ${url}`);
+  const body = JSON.parse(options.body);
+  writes.push(body);
+  if (fail) return Response.json({ error: { message: "rejected", code: fail } }, { status: 403 });
+  prefs = { ...prefs, ...body };
+  return Response.json(defaults());
+};
+panel.bindSessionDefaults();
+resetBase({ sessionId: null });
+state.pendingLevel = "high";
+state.pendingModel = "prov/m1";
+await panel.loadSessionDefaults();
+check("跟随 pi 时显示空选项而非写死当前值", model.value === "" && level.value === "" && model.options.length === 3 && !model.disabled);
+let resolveOld;
+const old = Response.json(defaults());
+delay = new Promise((resolve) => { resolveOld = resolve; });
+const stale = ui.loadModels();
+const saving = change(model, "other/group/m1");
+check("保存期间两个控件只读", model.disabled && level.disabled);
+await saving;
+resolveOld(old);
+await stale;
+delay = null;
+check("只发送被改的模型，旧请求不覆盖新值", JSON.stringify(writes[0]) === '{"defaultModel":"other/group/m1"}' && state.defaultModel === "other/group/m1");
+await change(level, "off");
+await panel.loadSessionDefaults();
+check("重新打开保留覆盖，草稿临时选择不变", model.value === "other/group/m1" && level.value === "off" && state.defaultLevel === "off" && state.pendingModel === "prov/m1" && state.pendingLevel === "high" && thinkingSelect.value === "high");
+state.sessionId = "s1";
+state.session = { id: "s1", model: "prov/m1" };
+ui.selectSessionModel(modelSelect, "prov/m1");
+ui.applyThinkingLevel("high");
+await change(model, "");
+check("单独恢复模型，不清除档位", writes.at(-1).defaultModel === null && state.defaultModel === "prov/m1" && state.defaultLevel === "off");
+await change(level, "");
+check("恢复 pi 不切换已有会话", writes.at(-1).defaultThinkingLevel === null && state.defaultLevel === "low" && state.level === "high" && modelSelect.value === "prov/m1" && thinkingSelect.value === "high");
+delay = Response.json({ ...defaults(), model: null, defaultModel: "gone/missing" });
+await panel.loadSessionDefaults();
+delay = null;
+check("模型不可确认时保留配置并提示，不把它误报为生效项", model.value === "gone/missing" && !model.disabled &&
+  state.defaultModel === null && elementOf("settings-default-effective").textContent.includes("pi"));
+await change(model, "");
+check("模型已移除也能单独恢复跟随 pi", writes.at(-1).defaultModel === null && model.value === "");
+fail = "invalid_settings";
+await change(level, "high");
+check("保存失败回滚并提示", level.value === "" && !level.disabled && status.textContent.includes("rejected") && state.defaultLevel === "low");
+fail = "operator_required";
+await change(model, "other/group/m1");
+check("无 operator 授权时只读", model.disabled && level.disabled && model.value === "" && status.textContent.includes("operator"));
+prefs = {};
+await panel.loadSessionDefaults();
+check("旧服务端无配置字段时不显示可写设置", elementOf("settings-session-defaults").hidden && !state.supportsSessionDefaults);
 
 console.log(failures === 0 ? "WEB-MODEL-SELECTION: OK" : `WEB-MODEL-SELECTION: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

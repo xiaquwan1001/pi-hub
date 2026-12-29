@@ -309,22 +309,22 @@ export async function ensureSession() {
   const body = { cwd };
   const pending = String(state.pendingModel ?? "").trim();
   if (pending) body.model = pending;
-  // 幂等键（dup-session-send-r1）：同一次草稿建会话（同 cwd+model）的并发/失败重试复用同一个 key。
-  const signature = `${cwd}\n${pending}`;
+  const pendingLevel = state.pendingLevel;
+  if (pendingLevel && state.supportsSessionDefaults) body.thinkingLevel = pendingLevel;
+  const signature = JSON.stringify([cwd, pending, pendingLevel]);
   if (!sessionCreateAttempt || sessionCreateAttempt.signature !== signature) {
     sessionCreateAttempt = { signature, key: newIdempotencyKey("web-create") };
   }
   body.clientRequestId = sessionCreateAttempt.key;
   const run = (async () => {
     const data = await api(endpointPath("sessions-create"), { method: "POST", body });
-    state.pendingModel = "";
-    const pendingLevel = state.pendingLevel;
-    state.pendingLevel = "";
-    if (pendingLevel) {
+    if (pendingLevel && !body.thinkingLevel) {
       await api(endpointPath("session-thinking-set", { id: data.session.id }), {
         method: "POST", body: { level: pendingLevel },
-      }).catch(() => {});
+      });
     }
+    state.pendingModel = "";
+    state.pendingLevel = "";
     sessionCreateAttempt = null;
     await openSession(data.session.id);
     return data.session.id;

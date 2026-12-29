@@ -8,7 +8,7 @@ pi-hub 的**协议契约目录**，位于 `pi-hub-server/packages/protocol/`（m
 当前契约（计数随契约变动，**以 `endpoints.json` 为准**；套件容器仓 `tools/readme-counts.mjs --check` 校验）：
 
 <!-- BEGIN generated:protocol-counts -->
-契约计数（以 `endpoints.json` 为准）：**94 个端点、40 个 SSE 事件、150 个错误码**，`protocolVersion = 1`。
+契约计数（以 `endpoints.json` 为准）：**95 个端点、40 个 SSE 事件、150 个错误码**，`protocolVersion = 1`。
 <!-- END generated:protocol-counts -->
 目录里还有 `fixtures/`：契约里每条事件 / 每个错误码 / 每个声明了字段面的端点的**共享负载样本**，
 三端单测直接喂它，不用各自编假帧。

@@ -250,6 +250,8 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 
 | 键 | 含义 | env 兼容 |
 |---|---|---|
+| `defaultModel` | 设置 → 新会话默认值：模型（`provider/id`） | 跟随 pi |
+| `defaultThinkingLevel` | 新会话思考强度（以模型支持的档位为准） | 跟随 pi |
 | `maxLive` | 同时存活会话上限（`0` = 不限；到上限先淘汰最久空闲的，淘汰不动回 `429 too_many_live`） | `PI_HUB_MAX_LIVE`（部署种子） |
 | `extraSessionDirs` | 额外会话库根（数组；`~` 展开、绝对路径、自动去重），**取并集**、运行时现读 | `PI_HUB_EXTRA_SESSION_DIRS` |
 | `updateCommand` | 手机端「更新服务端」实际执行的命令（默认 `npm i -g pi-hub-server@latest`） | `PI_HUB_UPDATE_CMD` |
@@ -264,6 +266,8 @@ pi-hub start                     # 同网段手机直接开 http://<主机地址
 GET  /v1/settings   → { settings:{maxLive}, effective:{value,source}, limits:{min:0,max:1000000}, live:{count,cap}, file, error }
 POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 ```
+
+网页和安卓薄壳的「设置 → 新会话默认值」由 operator 修改，所有客户端共享。输入栏的临时选择逐项优先，已有会话和续接不变。两项都能单独选「跟随 pi」恢复，不修改 pi 自身配置。
 
 `install --max-live N` 改的是**部署种子**（`hub.env`），`settings.json` 仍压它一头（`--max-live reset` 删回种子）。坏 JSON / 非法字段不会被静默覆盖
 （`status` 带 WARN，`POST` 回 400）。网页「设置」与手机 App「服务器运维」读同一份数据。

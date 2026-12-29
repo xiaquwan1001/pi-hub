@@ -8,6 +8,8 @@
       "medium",
       "high"
     ],
-    "model": "ustc-dsf"
+    "model": "ustc-dsf",
+    "defaultModel": null,
+    "defaultThinkingLevel": null
   }
 }

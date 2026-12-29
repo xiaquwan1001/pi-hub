@@ -97,7 +97,7 @@ import {
   parseNativeSlash,
   runNativeCommand,
 } from "./native-commands.mjs";
-import { MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
+import { isModelRef, isThinkingLevel, MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { readPiModelConfig, writePiGateway } from "./pi-config.mjs";
 import { deriveSessionState } from "./session-state.mjs";
 import { grantOpsClient, isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
@@ -424,21 +424,71 @@ async function hasSubagentSteerChannel(session) {
   return hasSubagentSteerCommand();
 }
 
-let thinkingCache = { at: 0, value: null };
-/** 默认（未开会话）时 pi 支持的推理强度，缓存 5 分钟。 */
-async function defaultThinking() {
-  if (Date.now() - thinkingCache.at < 5 * 60 * 1000 && thinkingCache.value) return thinkingCache.value;
-  const [state, levels] = await Promise.all([
-    rpcOnce("get_state", {}, { timeoutMs: 30000 }).catch(() => null),
-    rpcOnce("get_available_thinking_levels", {}, { timeoutMs: 30000 }).catch(() => null),
-  ]);
-  const value = {
-    level: state?.thinkingLevel ?? "medium",
-    levels: levels?.levels ?? ["off", "low", "medium", "high"],
-    model: state?.model?.id ?? null,
+/** 只用于真正的新会话。草稿逐项优先；没有覆盖时不传启动参数，让 pi 解析自身配置。 */
+function newSessionSelection(body = {}) {
+  const { defaultModel, defaultThinkingLevel } = readSettings();
+  if (body.thinkingLevel !== undefined && !isThinkingLevel(body.thinkingLevel)) {
+    throw new HttpError(400, "invalid thinkingLevel", "invalid_session");
+  }
+  return {
+    model: typeof body.model === "string" && body.model.trim() ? body.model : defaultModel,
+    thinkingLevel: body.thinkingLevel ?? defaultThinkingLevel,
   };
-  thinkingCache = { at: Date.now(), value };
+}
+
+let thinkingCache = null;
+/** 只缓存同一对覆盖值的 pi 探测，不缓存 settings.json。返回原始配置供面板区分「跟随」和同值覆盖。 */
+async function defaultThinking({ defaultModel, defaultThinkingLevel } = readSettings()) {
+  const cached = thinkingCache?.value;
+  if (cached && cached.defaultModel === defaultModel && cached.defaultThinkingLevel === defaultThinkingLevel &&
+      Date.now() - thinkingCache.at < 5 * 60 * 1000) return cached;
+  const opts = { timeoutMs: 30000, model: defaultModel, thinkingLevel: defaultThinkingLevel };
+  const [state, levels] = await Promise.all([
+    rpcOnce("get_state", {}, opts).catch(() => null),
+    rpcOnce("get_available_thinking_levels", {}, opts).catch(() => null),
+  ]);
+  const model = state?.model;
+  const probed = model?.provider && model.id ? `${model.provider}/${model.id}` : (model?.id ?? null);
+  // pi 的 --model 可以模糊匹配；模型被移除后，不把近似项误报为已生效，也不缓存它的档位。
+  const matches = !defaultModel || probed === defaultModel;
+  const available = matches ? levels?.levels?.filter(isThinkingLevel) : null;
+  const value = {
+    defaultModel, defaultThinkingLevel,
+    level: (matches ? state?.thinkingLevel : null) ?? defaultThinkingLevel ?? "medium",
+    levels: available?.length ? available : ["off", "low", "medium", "high"],
+    model: matches ? probed : null,
+  };
+  if (state && available?.length) thinkingCache = { at: Date.now(), value };
   return value;
+}
+
+async function saveSessionDefaults(body) {
+  const patch = {};
+  if (body?.defaultThinkingLevel !== undefined) {
+    if (body.defaultThinkingLevel !== null && !isThinkingLevel(body.defaultThinkingLevel)) {
+      throw new HttpError(400, "invalid defaultThinkingLevel", "invalid_settings");
+    }
+    patch.defaultThinkingLevel = body.defaultThinkingLevel;
+  }
+  if (body?.defaultModel !== undefined) {
+    if (body.defaultModel !== null) {
+      if (!isModelRef(body.defaultModel)) throw new HttpError(400, "expected provider/id", "invalid_settings");
+      const models = await listModels().catch((err) => {
+        throw new HttpError(503, `cannot list models: ${err.message}`, "models_unavailable");
+      });
+      if (!models.some(({ provider, id }) => `${provider}/${id}` === body.defaultModel)) {
+        throw new HttpError(400, "unknown defaultModel", "invalid_settings");
+      }
+    }
+    patch.defaultModel = body.defaultModel;
+  }
+  if (!Object.keys(patch).length) throw new HttpError(400, "session defaults required", "invalid_settings");
+  try {
+    saveSettings(patch);
+  } catch (err) {
+    throw new HttpError(400, err.message, "invalid_settings");
+  }
+  return defaultThinking();
 }
 
 const MAX_SESSIONS_LIMIT = 1000;
@@ -3733,7 +3783,7 @@ export function createHubServer({
             id,
             cwd: entry?.cwd ?? cwd,
             name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
-            model: !entry && typeof body.model === "string" ? body.model : null,
+            ...(resumeId ? { model: null } : newSessionSelection(body)),
             sessionFile: entry?.file ?? null,
             boot: wantBoot,
             extensions: sessionExtensions,
@@ -4337,7 +4387,7 @@ export function createHubServer({
                     const cwd = snap?.cwd;
                     if (!cwd) throw new HttpError(400, "当前会话没有工作区路径，无法新建会话", "cwd_missing");
                     if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
-                    const created = await registry.open({ id: randomUUID(), cwd, name: null, model: null, sessionFile: null });
+                    const created = await registry.open({ id: randomUUID(), cwd, name: null, ...newSessionSelection(), sessionFile: null });
                     invalidateSessionScan();
                     broadcastSessionAdded(created.snapshot().id, "create");
                     return { session: created.snapshot(), message: "已新建会话" };
@@ -4514,6 +4564,11 @@ export function createHubServer({
       // GET /v1/thinking  (未开会话时的默认推理强度 + 可选档位)
       if (method === "GET" && url.pathname === "/v1/thinking") {
         return json(res, 200, await defaultThinking());
+      }
+      if (method === "POST" && url.pathname === "/v1/settings/session-defaults") {
+        requireOperator(req, auth);
+        const body = await readJsonBody(req);
+        return json(res, 200, await saveSessionDefaults(body));
       }
 
       // GET|HEAD /v1/files?path=/abs/file&session=<id>[&download=1]

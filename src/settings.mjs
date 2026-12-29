@@ -129,9 +129,20 @@ export function normalizeMaxLive(value) {
   return value;
 }
 
+export function isThinkingLevel(value) {
+  return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value);
+}
+
+// 只拆首个斜杠：模型 id 本身可以包含 /。API 写入时还要与 pi 的模型表精确匹配。
+export function isModelRef(value) {
+  return typeof value === "string" && value.length <= 512 && /^[^/\s\x00-\x1f\x7f]+\/[^\s\x00-\x1f\x7f]+$/u.test(value);
+}
+
+const sessionDefaults = { defaultModel: isModelRef, defaultThinkingLevel: isThinkingLevel };
+
 /**
  * 读 settings.json。
- * @returns {{file:string, raw:object, maxLive:number|null, extraSessionDirs:string[], updateCommand:string|null, allowSelfUpdate:boolean|null, warnings:string[], error:string|null, corrupt:boolean}}
+ * @returns {{file:string, raw:object, maxLive:number|null, defaultModel:string|null, defaultThinkingLevel:string|null, extraSessionDirs:string[], updateCommand:string|null, allowSelfUpdate:boolean|null, warnings:string[], error:string|null, corrupt:boolean}}
  *   `error` 只描述文件层 + maxLive 的问题（老调用方按它报警）；`warnings` 是其余字段的非法项。不抛异常。
  */
 export function readSettings(configDir = defaultConfigDir()) {
@@ -140,6 +151,8 @@ export function readSettings(configDir = defaultConfigDir()) {
     file,
     raw: {},
     maxLive: null,
+    defaultModel: null,
+    defaultThinkingLevel: null,
     extraSessionDirs: [],
     updateCommand: null,
     allowSelfUpdate: null,
@@ -170,6 +183,11 @@ export function readSettings(configDir = defaultConfigDir()) {
     return out;
   }
   out.raw = parsed;
+  for (const [key, valid] of Object.entries(sessionDefaults)) {
+    if (parsed[key] == null) continue;
+    if (valid(parsed[key])) out[key] = parsed[key];
+    else out.warnings.push(`${file} 的 ${key} 非法，已忽略`);
+  }
   if (parsed.maxLive !== undefined) {
     const normalized = normalizeMaxLive(parsed.maxLive);
     if (normalized === null) {
@@ -371,7 +389,7 @@ export function resolveMaxLive({ env = process.env, configDir = defaultConfigDir
 
 /**
  * 写设置（浅合并：保留未知键，避免把未来版本的字段冲掉）。
- * @param {{maxLive?:number|string|null, extraSessionDirs?:string[]|null, updateCommand?:string|null, allowSelfUpdate?:boolean|null, resumeAfterRestart?:boolean|null}} patch
+ * @param {{maxLive?:number|string|null, defaultModel?:string|null, defaultThinkingLevel?:string|null, extraSessionDirs?:string[]|null, updateCommand?:string|null, allowSelfUpdate?:boolean|null, resumeAfterRestart?:boolean|null}} patch
  *   传 `null` = 删掉这一项（回落到 env/默认）
  * @returns {{file:string, raw:object, maxLive:number|null, warnings:string[], effective:{value:number,source:string}}}
  */
@@ -382,6 +400,12 @@ export function saveSettings(patch = {}, configDir = defaultConfigDir()) {
   // 只有「字段非法但结构还能读」时才允许就地改写。
   if (existing.corrupt) throw new Error(existing.error);
   const raw = { ...(existing.raw ?? {}) };
+  for (const [key, valid] of Object.entries(sessionDefaults)) {
+    if (!Object.hasOwn(patch, key)) continue;
+    if (patch[key] === null) delete raw[key];
+    else if (valid(patch[key])) raw[key] = patch[key];
+    else throw new Error(`invalid ${key}`);
+  }
   if (Object.prototype.hasOwnProperty.call(patch, "maxLive")) {
     if (patch.maxLive === null) {
       delete raw.maxLive;

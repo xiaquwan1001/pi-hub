@@ -399,6 +399,9 @@ const documentStub = {
   querySelectorAll: () => [],
   execCommand: () => false,
 };
+globalThis.Option = function Option(text, value) {
+  return Object.assign(new FakeEl("option"), { textContent: text, value });
+};
 globalThis.Element = FakeEl;
 globalThis.Node = FakeEl;
 globalThis.document = documentStub;

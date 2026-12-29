@@ -400,6 +400,8 @@ const pageSetup = async ({ cwd, sessionId, createId }) => {
     postBodies: [],
     prompts: 0,
     promptBodies: [],
+    defaults: { defaultModel: null, defaultThinkingLevel: null },
+    defaultsWrites: [],
     workspaceGets: 0,
   };
   if (!window.__stubInstalled) {
@@ -426,6 +428,20 @@ const pageSetup = async ({ cwd, sessionId, createId }) => {
         stub.workspaceGets += 1;
         if (stub.delayMs) await new Promise((r) => setTimeout(r, stub.delayMs));
         return realFetch(input, init);
+      }
+      if (method === "GET" && pathname === "/v1/admin/diagnostics") return Response.json({ operator: true });
+      if (method === "GET" && pathname === "/v1/models") {
+        return Response.json({ models: ["model-x", "model-y"].map((id) => ({ provider: "prov", id })) });
+      }
+      if ((method === "GET" && pathname === "/v1/thinking") || (method === "POST" && pathname === "/v1/settings/session-defaults")) {
+        const { defaults, defaultsWrites } = window.__stub;
+        if (method === "POST") {
+          const patch = parseBody();
+          defaultsWrites.push(patch);
+          Object.assign(defaults, patch);
+        }
+        return Response.json({ ...defaults, model: defaults.defaultModel ?? "prov/model-x",
+          level: defaults.defaultThinkingLevel ?? "low", levels: ["off", "low", "high"] });
       }
       // 建服务端会话（惰性：只有首次发送才会走到这里）
       if (method === "POST" && pathname === "/v1/sessions") {
@@ -1069,14 +1085,52 @@ line(
 // 关闭表单，别影响后面的发送测试
 await pg.run('(await import("/actions.js")).setNewSessionOpen(false); return 1;');
 
-// ---------------- L2：草稿里发第一条消息 → 恰好 1 次 POST /v1/sessions（带草稿 cwd + pendingModel）+ 1 次 prompt
+// 设置面板实际绑定：只写改动项，重新打开读回；不创建会话，也不把默认值当作草稿临时选择。
+const panelPrefs = JSON.parse(
+  await pg.run(`
+    const { state } = await import("/state.js");
+    const $ = (id) => document.getElementById(id);
+    const model = $("settings-default-model");
+    const level = $("settings-default-level");
+    const settled = async () => {
+      const until = performance.now() + 3000;
+      while ((model.disabled || level.disabled) && performance.now() < until) await new Promise((r) => setTimeout(r, 20));
+    };
+    $("btn-settings").click();
+    await settled();
+    const visible = model.getClientRects().length > 0 && level.getClientRects().length > 0;
+    for (const [select, value] of [[model, "prov/model-y"], [level, "high"]]) {
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+      await settled();
+    }
+    $("settings-close").click();
+    $("btn-settings").click();
+    await settled();
+    const saved = [model.value, level.value];
+    $("settings-close").click();
+    return JSON.stringify({ visible, saved, writes: window.__stub.defaultsWrites, posts: window.__stub.posts,
+      draft: [state.pendingModel, state.pendingLevel], effective: [state.defaultModel, state.defaultLevel] });
+  `),
+);
+line(
+  "[LAZY] 设置分别保存默认模型和强度，重开读回，草稿不受影响",
+  panelPrefs.visible && panelPrefs.posts === 0 && panelPrefs.draft.every((v) => v === "") &&
+    JSON.stringify(panelPrefs.writes) === '[{"defaultModel":"prov/model-y"},{"defaultThinkingLevel":"high"}]' &&
+    [panelPrefs.saved, panelPrefs.effective].every(([model, level]) => model === "prov/model-y" && level === "high"),
+  JSON.stringify(panelPrefs),
+);
+
+// ---------------- L2：草稿里发第一条消息 → 恰好 1 次 POST /v1/sessions（带草稿 cwd + 临时模型/档位）+ 1 次 prompt
 const modelPicked = JSON.parse(
   await pg.run(`
     const { state } = await import("/state.js");
     const select = document.getElementById("model-select");
-    select.append(new Option("prov/model-x", "prov/model-x"));
     select.value = "prov/model-x";
     select.dispatchEvent(new Event("change"));
+    const thinking = document.getElementById("thinking-select");
+    thinking.value = "off";
+    thinking.dispatchEvent(new Event("change"));
     await new Promise((r) => setTimeout(r, 50));
     return JSON.stringify({ pendingModel: state.pendingModel, sessionId: state.sessionId });
   `),
@@ -1118,6 +1172,7 @@ line(
   firstSend.posts === 1 &&
     firstSend.postBodies?.[0]?.cwd === WS_B &&
     firstSend.postBodies?.[0]?.model === "prov/model-x" &&
+    firstSend.postBodies?.[0]?.thinkingLevel === "off" &&
     firstSend.prompts === 1 &&
     firstSend.promptBodies?.[0]?.text === "草稿里的第一句" &&
     firstSend.pendingModel === "",
