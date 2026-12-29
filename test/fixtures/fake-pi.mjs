@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 假的 `pi --mode rpc`：只做 peek-mode 测试需要的两件事，绝不联网、不写会话文件。
+// 假的 `pi --mode rpc`：默认不联网、不写会话文件；仅改名测试显式传入临时日志，模拟 Pi 追加标题。
 //   1) 每被 spawn 一次就往 `$FAKE_PI_SPAWN_LOG` 追加一行 —— 这就是「有没有 spawn」的计数真源
 //      （比 registry 长度更硬：viewer 分支错误地 spawn 时长度可能已经被 evict 掉）；
 //   2) 按 pi 的 RPC 线格式（stdin `{id,type,…}` → stdout `{type:"response",id,success,data}`）回
@@ -21,7 +21,25 @@ if (spawnLog) fs.appendFileSync(spawnLog, `${process.pid}\n`);
 
 /** 各命令的假响应：形状与 pi 的最小可用子集一致（`LiveSession.start()` 只读这几个字段）。 */
 let model = process.env.FAKE_PI_MODEL_LOG ? { provider: "default", id: "group/model" } : null;
-function respond({ type, provider, modelId }) {
+let sessionName = null;
+// 与真实 Pi 续跑一致：读取上次标题，并在首次 get_state 前补写思考档位（不代表新消息）。
+if (process.env.FAKE_PI_RENAME_FILE) {
+  const file = process.env.FAKE_PI_RENAME_FILE;
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const entry = JSON.parse(line);
+    if (entry.type === "session_info") sessionName = entry.name;
+  }
+  fs.appendFileSync(file, JSON.stringify({ type: "thinking_level_change", thinkingLevel: "high" }) + "\n");
+}
+function appendName(name) {
+  if (!process.env.FAKE_PI_RENAME_FILE) return;
+  sessionName = name;
+  fs.appendFileSync(process.env.FAKE_PI_RENAME_FILE, JSON.stringify({ type: "session_info", name }) + "\n");
+}
+if (process.argv.includes("--name")) appendName(process.argv[process.argv.indexOf("--name") + 1]);
+function respond({ type, provider, modelId, name }) {
+  if (type === "set_session_name") appendName(name);
   if (process.env.FAKE_PI_MODEL_LOG) {
     if (type === "get_available_models") return { models: [model, { provider: "chosen", id: "group/model" }] };
     fs.appendFileSync(process.env.FAKE_PI_MODEL_LOG, JSON.stringify({ type, model }) + "\n");
@@ -33,7 +51,7 @@ function respond({ type, provider, modelId }) {
   }
   // `get_state().sessionFile` 的真实形状：**相对 pi 自己的 cwd**（`cwd/.pi/sessions/x.jsonl`）。
   // 需要覆盖「hub 把它当绝对路径用」的回归时用 `FAKE_PI_SESSION_FILE` 注入一个相对路径。
-  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model, messageCount: 0, isStreaming: false };
+  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName, model, messageCount: 0, isStreaming: false };
   if (type === "prompt" || type === "follow_up") return { disposition: "steer" };
   return {};
 }

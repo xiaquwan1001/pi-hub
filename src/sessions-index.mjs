@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SESSIONS_DIR, EXTRA_SESSION_DIRS } from "./config.mjs";
+import { sessionNameAt } from "./session-names.mjs";
 // 额外会话库根在**扫描时**合并：env（老 unit 兼容）∪ settings.json（运行时读）。
 // 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
 import { extraSessionDirs } from "./settings.mjs";
@@ -62,7 +63,7 @@ export function parentSessionIdOf(value) {
 }
 
 /**
- * 会话的「内容更新时间」（毫秒）：会话文件 mtime 与会话内容钟（`lastContentAt`）取较大者。
+ * 会话的「内容更新时间」（毫秒）：会话文件 mtime（排除纯改名追加）与会话内容钟（`lastContentAt`）取较大者。
  *
  * 为什么两个取最大：
  * - 会话文件 mtime 与 `/v1/sessions` 磁盘行 `updatedAt` 同源，是真实内容落盘时间（旧会话续跑/attach
@@ -79,7 +80,8 @@ export function contentUpdatedAtMs(sessionFile, lastContentAt) {
   let mtimeMs = 0;
   if (sessionFile) {
     try {
-      mtimeMs = fs.statSync(sessionFile).mtimeMs;
+      const stat = fs.statSync(sessionFile);
+      mtimeMs = sessionNameAt(sessionFile, stat)?.updatedAtMs ?? stat.mtimeMs;
     } catch {
       mtimeMs = 0;
     }
@@ -193,7 +195,7 @@ function parseHead(text) {
     } else if (rec.type === "thinking_level_change") {
       if (typeof rec.thinkingLevel === "string" && rec.thinkingLevel) meta.thinkingLevel = rec.thinkingLevel;
     } else if (rec.type === "session_info") {
-      if (rec.name) meta.name = rec.name;
+      if (typeof rec.name === "string") meta.name = rec.name.trim() || null;
     } else if (rec.type === "message") {
       const role = rec.message?.role;
       if (role !== "user") {
@@ -266,27 +268,29 @@ function statusOfMessage(message) {
  * 坏行/半行（并发写入被截断）跳过；空会话（没有 message）⇒ `done`。
  * 截断窗口里一条完整 message 都没找到（最后一条记录本身超过窗口）⇒ `null`，调用方换大窗口重试。
  * @param {{text:string, truncated:boolean}} tail `readTail` 的结果
- * @returns {"done"|"aborted"|"error"|null}
+ * 顺便逆查最新 session_info（可能早于最后一条消息，空名表示清除）。
  */
-function parseTailStatus(tail) {
+function parseTail(tail) {
+  let name, status;
   const lines = tail.text.split("\n");
   // 尾部 64KB 从行中间切进来时，第一行必然不完整，丢掉（与 readHistory 丢弃半行同口径）。
   if (tail.truncated) lines.shift();
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();
-    if (!line) continue;
+    if (!line || (status && !line.includes('"session_info"'))) continue;
     let rec;
     try {
       rec = JSON.parse(line);
     } catch {
       continue;
     }
-    if (rec?.type !== "message" || !rec.message) continue;
-    return statusOfMessage(rec.message);
+    if (name === undefined && rec?.type === "session_info" && typeof rec.name === "string") name = rec.name.trim() || null;
+    if (!status && rec?.type === "message" && rec.message) status = statusOfMessage(rec.message);
+    if (status && name !== undefined) break;
   }
   // 窗口被截断却一行 message 都没解析出来（最后一条记录 >窗口）：不知道就说不知道，
   // 别把 aborted/error 画成 done（R2 用 100KB 尾记录复现过）。
-  return tail.truncated ? null : "done";
+  return { name, status: status ?? (tail.truncated ? null : "done") };
 }
 
 function readFileMeta(file, stat) {
@@ -300,7 +304,7 @@ function readFileMeta(file, stat) {
     if (!meta.preview) {
       const big = parseHead(readHead(file, HEAD_RETRY_BYTES));
       if (big.preview) meta.preview = big.preview;
-      if (!meta.name && big.name) meta.name = big.name;
+      meta.name = big.name;
       if (!meta.id && big.id) meta.id = big.id;
       if (!meta.cwd && big.cwd) meta.cwd = big.cwd;
       if (!meta.model && big.model) meta.model = big.model;
@@ -310,9 +314,10 @@ function readFileMeta(file, stat) {
       if (big.hasMessage) meta.hasMessage = true;
     }
     // 先 64KB，未命中再 1MB；两次都没有完整 message 行才退回 done（空会话/超长单条记录）。
-    meta.lastStatus = parseTailStatus(readTail(file, stat.size, TAIL_BYTES))
-      ?? parseTailStatus(readTail(file, stat.size, TAIL_RETRY_BYTES))
-      ?? "done";
+    let tail = parseTail(readTail(file, stat.size, TAIL_BYTES));
+    if (!tail.status) tail = parseTail(readTail(file, stat.size, TAIL_RETRY_BYTES));
+    meta.lastStatus = tail.status ?? "done";
+    if (tail.name !== undefined) meta.name = tail.name;
   } catch {
     // 忽略损坏/被并发重写的文件
   }
@@ -450,6 +455,11 @@ function scanSessions(force = false) {
       }
       seenFiles.add(file);
       const meta = readFileMeta(file, stat);
+      const id = meta.id ?? fallbackName.replace(/\.jsonl$/, "").split("_").pop();
+      const checkpoint = sessionNameAt(file, stat);
+      const renamed = checkpoint?.id === id;
+      const name = renamed ? checkpoint.name : meta.name;
+      const updatedAtMs = renamed ? checkpoint.updatedAtMs : stat.mtimeMs;
       if (meta.cwd) cwds.add(meta.cwd);
       // 同一次扫描里一个 cwd 只 stat 一次（大量会话共享工作区）。
       let cwdExists = true;
@@ -458,22 +468,22 @@ function scanSessions(force = false) {
         cwdExists = existsCache.get(meta.cwd);
       }
       entries.push({
-        id: meta.id ?? fallbackName.replace(/\.jsonl$/, "").split("_").pop(),
+        id,
         cwd: meta.cwd,
         // false = 会话头里的 cwd 已不存在（已移动/已删除的旧工作区）：客户端据此不把它当搜索命中/不列组
         cwdExists,
-        name: meta.name,
+        name,
         preview: meta.preview,
         model: meta.model,
         createdAt: meta.createdAt,
         // 空会话（没有 message 记录、也没命名）：客户端 `hide_empty=1` 时隐藏
-        empty: isEmptyMeta(meta),
+        empty: isEmptyMeta({ hasMessage: meta.hasMessage, name }),
         // 行尾三态图标（进行中/完成未读/异常退出）只有 live 行能判「进行中」，磁盘行看文件尾部。
         lastStatus: meta.lastStatus ?? "done",
         // 会话头 `parentSession` 解析出的父会话 id（pi 原生派生；没有/坏值 = null）
         parentSessionId: meta.parentSessionId ?? null,
-        updatedAt: new Date(stat.mtimeMs).toISOString(),
-        updatedAtMs: stat.mtimeMs,
+        updatedAt: new Date(updatedAtMs).toISOString(),
+        updatedAtMs,
         file,
         size: stat.size,
         projectDir,

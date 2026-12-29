@@ -365,6 +365,7 @@ for (const [name, method, url, body] of [
   ["abort（stop）", "POST", `/v1/sessions/${CHILD}/abort`, {}],
   ["queue/clear", "POST", `/v1/sessions/${CHILD}/queue/clear`, {}],
   ["compact", "POST", `/v1/sessions/${CHILD}/compact`, {}],
+  ["rename", "POST", `/v1/sessions/${CHILD}/name`, { name: "read-only" }],
   ["DELETE（stop/delete）", "DELETE", `/v1/sessions/${CHILD}?delete=1`, undefined],
   ["resume（POST /v1/sessions {id}）", "POST", "/v1/sessions", { id: CHILD, cwd: PROJECT }],
 ]) {

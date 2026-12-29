@@ -421,6 +421,7 @@ case "$MODE" in
     # Q7 三例 operator 门、web 面板降级与只读断言 + 2 类门禁阴控（放宽 requireOperator / requireAdminRead）必红
     run_step "ops-panel-readonly" 240 node "$HUB/test/ops-panel-readonly.mjs"
     # 会话不活跃标记（dispatch-r12 §1.1）：端点/持久化/行字段/清标记/planResume + 4 类坏样本
+    run_step "session-rename" 300 node "$HUB/test/session-rename.mjs"
     run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
     run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
