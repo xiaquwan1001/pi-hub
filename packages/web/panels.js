@@ -152,8 +152,13 @@ function renderSettingsExtras() {
   for (const row of settingsChoiceRows()) {
     const chips = settingsGroup(host, row.labelKey);
     const current = row.normalize(store(row.storeKey));
-    buildChips(chips, localizedChoices(row.choices.map((v) => [v]), row.labelKeys), current, (value) => {
+    const choices = row.labelKeys ? localizedChoices(row.choices.map((v) => [v]), row.labelKeys) : row.choices.map((v) => [v, v]);
+    buildChips(chips, choices, current, (value) => {
       const next = row.normalize(value); store(row.storeKey, next);
+      if (row.id === "previewHours" || row.id === "previewLimit") {
+        state.expandedGroups = new Map();
+        renderDrawer();
+      }
       if (row.id === "cacheEnabled" && next === "0") { const n = clearHistoryCaches(); toast(n ? t("settings.cacheCleared", { count: n }) : t("settings.cacheNothing")); }
       if (row.id === "unreadCleanupDays") { state.readAt = pruneReadAt(state.readAt, Date.now(), Number(next)); store(STORE_KEYS.readAt, JSON.stringify(state.readAt)); renderDrawer(); }
       renderSettings();

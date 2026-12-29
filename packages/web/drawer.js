@@ -5,7 +5,7 @@ import {
   lineageChildRestText, lineageCrumbs, newRowBadge, normalizeWorkspacePath, newestUnreadIdsByWorkspace, commitRecentActivity,
   notifyTagOf, sessionBadgeText, sessionIndicator, shortSessionId,
   sortWorkspaceGroups, toggleCollapsedGroup,
-  touchRecentWorkspace, workspaceHeader, workspacePreviewLimit, workspaceSortLabel, workspaceSortModeOf,
+  touchRecentWorkspace, workspaceHeader, workspaceSortLabel, workspaceSortModeOf,
 } from "./model.js";
 import {
   commitWorkspaceDisplayOrder,
@@ -19,18 +19,19 @@ import {
   workspaceDisplayOrderTab,
 } from "./drawer-order.js";
 import {
-  hasOlderWorkspaces,
+  WORKSPACE_PAGE_SIZE,
   inactiveSectionTitle,
   inactiveWorkspaceGroups,
   initialWorkspaceOrder,
   serializeWorkspaceOrder,
   workspaceHitGroups,
   workspaceIsInactive,
-  workspaceOlderLabel,
   workspaceOnlyGroups,
   workspaceHotZone,
 } from "./workspaces.js";
-import { groupHasOlderSessions, groupOlderLabel, groupPageOf, olderBannerVisible } from "./model-view.js";
+import { groupHasOlderSessions, groupOlderLabel, groupPageOf, SESSION_EXPAND_STEP, sessionPreview } from "./model-view.js";
+import { normalizePreviewHours, normalizePreviewLimit, SETTINGS_STORE_KEYS } from "./model-settings.js";
+import { observeResize } from "./platform-observe.js";
 import { decorateSessionRow } from "./selection-view.js";
 import { pinnedFirst } from "./pins.js";
 import { ALL_GROUP_TAB, effectiveGroupTab, groupOfWorkspace, workspaceInGroupTab } from "./workspace-groups.js";
@@ -231,6 +232,8 @@ export function bindDrawerList() {
   addEventListener("pointerup", releasePointerPress, true);
   addEventListener("pointercancel", releasePointerPress, true);
   $("session-list").addEventListener("click", onSessionListClick);
+  $("session-list").addEventListener("scroll", scheduleWorkspacePage, { passive: true });
+  observeResize($("session-list"), scheduleWorkspacePage);
   bindLongPress($("session-list"), ".session-item, .group-title", onListLongPress, {
     enabled: (target) => !(target?.closest?.(".session-item") && state.sessionSelection),
   });
@@ -262,11 +265,10 @@ function onSessionListClick(event) {
   }
   const all = target.closest(".show-all");
   if (all) {
-    // dispatch-r11 W2：组内「加载更早会话」由 sessions.js#bindSessions 的组内委托发 cwd 分页请求
+    // 缓存不足由 sessions.js 的组内委托按差额补拉。
     if (all.classList.contains("group-older")) return;
     const cwd = all.dataset.cwd ?? "";
-    state.expandedGroups.add(cwd);
-    // 工作区展开（显示全部）也属于展开折叠触发点：只重排该组会话。
+    state.expandedGroups.set(cwd, Number(all.dataset.target));
     invalidateInteractionOrder({ sessionPath: cwd });
     renderDrawer();
     return;
@@ -295,6 +297,22 @@ function releasePointerPress() {
   renderDeferred = false;
   setTimeout(renderDrawer, 0);
 }
+// 列表每次重建，帧回调只读最新一轮的边界；首屏不满、容器变高也继续分页。
+let nextWorkspacePage = null;
+let pageCheckPending = false;
+function scheduleWorkspacePage() {
+  if (!nextWorkspacePage || pageCheckPending) return;
+  pageCheckPending = true;
+  requestAnimationFrame(() => {
+    pageCheckPending = false;
+    if (!nextWorkspacePage) return;
+    const { list, end, limit } = nextWorkspacePage;
+    if (!list.clientHeight || end.getBoundingClientRect().top > list.getBoundingClientRect().bottom + 100) return;
+    nextWorkspacePage = null;
+    state.workspaceLimit = limit;
+    renderDrawer();
+  });
+}
 /** 抽屉「已标记不活跃」折叠段的本屏展开态：默认收起，不写长期 prefs；搜索非空时强制展开。 */
 let inactiveSectionExpanded = false;
 export function renderDrawer() {
@@ -304,6 +322,8 @@ export function renderDrawer() {
   }
   renderDeferred = false;
   const list = $("session-list");
+  const scrollTop = list.scrollTop;
+  nextWorkspacePage = null;
   list.textContent = "";
   const needle = state.search.trim().toLowerCase();
   // 命中判据只有一份（`searchRowMatches`）：补拉页的「新增命中」计数必须与这里同口径。
@@ -400,21 +420,17 @@ export function renderDrawer() {
   // web-group-ux-r2 §3⑤：自定义组 tab 内的可见集合（active + inactive，热区截断前）为 0 ⇒ 空组引导卡。
   const currentCustomGroup = groupTab !== ALL_GROUP_TAB ? (state.workspaceGroups.find((g) => g.id === groupTab) ?? null) : null;
   const tabMatchedCount = activeGroups.length + inactiveTotal;
-  // subagent-hotzone-fix-r1：一级热区与当前排序同源（不再用独立 lastUsedAt 切片删当前排序在前的工作区）——
-  // 可见 = 当前排序 activeGroups 前 limit 条 ∪ 当日活跃（live>0 / lastUsedAt 同日）∪ activePath；
-  // 其余收进一级「加载更早工作区」横幅后面。搜索态不截断。
+  // 热区含排序前缀以外的今日活跃/当前组。只按当前 tab 确实隐藏的组续页。
+  const nowMs = Date.now();
+  const hours = Number(normalizePreviewHours(store(SETTINGS_STORE_KEYS.previewHours)));
+  const preview = {
+    searching, sessionId: state.sessionId, streaming: state.streaming,
+    cutoff: hours ? nowMs - hours * 3_600_000 : 0,
+    limit: Number(normalizePreviewLimit(store(SETTINGS_STORE_KEYS.previewLimit))),
+  };
   const workspaceHot = searching
-    ? { visible: activeGroups, hidden: [], dormantHidden: [] }
-    : workspaceHotZone(activeGroups, state.workspaceLimit, { nowMs: Date.now(), activePath });
-  const hiddenWorkspacePaths = new Set(workspaceHot.hidden.map((group) => normalizeWorkspacePath(group.path)));
-  if (!searching && hiddenWorkspacePaths.size) {
-    activeGroups = activeGroups.filter((group) => !hiddenWorkspacePaths.has(group.path));
-  }
-  const dormantHiddenCount = workspaceHot.dormantHidden.length;
-  const hasMoreWorkspaces =
-    !searching &&
-    (workspaceHot.hidden.length > 0 ||
-      hasOlderWorkspaces(state.workspaceTotal, workspaceHot.visible.length + inactiveTotal, state.workspaceTruncated));
+    ? { visible: activeGroups, hidden: [] }
+    : workspaceHotZone(activeGroups, state.workspaceLimit, { nowMs, activePath });
   // dispatch-r11 D4：读 `state.sessionTruncated` 接入 hasMore 判据（组内没有服务端计数时的回落）。
   const sessionHasOlder = hasOlderSessions(state.sessionTotal, state.sessions.length, state.sessionTruncated);
   const emptyGroup = !searching && currentCustomGroup && tabMatchedCount === 0;
@@ -529,17 +545,10 @@ export function renderDrawer() {
       renderDrawer();
     });
     host.append(rows);
-    // 预览分档（W1）：`total` 用本地 rows.length（本组实际能显示的行），与服务端的组头总数不是一个口径；
-    // active = 当前会话就在这一组（「未分类」组永远不是 active，对齐安卓 `isNotBlank()` 短路）。
-    const active = Boolean(group.cwd) && group.cwd === activePath;
-    const limit = state.expandedGroups.has(group.cwd)
-      ? Infinity
-      : workspacePreviewLimit(group.rows.length, active);
-    const truncated = !searching && group.rows.length > limit;
-    // dispatch-r11 W2：有服务端更早一页时，组尾入口走 `loadSessions({ older: true, cwd })`（组内分页）；
-    // 只剩本地预览截断（服务端已全载入）才退回纯客户端展开。
-    const groupOlder = !searching && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder });
-    const shown = truncated ? group.rows.slice(0, limit) : group.rows;
+    const shown = sessionPreview(group.rows, preview, state.expandedGroups.get(group.cwd));
+    const target = shown.length + SESSION_EXPAND_STEP;
+    const missing = Math.max(0, target - group.rows.length);
+    const groupOlder = !searching && (page.loading || (missing > 0 && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder })));
     // 绿点口径 = 每工作区最新一条已完成未读（安卓 `newestIdsByWorkspace`）；按**整组**算，
     // 折叠预览截断后不会把「最新那条」换成更旧的未读行。
     const unreadIds = newestUnreadIdsByWorkspace([group], {
@@ -603,23 +612,26 @@ export function renderDrawer() {
       rows.append(item);
     }
 
-    if (groupOlder || truncated) {
-      // 组尾入口：有更早一页 = 「加载更早会话（x/y）」（服务端 cwd 分页，加载中置灰）；
-      // 否则被预览截断 = 「显示全部 N 个会话」（纯客户端展开本组，内存态）。
+    if (!searching && (groupOlder || shown.length < group.rows.length)) {
       const all = document.createElement("button");
       all.type = "button";
       all.className = groupOlder ? "show-all group-older" : "show-all";
       all.dataset.cwd = group.cwd;
-      all.disabled = groupOlder && page.loading;
-      all.textContent = groupOlder
-        ? page.loading
-          ? t("common.loading")
-          : groupOlderLabel(group.rows.length, groupServiceTotal)
-        : t("drawer.showAll", { count: group.rows.length });
+      all.dataset.target = String(target);
+      if (groupOlder) all.dataset.missing = String(missing);
+      all.disabled = page.loading;
+      all.textContent = page.loading ? t("common.loading") : groupOlderLabel(shown.length, groupServiceTotal);
       rows.append(all);
     }
   };
-  for (const group of activeGroups) renderGroup(group, list);
+  for (const group of workspaceHot.visible) renderGroup(group, list);
+  if (workspaceHot.hidden.length) {
+    const end = document.createElement("div");
+    end.className = "workspace-page-end";
+    list.append(end);
+    const limit = activeGroups.indexOf(workspaceHot.hidden[0]) + WORKSPACE_PAGE_SIZE;
+    nextWorkspacePage = { list, end, limit };
+  }
   if (inactiveTotal) {
     // 默认收起（本屏态，不写 localStorage）；搜索非空时强制展开且可被搜到（契约 A）。
     const expanded = searching || inactiveSectionExpanded;
@@ -655,21 +667,8 @@ export function renderDrawer() {
   if (!searching) state.workspaceOrder = visiblePaths;
   if (!searching) store(STORE_KEYS.workspaceOrder, serializeWorkspaceOrder(visiblePaths));
 
-  // 一级横幅：dispatch-r11 D2/W2 —— 改语义为「加载更早工作区（不活跃 N 个）」（会话翻页已下沉到组内）。
-  // 隐藏单位仍是整行 `#load-older-row`（右侧 ×）；`dismissed` 只在显式刷新与搜索词变化时清（D3）。
-  const older = $("btn-load-older");
-  if (older) {
-    const row = $("load-older-row");
-    const visible = olderBannerVisible({
-      hasMore: hasMoreWorkspaces,
-      loading: false,
-      dismissed: state.olderBannerDismissed,
-      searching,
-    });
-    if (row) row.hidden = !visible;
-    older.disabled = false;
-    older.textContent = workspaceOlderLabel(dormantHiddenCount);
-  }
+  if (scrollTop) list.scrollTop = scrollTop;
+  scheduleWorkspacePage();
   // 行集变了 ⇒ 面包屑可能补齐了更上层祖先（父会话行刚载入）
   renderSessionCrumbs();
 }

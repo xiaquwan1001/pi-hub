@@ -352,6 +352,7 @@
            未归属工作区只出现在「全部」，不显示「未分组」chip；内容由 drawer.js#renderGroupTabs 重画，
            点击由 sessions.js 委托（新建 = 只开新建表单；再次点当前组 = 打开管理）。搜索态整体隐藏（G4）。 -->
       <div id="workspace-group-tabs" class="group-tabs" role="tablist" data-i18n-attr="aria-label:drawer.groupTabsAria"></div>
+      <!-- intent:I-6 -->
       <div id="session-list" class="session-list"></div>
       <!-- 会话多选工具条（D11，dispatch-r14 W-MULTI）：无选中项时整条隐藏（selection.js#syncSelectionUi）。
            已选 N / 全选（当前组）/ 取消 / 生成分享内容 / 删除选中（弹确认）；按钮都有文案（非纯图标）。
@@ -362,18 +363,6 @@
         <button id="btn-session-select-cancel" class="btn selection-btn" type="button" data-i18n="common.cancel"></button>
         <button id="btn-session-share-selected" class="btn primary selection-btn" type="button" disabled data-i18n="selection.buildShare"></button>
         <button id="btn-session-delete-selected" class="btn danger selection-btn" type="button" disabled data-i18n="selection.deleteSelected"></button>
-      </div>
-      <!-- 抽屉底部只剩一级工作区分页入口（dispatch-r12 U3：新建会话表单已搬到顶部 `#global-settings`）。 -->
-      <div class="drawer-foot">
-        <!-- 一级工作区分页入口（dispatch-r11 D2/W2）：文案由 drawer.js 写 `加载更早工作区（不活跃 N 个）`，
-             会话翻页已下沉到每个工作区组内（组尾「加载更早会话（x/y）」）。
-             dispatch-r9 R1：整行 `#load-older-row` 是隐藏单位，右侧 × 只隐藏**本次页面**的提示行。 -->
-        <!-- intent:I-6 -->
-        <div id="load-older-row" class="load-older-row" hidden>
-          <button id="btn-load-older" class="load-older" type="button" data-i18n="drawer.loadOlder"></button>
-          <button id="btn-load-older-close" class="load-older-close" type="button"
-                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose">×</button>
-        </div>
       </div>
     </aside>
     <div id="scrim" class="scrim" hidden></div>

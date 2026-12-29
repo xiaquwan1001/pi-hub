@@ -3314,7 +3314,7 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   background: var(--bg-raise);
 }
 
-/* 被截断的组尾部「显示全部 N 个会话」（W1）：与安卓 ShowAllSessionsRow 同一位置语义 */
+/* 按组展开更多会话（本地缓存与服务端分页共用入口）。 */
 .show-all {
   width: 100%;
   text-align: left;
@@ -3333,7 +3333,7 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   background: var(--bg-raise);
 }
 
-/* dispatch-r11 W2：组内「加载更早会话（x/y）」加载中置灰（与 .show-all 同一位置样式） */
+/* 补拉会话时禁用重复点击。 */
 .group-older:disabled {
   cursor: default;
   opacity: 0.7;
@@ -3490,70 +3490,8 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   font-weight: 600;
 }
 
-.drawer-foot {
-  flex: none;
-}
-
-/* 会话列表分页：被截断时抽屉底部的「加载更早」行（dispatch-r9 R1：整行可关，
-   隐藏单位是 `#load-older-row` 而不是按钮本身）。
-   dispatch-r12 U3：新建会话表单搬去顶部后 drawer-foot 只剩这一行 ⇒ 分隔线从 .drawer-foot 落到行本身，
-   隐藏时不再留一条空线。 */
-.load-older-row {
-  display: flex;
-  align-items: stretch;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-
-.load-older-row[hidden] {
-  display: none;
-}
-
-.load-older {
-  flex: 1;
-  min-width: 0;
-  display: block;
-  border: none;
-  background: transparent;
-  color: var(--fg-dim);
-  padding: 10px 14px;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.load-older:hover:not(:disabled) {
-  background: var(--bg-soft);
-  color: var(--fg);
-}
-
-.load-older:disabled {
-  cursor: default;
-  opacity: 0.7;
-}
-
-.load-older[hidden] {
-  display: none;
-}
-
-/* 关闭按钮 ×：只隐藏本次页面的提示行（不取消数据、不阻挡后续翻页） */
-.load-older-close {
-  flex: none;
-  width: 34px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--fg-dim);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.load-older-close:hover,
-.load-older-close:focus-visible {
-  background: var(--bg-soft);
-  color: var(--fg);
+.workspace-page-end {
+  height: 1px;
 }
 
 /* dispatch-r12 U3 / web-group-ux-r2 D1：抽屉一级主操作 = 单按钮「＋ 新建会话」（无下拉箭头/下拉语义）。 */
@@ -4088,8 +4026,7 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   body.sidebar-collapsed .drawer-head,
   body.sidebar-collapsed .global-settings,
   body.sidebar-collapsed .workspace-sort-row,
-  body.sidebar-collapsed .session-list,
-  body.sidebar-collapsed .drawer-foot {
+  body.sidebar-collapsed .session-list {
     display: none;
   }
 

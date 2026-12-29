@@ -15,7 +15,7 @@
  *      经生产 `historyToItems` → `appendItemEl` 落地后**只出一个 `.process-group`**、
  *      默认闭合、真点组头后展开且 2 张工具卡可见、**重贴一帧（`patchItem`）不重建组/块节点且不丢
  *      `touched` 与用户展开态**、`applyProcessFolded(true)` 后重闭合。
- *   5. 运行态场景 B（r9 R1 欠债）：`#load-older-row` 置可见 → 真点 `#btn-load-older-close` ⇒ 整行 hidden。
+ *   5. 运行态场景 B：抽屉内无手动工作区分页栏。
  *   6. 运行态场景 F（web-attachments-r1 A2/A3/A4/A5）：带 2 个附件（1 图 + 1 txt）的 user 消息经生产链路
  *      落地后正文不含 `[附件]`、`.attachment-card` = 2、图片卡里 `<img>` 真加载（`naturalWidth > 0`）、
  *      点 txt 卡 ⇒ 右侧面板出现且**真读到**夹具内容、点图片卡 ⇒ 全屏查看器、`Esc` 后消失、
@@ -325,7 +325,7 @@ function judge(obs) {
 // 为什么必须是真 DOM：过程组的全部判据都是「展开/收起之后屏幕上是什么」，静态断言只能钉接线。
 // 而且**不许在测试里自己画 DOM 断言自己**：下面每一步调的都是生产函数
 // （`historyToItems` 造 item、`appendItemEl` 落地、`applyProcessFolded` 改折叠态，
-// `#btn-load-older-close` 的监听器由 `sessions.js#bindSessions` 在 boot 时接上）。
+// 会话列表的点击委托由 `sessions.js#bindSessions` 在 boot 时接上）。
 /**
  * 页面内取「应用真正加载过的模块 URL」。模块实例必须与页面用的是同一份：`?v=` 不同就是另一个
  * 模块实例，其中 `messages.js` 的 `link()` 注入没执行过，`appendItemEl` 会直接抛。
@@ -453,17 +453,10 @@ const SCENARIO_A_FOLD_ALL = `(async () => {
   };
 })()`;
 
-/** 场景 B（R1 欠债）：`#load-older-row` 置可见后真点 `#btn-load-older-close` ⇒ 整行 hidden。 */
-const SCENARIO_B_CLOSE_OLDER = `(() => {
-  const row = document.getElementById("load-older-row");
-  const close = document.getElementById("btn-load-older-close");
-  if (!row || !close) return { present: false };
-  row.hidden = false;
-  const beforeVisible = !row.hidden;
-  close.click();
-  const stillOlderButton = document.getElementById("btn-load-older");
-  return { present: true, beforeVisible, hidden: row.hidden === true, buttonSurvives: Boolean(stillOlderButton) };
-})()`;
+const SCENARIO_B_NO_FOOTER = `(() => ({
+  list: Boolean(document.querySelector("#drawer #session-list")),
+  footer: Boolean(document.querySelector(".drawer-foot, #load-older-row, #btn-load-older, #btn-load-older-close")),
+}))()`;
 
 /** 场景 A-5：运行中（`item.streaming`）⇒ 新组默认展开、组头 `过程 · 思考中…`（还没轮到工具）。 */
 const SCENARIO_A_LIVE = `(async () => {
@@ -2572,8 +2565,8 @@ const SCENARIO_K_DRAWER = `(async () => {
     { path: "/w/sleep-empty", name: "sleep-empty", sessions: 1, live: 0, lastUsedAt: null, inactive: true },
   ];
   state.sessions = [
-    { id: "k-s1", cwd: "/w/active", name: "活跃会话", preview: "hi", updatedAt: "2026-12-15T00:00:00Z" },
-    { id: "k-s2", cwd: "/w/sleep", name: "不活跃会话", preview: "sleep", updatedAt: "2026-12-14T00:00:00Z" },
+    { id: "k-s1", cwd: "/w/active", name: "活跃会话", preview: "hi", updatedAt: new Date(Date.now() - 0).toISOString() },
+    { id: "k-s2", cwd: "/w/sleep", name: "不活跃会话", preview: "sleep", updatedAt: new Date(Date.now() - 60000).toISOString() },
   ];
   state.sessionId = null;
   state.search = "";
@@ -2617,7 +2610,7 @@ const SCENARIO_K_DRAWER = `(async () => {
 
 const K_STEPS = [SCENARIO_K_DRAWER];
 
-// ------------------------------------------------- 场景 L（dispatch-r11 W2：组内分页 + 一级工作区横幅）
+// ------------------------------------------------- 场景 L（接近列表尾部自动分页 + 每组预览与补拉）
 const SCENARIO_L_W2_DRAWER = `(async () => {
   ${MODULE_URL_HELPER}
   const drawer = await import(modUrl("drawer.js"));
@@ -2628,13 +2621,11 @@ const SCENARIO_L_W2_DRAWER = `(async () => {
   state.sessionId = null;
   state.workspaceSortMode = "recent";
   state.workspaceLimit = 2;
-  state.workspaceTotal = 12;
-  state.workspaceTruncated = false;
-  state.olderBannerDismissed = false;
   state.groupPages = {};
-  state.expandedGroups = new Set();
+  state.collapsedGroups = [];
+  state.expandedGroups = new Map();
   state.workspaces = [
-    { path: "/w/r1", name: "r1", sessions: 21, live: 0, lastUsedAt: iso(0.04), inactive: false },
+    { path: "/w/r1", name: "r1", sessions: 13, live: 0, lastUsedAt: iso(0.04), inactive: false },
     { path: "/w/r2", name: "r2", sessions: 1, live: 0, lastUsedAt: iso(2), inactive: false },
     ...Array.from({ length: 10 }, (_, i) => ({
       path: "/w/old" + i, name: "old" + i, sessions: 1, live: 0, lastUsedAt: iso(10 + i * 3), inactive: false,
@@ -2644,27 +2635,106 @@ const SCENARIO_L_W2_DRAWER = `(async () => {
     { id: "l-1", cwd: "/w/r1", name: "s1", preview: "p1", updatedAt: iso(0.04) },
     { id: "l-2", cwd: "/w/r1", name: "s2", preview: "p2", updatedAt: iso(0.06) },
     { id: "l-3", cwd: "/w/r1", name: "s3", preview: "p3", updatedAt: iso(0.08) },
+    { id: "l-4", cwd: "/w/r1", name: "s4", updatedAt: iso(1) },
+    { id: "l-5", cwd: "/w/r1", name: "s5", updatedAt: iso(2) },
   ];
-  drawer.renderDrawer();
-  const list1 = document.getElementById("session-list");
-  const row1 = document.getElementById("load-older-row");
-  const btn1 = document.getElementById("btn-load-older");
-  const visibleGroups1 = [...list1.querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd);
-  const label1 = btn1.textContent;
-  const bannerVisible1 = row1.hidden === false;
-  const groupBtn = [...list1.querySelectorAll(".group-older")].map((b) => b.textContent);
-  state.groupPages = { "/w/r1": { total: 21, cursor: null, truncated: false, loading: true } };
-  drawer.renderDrawer();
-  const loadingBtn = list1.querySelector('.group-older[data-cwd="/w/r1"]');
-  const loadingText = loadingBtn?.textContent ?? "";
-  const loadingDisabled = loadingBtn?.disabled === true;
-  state.groupPages = {};
-  btn1.click();
-  const visibleGroups2 = [...document.getElementById("session-list").querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd);
-  const label2 = document.getElementById("btn-load-older").textContent;
-  document.getElementById("btn-load-older").click();
-  const row3Hidden = document.getElementById("load-older-row").hidden === true;
-  return { __l: "w2", bannerVisible1, label1, visibleGroups1, groupBtn, loadingText, loadingDisabled, visibleGroups2, label2, row3Hidden };
+  const { renderSettings } = await import(modUrl("panels.js"));
+  const drawerEl = document.getElementById("drawer"), list = document.getElementById("session-list");
+  const orig = { hidden: drawerEl.hidden, style: list.style.cssText, fetch: window.fetch, collapsed: document.body.classList.contains("sidebar-collapsed") };
+  const keys = ["pihub.previewHours", "pihub.previewLimit"];
+  const prefs = keys.map((k) => localStorage.getItem(k));
+  const wait = async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); };
+  const groups = () => [...list.querySelectorAll(".group-toggle")].map((b) => b.dataset.cwd);
+  const more = () => list.querySelector('.show-all[data-cwd="/w/r1"]');
+  const count = () => list.querySelectorAll(".session-item").length;
+  const result = { __l: "w2" }, requests = [];
+  try {
+    keys.forEach((k) => localStorage.removeItem(k));
+    drawerEl.hidden = false;
+    document.body.classList.remove("sidebar-collapsed");
+    list.style.flex = "0 0 90px";
+    drawer.renderDrawer();
+    list.scrollTop = 0;
+    await wait();
+    result.first = groups();
+    result.label = more()?.textContent;
+    list.scrollTop = list.scrollHeight;
+    const position = list.scrollTop;
+    await wait();
+    result.second = groups();
+    result.positionKept = position > 0 && Math.abs(list.scrollTop - position) <= 1;
+    list.scrollTop = list.scrollHeight;
+    await wait();
+    result.last = groups().length;
+    result.exhausted = !list.querySelector(".workspace-page-end");
+    // 不发生滚动：首屏不足时也能补下一页。
+    list.scrollTop = 0;
+    state.workspaceLimit = 2;
+    list.style.flex = "0 0 600px";
+    drawer.renderDrawer();
+    await wait();
+    result.filled = groups().length;
+    state.workspaceLimit = 20;
+    window.fetch = async (input, opts) => {
+      const url = new URL(input, location.href), q = url.searchParams;
+      if (url.pathname !== "/v1/sessions") return orig.fetch(input, opts);
+      if (q.get("live")) return Response.json({ sessions: [] });
+      const limit = Number(q.get("limit")), before = q.get("before");
+      requests.push({ limit, cwd: q.get("cwd"), hide: q.get("hide_empty"), cursor: before === state.sessions.at(-1)?.updatedAt });
+      const start = state.sessions.length;
+      const sessions = Array.from({ length: Math.min(limit, 13 - start) }, (_, i) => ({
+        id: "l-" + (start + i + 1), cwd: "/w/r1", name: "older", updatedAt: iso(start + i),
+      }));
+      return Response.json({ sessions, total: 13, truncated: true });
+    };
+    more().click();
+    result.loading = more()?.disabled && more().textContent === "加载中…";
+    await wait();
+    result.eight = count();
+    more()?.click();
+    await wait();
+    result.thirteen = count();
+    result.done = !more();
+    result.requests = requests;
+    // 重新构造全本地数据：七条近期、六条旧记录，测试默认值和实际设置控件。
+    state.expandedGroups.clear();
+    state.sessions.forEach((row, i) => { row.updatedAt = iso(i < 7 ? 0.1 : 2); });
+    drawer.renderDrawer();
+    result.initial = count();
+    more().click();
+    result.ten = count();
+    renderSettings();
+    const chip = (name, value) => document.querySelector('input[name="' + name + '"][value="' + value + '"]');
+    result.defaults = chip("previewHours", 12)?.checked && chip("previewLimit", 5)?.checked;
+    chip("previewLimit", 10).click();
+    result.withWindow = count();
+    chip("previewHours", 0).click();
+    result.withoutWindow = count();
+    renderSettings();
+    result.saved = chip("previewHours", 0)?.checked && chip("previewLimit", 10)?.checked && keys.map((k) => localStorage.getItem(k)).join() === "0,10";
+    chip("previewHours", 12).click();
+    state.sessions.forEach((row) => { row.updatedAt = iso(2); });
+    drawer.renderDrawer();
+    result.none = count();
+    more().click();
+    result.five = count();
+    state.search = "r1";
+    drawer.renderDrawer();
+    result.search = count();
+    result.noMoreInSearch = !list.querySelector(".show-all, .workspace-page-end");
+    return result;
+  } finally {
+    window.fetch = orig.fetch;
+    keys.forEach((k, i) => prefs[i] == null ? localStorage.removeItem(k) : localStorage.setItem(k, prefs[i]));
+    list.style.cssText = orig.style;
+    drawerEl.hidden = orig.hidden;
+    document.body.classList.toggle("sidebar-collapsed", orig.collapsed);
+    state.search = "";
+    state.expandedGroups.clear();
+    state.groupPages = {};
+    state.workspaceLimit = 0;
+    renderSettings();
+  }
 })()`;
 
 const L_STEPS = [SCENARIO_L_W2_DRAWER];
@@ -2854,8 +2924,8 @@ const SCENARIO_SEARCH_CLEAR = `(async () => {
       { path: "/w/sc", name: "sc", sessions: 2, live: 0, lastUsedAt: null, inactive: false },
     ];
     state.sessions = [
-      { id: "sc-a", cwd: "/w/sc", name: "命中词 alpha", preview: "a", updatedAt: "2026-12-15T00:00:00Z" },
-      { id: "sc-b", cwd: "/w/sc", name: "另一个 beta", preview: "b", updatedAt: "2026-12-14T00:00:00Z" },
+      { id: "sc-a", cwd: "/w/sc", name: "命中词 alpha", preview: "a", updatedAt: new Date().toISOString() },
+      { id: "sc-b", cwd: "/w/sc", name: "另一个 beta", preview: "b", updatedAt: new Date(Date.now() - 60000).toISOString() },
     ];
     state.sessionId = null;
     state.search = "";
@@ -2873,7 +2943,6 @@ const SCENARIO_SEARCH_CLEAR = `(async () => {
     clearBtn.click();
     const afterValue = searchEl.value;
     const afterStateSearch = state.search;
-    const afterDismissed = state.olderBannerDismissed;
     const afterHidden = clearBtn.hidden;
     const afterDisplay = getComputedStyle(clearBtn).display;
     const afterRows = rows();
@@ -2887,7 +2956,6 @@ const SCENARIO_SEARCH_CLEAR = `(async () => {
       typedRows,
       afterValue,
       afterStateSearch,
-      afterDismissed,
       afterHidden,
       afterDisplay,
       afterRows,
@@ -2912,7 +2980,7 @@ function searchClearRenderChecks(obs) {
     "场景 SC（search-clear-r1）：空词按钮隐藏；输入词后按钮可见且列表过滤；真 click 后值空/state 清/列表复原/按钮再隐藏/焦点回搜索框",
     sc?.beforeHidden === true && sc?.beforeRows === 2
       && sc?.typedHidden === false && sc?.typedDisplay !== "none" && sc?.typedRows === 1
-      && sc?.afterValue === "" && sc?.afterStateSearch === "" && sc?.afterDismissed === false
+      && sc?.afterValue === "" && sc?.afterStateSearch === ""
       && sc?.afterHidden === true && sc?.afterDisplay === "none" && sc?.afterRows === 2
       && sc?.focused === true && sc?.aria === "清空搜索" && sc?.title === "清空搜索",
     err(sc) || JSON.stringify(sc),
@@ -3290,33 +3358,21 @@ function w4RenderChecks(obs) {
   return results;
 }
 
-/** 场景 L 判据（dispatch-r11 W2：一级工作区横幅文案/分页 + 组内「加载更早会话」三态）。 */
+/** 场景 L 判据：滚动、短屏、缓存与工作区分页、设置与搜索。 */
 function w2RenderChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
   const l = (obs.steps ?? []).find((step) => step && step.__l === "w2") ?? null;
-  const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
-  add(
-    "场景 L（W2 一级横幅）：文案逐字「加载更早工作区（不活跃 10 个）」+ 只画前 2 个工作区（hidden 的不渲染）",
-    l?.bannerVisible1 === true
-      && l?.label1 === "加载更早工作区（不活跃 10 个）"
-      && Array.isArray(l?.visibleGroups1) && l.visibleGroups1.join(",") === "/w/r1,/w/r2",
-    err(l) || `label=「${l?.label1}」 groups=[${l?.visibleGroups1}]`,
-  );
-  add(
-    "场景 L（W2 组内三态）：组头 21 / 已载入 3 ⇒ 组尾「加载更早会话（3/21）」；loading ⇒ 「加载中…」+ disabled",
-    Array.isArray(l?.groupBtn) && l.groupBtn.includes("加载更早会话（3/21）")
-      && l?.loadingText === "加载中…" && l?.loadingDisabled === true,
-    err(l) || `groupBtn=[${l?.groupBtn}] loading=「${l?.loadingText}」 disabled=${l?.loadingDisabled}`,
-  );
-  add(
-    "场景 L（W2 一级分页）：点一次再放下 6 个（剩不活跃 4 个）；放下全部后整行 hidden",
-    Array.isArray(l?.visibleGroups2) && l.visibleGroups2.length === 8
-      && l.visibleGroups2.includes("/w/old5") && !l.visibleGroups2.includes("/w/old6")
-      && l?.label2 === "加载更早工作区（不活跃 4 个）"
-      && l?.row3Hidden === true,
-    err(l) || `groups2=[${l?.visibleGroups2}] label2=「${l?.label2}」 hidden=${l?.row3Hidden}`,
-  );
+  const detail = JSON.stringify(l ?? obs.steps?.find((s) => s?.__error) ?? {});
+  add("场景 L（工作区）：滚动前 2 组，接近尾部加 6 组，保留位置；最后一页停止",
+    l?.first?.join() === "/w/r1,/w/r2" && l.second.length === 8 && l.second.includes("/w/old5") && !l.second.includes("/w/old6") && l.positionKept && l.last === 12 && l.exhausted, detail);
+  add("场景 L（工作区）：首屏不足自动补页", l?.filled > 2, detail);
+  add("场景 L（按组补拉）：3/13 只补差额 3、再补 5，加载禁用，末页 truncated 仍停止",
+    l?.label === "更多会话（3/13）" && l.loading && l.eight === 8 && l.thirteen === 13 && l.done && l.requests.map((r) => r.limit).join() === "3,5" &&
+      l.requests.every((r) => r.hide === "1" && r.cwd === "/w/r1" && r.cursor), detail);
+  add("场景 L（预览）：默认 12h / 5，缓存展开到 10；设置更改立即生效并持久化",
+    l?.defaults && l.initial === 5 && l.ten === 10 && l.withWindow === 7 && l.withoutWindow === 10 && l.saved, detail);
+  add("场景 L（旧记录）：初始为 0 仍可展开 5，搜索显示全部 13 条", l?.none === 0 && l.five === 5 && l.search === 13 && l.noMoreInSearch, detail);
   return results;
 }
 
@@ -4337,7 +4393,7 @@ const SCENARIO_U3_LAYOUT = `(async () => {
       controlsRight: Math.round(controlsRight),
     };
     // §1.2c drawer 状态：组头蓝转圈/绿点未读；会话行无前置状态符号、不缩进（标题紧贴行内 padding）
-    const now = Date.parse("2026-12-16T12:00:00.000Z");
+    const now = Date.now();
     stateMod.state.sessions = [
       { id: "u3-st-busy", cwd: "/w/st", name: "忙碌行", preview: "x", updatedAt: new Date(now).toISOString(), live: true, status: "running", lastStatus: "running", isStreaming: true, liveness: "active" },
       { id: "u3-st-idle", cwd: "/w/st", name: "空闲行", preview: "y", updatedAt: new Date(now - 60000).toISOString(), live: false, lastStatus: "done" },
@@ -4873,15 +4929,15 @@ const SCENARIO_WG_DRAWER = `(async () => {
     { path: "/wg/c", name: "c", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
   ];
   state.sessions = [
-    { id: "wg-s1", cwd: "/wg/a", name: "a 会话", preview: "aa", updatedAt: "2026-12-15T00:00:00Z" },
-    { id: "wg-s2", cwd: "/wg/b", name: "b 会话", preview: "bb", updatedAt: "2026-12-14T00:00:00Z" },
-    { id: "wg-s3", cwd: "/wg/c", name: "c 会话", preview: "cc", updatedAt: "2026-12-13T00:00:00Z" },
+    { id: "wg-s1", cwd: "/wg/a", name: "a 会话", preview: "aa", updatedAt: new Date(Date.now() - 0).toISOString() },
+    { id: "wg-s2", cwd: "/wg/b", name: "b 会话", preview: "bb", updatedAt: new Date(Date.now() - 60000).toISOString() },
+    { id: "wg-s3", cwd: "/wg/c", name: "c 会话", preview: "cc", updatedAt: new Date(Date.now() - 120000).toISOString() },
   ];
   state.sessionId = "wg-s1";
   state.search = "";
   state.pinnedWorkspaces = [];
   state.collapsedGroups = [];
-  state.expandedGroups = new Set();
+  state.expandedGroups = new Map();
   state.streaming = false;
   state.readAt = { "wg-s1": 9e15, "wg-s3": 9e15 };
   sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/wg/a", "/wg/b"] }]);
@@ -5169,7 +5225,7 @@ const SCENARIO_N4 = `(async () => {
     state.search = "";
     state.pinnedWorkspaces = [];
     state.collapsedGroups = [];
-    state.expandedGroups = new Set();
+    state.expandedGroups = new Map();
     sessions.saveWorkspaceGroups([{ id: "g1", name: "旧组", paths: [${JSON.stringify(N4_A)}] }]);
     state.activeWorkspaceGroupTab = "__all__";
     localStorage.setItem("pihub.localWorkspaces", JSON.stringify([]));
@@ -5366,15 +5422,15 @@ const SCENARIO_GROUP_ADD = `(async () => {
       { path: "/ga/c", name: "c", sessions: 1, live: 0, lastUsedAt: null, inactive: false },
     ];
     state.sessions = [
-      { id: "ga-s1", cwd: "/ga/a", name: "a 会话", preview: "aa", updatedAt: "2026-12-15T00:00:00Z" },
-      { id: "ga-s2", cwd: "/ga/b", name: "b 会话", preview: "bb", updatedAt: "2026-12-14T00:00:00Z" },
-      { id: "ga-s3", cwd: "/ga/c", name: "c 会话", preview: "cc", updatedAt: "2026-12-13T00:00:00Z" },
+      { id: "ga-s1", cwd: "/ga/a", name: "a 会话", preview: "aa", updatedAt: new Date(Date.now() - 0).toISOString() },
+      { id: "ga-s2", cwd: "/ga/b", name: "b 会话", preview: "bb", updatedAt: new Date(Date.now() - 60000).toISOString() },
+      { id: "ga-s3", cwd: "/ga/c", name: "c 会话", preview: "cc", updatedAt: new Date(Date.now() - 120000).toISOString() },
     ];
     state.sessionId = "ga-s1";
     state.search = "";
     state.pinnedWorkspaces = [];
     state.collapsedGroups = [];
-    state.expandedGroups = new Set();
+    state.expandedGroups = new Map();
     state.streaming = false;
     state.readAt = { "ga-s1": 9e15, "ga-s2": 9e15, "ga-s3": 9e15 };
     sessions.saveWorkspaceGroups([{ id: "g1", name: "工作", paths: ["/ga/a", "/ga/b"] }]);
@@ -7113,7 +7169,7 @@ const RUNTIME_STEPS = [
   SCENARIO_A_AFTER_CLICK,
   SCENARIO_A_REPATCH,
   SCENARIO_A_FOLD_ALL,
-  SCENARIO_B_CLOSE_OLDER,
+  SCENARIO_B_NO_FOOTER,
   SCENARIO_A_LIVE,
   SCENARIO_A_LIVE_TOOL,
   SCENARIO_C_JUMP_GEOMETRY,
@@ -7146,7 +7202,7 @@ const RUNTIME_STEPS = [
   ...J_STEPS,
   // 场景 K（mobile-ux-r1 契约 A）：抽屉不活跃折叠段（标题/默认收起/普通分组剔除/搜索展开）
   ...K_STEPS,
-  // 场景 L（dispatch-r11 W2）：组内「加载更早会话」+ 一级「加载更早工作区（不活跃 N 个）」
+  // 场景 L：工作区自动分页与会话预览
   ...L_STEPS,
   // 场景 M（dispatch-r11 W4）：排队条 + 单条 × + Alt+Up 取回
   ...M_STEPS,
@@ -7217,7 +7273,7 @@ const RUNTIME_STEPS = [
 function scenarioChecks(obs) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
-  const [setup, click, afterClick, repatch, foldAll, closeOlder, live, liveTool, jumpGeom, eSetup, eRepatch, eTwoTurns,
+  const [setup, click, afterClick, repatch, foldAll, drawerLayout, live, liveTool, jumpGeom, eSetup, eRepatch, eTwoTurns,
     fSetup, fClickText, fClickImage, fEscape, fDegrade] = obs.steps ?? [];
   const err = (v) => (v?.__error ? `页面求值异常：${v.__error}` : "");
   add(
@@ -7267,9 +7323,9 @@ function scenarioChecks(obs) {
     err(foldAll) || `folded=${foldAll?.folded} open=${foldAll?.open} label=「${foldAll?.label}」`,
   );
   add(
-    "场景 B：#btn-load-older-close 真点击后整行 hidden（R1 欠债）",
-    closeOlder?.present === true && closeOlder?.beforeVisible === true && closeOlder?.hidden === true && closeOlder?.buttonSurvives === true,
-    err(closeOlder) || JSON.stringify(closeOlder ?? {}),
+    "场景 B：保留会话列表，移除手动加载工作区底栏",
+    drawerLayout?.list === true && drawerLayout.footer === false,
+    err(drawerLayout) || JSON.stringify(drawerLayout ?? {}),
   );
   add(
     "场景 A：运行中组默认展开 + 组头计数文案（流式新组也不落在收起态）",

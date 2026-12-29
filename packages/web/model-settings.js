@@ -8,6 +8,8 @@ import { t } from "./i18n.js";
 
 /** 本机设置偏好持久化键（w1 设置面读写；streamingSendMode 与 state.js#STORE_KEYS 同值）。 */
 export const SETTINGS_STORE_KEYS = Object.freeze({
+  previewHours: "pihub.previewHours",
+  previewLimit: "pihub.previewLimit",
   sendMode: "pi-hub.streamingSendMode",
   cacheEnabled: "pihub.cacheEnabled",
   cacheRetentionDays: "pihub.cacheRetentionDays",
@@ -99,6 +101,15 @@ export function localizedChoices(pairs, labelKeys) {
   return pairs.map(([value]) => [value, t(labelKeys[value] ?? value)]);
 }
 
+const PREVIEW_HOURS = ["6", "12", "24", "168", "0"];
+const PREVIEW_LIMITS = ["1", "3", "5", "10", "20"];
+export function normalizePreviewHours(value) {
+  return PREVIEW_HOURS.includes(String(value)) ? String(value) : "12";
+}
+export function normalizePreviewLimit(value) {
+  return PREVIEW_LIMITS.includes(String(value)) ? String(value) : "5";
+}
+
 /**
  * 设置面可选组（B-15 U9 逐项 web 补 + B-21 update off/interval）：
  * 每行 = 标签键 + 持久化键 + 可选值 + 归一函数；panels.renderSettingsExtras 只按行建 chip。
@@ -106,6 +117,15 @@ export function localizedChoices(pairs, labelKeys) {
  */
 export function settingsChoiceRows() {
   return [
+    {
+      id: "previewHours", labelKey: "settings.previewHours", storeKey: SETTINGS_STORE_KEYS.previewHours,
+      choices: PREVIEW_HOURS, normalize: normalizePreviewHours,
+      labelKeys: { 6: "settings.hours6", 12: "settings.hours12", 24: "settings.hours24", 168: "settings.days7", 0: "settings.anyTime" },
+    },
+    {
+      id: "previewLimit", labelKey: "settings.previewLimit", storeKey: SETTINGS_STORE_KEYS.previewLimit,
+      choices: PREVIEW_LIMITS, normalize: normalizePreviewLimit,
+    },
     {
       id: "sendModeDefault", labelKey: "settings.sendModeDefault", storeKey: SETTINGS_STORE_KEYS.sendMode,
       choices: ["steer", "followUp"],
