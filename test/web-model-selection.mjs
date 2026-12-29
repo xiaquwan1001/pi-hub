@@ -177,7 +177,15 @@ panel.bindSessionDefaults();
 resetBase({ sessionId: null });
 state.pendingLevel = "high";
 state.pendingModel = "prov/m1";
-await panel.loadSessionDefaults();
+// Huawei WebView 11.1.2：启动加载模型和打开设置都不能依赖 ES2022 Object.hasOwn。
+const hasOwn = Object.hasOwn;
+try {
+  Object.hasOwn = undefined;
+  await panel.loadSessionDefaults();
+  check("旧 WebView 可加载模型并显示新会话默认值", state.supportsSessionDefaults && !elementOf("settings-session-defaults").hidden);
+} finally {
+  Object.hasOwn = hasOwn;
+}
 check("跟随 pi 时显示空选项而非写死当前值", model.value === "" && level.value === "" && model.options.length === 3 && !model.disabled);
 let resolveOld;
 const old = Response.json(defaults());

@@ -27,7 +27,7 @@ function choices(select, rows, value) {
 export function renderSessionDefaults() {
   const section = $("settings-session-defaults");
   if (!section) return;
-  section.hidden = Boolean(view && !Object.hasOwn(view, "defaultThinkingLevel"));
+  section.hidden = Boolean(view && !Object.prototype.hasOwnProperty.call(view, "defaultThinkingLevel"));
   if (section.hidden) return;
   const model = $("settings-default-model");
   const level = $("settings-default-level");

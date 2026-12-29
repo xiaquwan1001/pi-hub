@@ -72,8 +72,8 @@ export function applyPickerDefaults(data) {
     const levels = source.levels.filter((level) => typeof level === "string" && level);
     if (levels.length) state.defaultLevels = levels;
   }
-  if (Object.hasOwn(source, "model")) state.defaultModel = source.model || null;
-  if (data) state.supportsSessionDefaults = Object.hasOwn(source, "defaultThinkingLevel");
+  if (Object.prototype.hasOwnProperty.call(source, "model")) state.defaultModel = source.model || null;
+  if (data) state.supportsSessionDefaults = Object.prototype.hasOwnProperty.call(source, "defaultThinkingLevel");
   refreshModelDefaultOption();
   if (!state.sessionId) {
     renderThinkingOptions(state.defaultLevels, state.pendingLevel);
