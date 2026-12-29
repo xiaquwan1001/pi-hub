@@ -218,14 +218,18 @@ const check = (name, ok, detail = "") => {
   check("E5 stream.js：onLive 边界回调透传原始 live 帧（含 sessionsDigest）", stream.includes("onLive({ since: cursor, epoch: liveEpoch, payload: ev })"));
   check(
     "E6 阴控：net.js 的 request 循环只在 planRetry 判定后重试（没有按 status 裸重试/对 POST 重试）",
-    !/res\.status\s*===\s*429\s*\)\s*\{[^}]*fetch\(/.test(net) && net.includes("if (!plan.retry) throw finalizeApiError(err)"),
+    !/res\.status\s*===\s*429\s*\)\s*\{[^}]*fetch\(/.test(net) && net.includes("if (!plan.retry || options.noRetry === true) throw finalizeApiError(err)"),
   );
   check(
     "E7 能力门真消费：connectGlobalStream 用最近 health 判 global-sse，缺能力门控并提示；start 先协商再建流",
     net.includes("state.health = health") &&
       net.includes("if (!globalStreamCapabilityAllows(state.health))") &&
       net.includes('toast(t("net.globalStreamUnsupported")') &&
-      app.includes("await net.checkProtocolNegotiation(); net.markAuthed(true); net.connectGlobalStream();"),
+      app.includes("await net.checkProtocolNegotiation(); net.connectGlobalStream();"),
+  );
+  check(
+    "登录持久化：start 在显示主界面和发出首屏请求前同步标记，不等待 health",
+    /export async function start\(\) \{(?:\s|\/\/[^\n]*)*net\.markAuthed\(true\);(?:\s|\/\/[^\n]*)*showApp\(\);/.test(app),
   );
   check(
     "E8 阴控：能力门不是只看 capabilities 非空（缺字段/坏值仍连；已知缺 global-sse 必不连）",

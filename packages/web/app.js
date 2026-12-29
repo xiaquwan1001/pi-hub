@@ -234,9 +234,10 @@ function showApp() {
 export async function start() {
   // 首屏并发：csrf/models/sessions 照旧并行；health 先回再建全局流（E7 能力门看 global-sse），
   // 老服务端/health 失败照旧连；避免全局流在 capabilities 未知时就先连上。
+  net.markAuthed(true); // 登录成功即通知薄壳持久化 Cookie，不能等健康检查重试。
   showApp();
   const bootLoads = Promise.all([net.loadCsrf(), composer.loadModels(), sessions.loadSessions()]); bootLoads.catch(() => {});
-  await net.checkProtocolNegotiation(); net.markAuthed(true); net.connectGlobalStream(); await bootLoads;
+  await net.checkProtocolNegotiation(); net.connectGlobalStream(); await bootLoads;
   composer.loadCommands().catch(() => {});
   // 两件「新手友好」的事与主流程解耦：失败不挡聊天
   panels.maybeShowFirstRun();

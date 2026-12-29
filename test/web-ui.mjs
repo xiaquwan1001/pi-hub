@@ -1385,7 +1385,7 @@ if (process.argv.includes("--selftest")) {
   // 服务端：空会话开关与 `empty` 字段（只增字段，向后兼容）
   const indexSrc = read("src/sessions-index.mjs");
   const serverSrc = read("src/server.mjs");
-  check("索引层有 empty 判定（无 message 记录 + 未命名）", /function isEmptyMeta\(meta\)/.test(indexSrc) && indexSrc.includes("empty: isEmptyMeta(meta)"));
+  check("索引层有 empty 判定（无 message 记录 + 未命名）", /function isEmptyMeta\(meta\)/.test(indexSrc) && indexSrc.includes("empty: isEmptyMeta({ hasMessage: meta.hasMessage, name })"));
   check("服务端两条路由都认 hide_empty=1", /isTruthyParam\(url\.searchParams\.get\("hide_empty"\)\)/.test(serverSrc) && (serverSrc.match(/hide_empty/g) ?? []).length >= 4);
   // 2026-12-13（S1F + q）：`total`/`truncated` 现在跟 `matched` 走（`q` 过滤在空会话过滤之后、游标之前），
   // 口径不变——只要 `matched` 是从 `visible` 派生出来的，total 就仍与列表同口径（不带 q 时 matched === visible）。
@@ -5011,7 +5011,7 @@ if (process.argv.includes("--selftest")) {
       field: "app",
       label: "启动不建全局流（只靠会话流/peek.follow）",
       needle: "W-LIVE 登录即建全局流",
-      mutate: (t) => t.replace("net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);"),
+      mutate: (t) => t.replace("net.connectGlobalStream();", ""),
     },
     {
       field: "sessions",

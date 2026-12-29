@@ -8804,7 +8804,7 @@ const R13_MULTI_OLD_ROOT = SELFTEST
   : null;
 // dispatch-r13 W-LIVE 阴控：只靠会话流/peek.follow 建流（启动时不建全局流）⇒ 场景 R13-GLOBAL 必红
 const R13_GLOBAL_OLD_ROOT = SELFTEST
-  ? doctoredWebRoot("app.js", "net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);")
+  ? doctoredWebRoot("app.js", "net.connectGlobalStream();", "")
   : null;
 // dispatch-r13 W-ATT 阴控（U2 旧形状合集，省渲染次数）：chip 不可点 + 编辑框不挂附件卡片 + 查看器下载退回不带 download=1
 // ⇒ 场景 R13-ATT 的输入区点击/编辑框卡片/下载入口判据必红。

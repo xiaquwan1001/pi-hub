@@ -136,7 +136,7 @@ if (SELFTEST) {
   // ⑩ dispatch-r13 W-LIVE 阴控：全局流必须登录即建（只靠会话流/peek.follow 建流必红）
   bad += run(
     "global-stream-not-started-at-login",
-    (t) => t.replace("net.markAuthed(true); net.connectGlobalStream();", "net.markAuthed(true);"),
+    (t) => t.replace("net.connectGlobalStream();", ""),
     "app.js",
   );
   // ⑪ 2026-12-23 未读复亮回归阴控：
