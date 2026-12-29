@@ -7,7 +7,7 @@
  * response）与 `POST /lease` 的 `touch()` 刷新。客户端（Web `live-status.js` / Android `LiveFrame.kt`）
  * 收到这种帧把行 `updatedAt` 覆盖成「现在」⇒ 刚点过已读的会话（`updatedAt > readAt`）又亮绿点。
  *
- * 口径（修复后）：live 帧的 `updatedAt` 只取内容时间 —— 会话文件 mtime 与会话内容钟 `lastContentAt`
+ * 口径（修复后）：live 帧的 `updatedAt` 只取内容时间 —— 磁盘内容时间与会话内容钟 `lastContentAt`
  * （只在真实内容/轮次事件推进）取较大者，拿不到才回落 `startedAt`；**绝不**用 `lastActivity` 或「现在」。
  * `lastActivity` 仍保留原语义（`/lease`、心跳、淘汰/staleActiveMs 都需要它），不动淘汰测试。
  *
@@ -18,13 +18,15 @@
  *   ③ 调用只读 `GET /v1/sessions/:id/stats`（触发 get_session_stats RPC response → touch）后，
  *      重连 `/v1/events` 的快照与后续 `session_live` delta 的 `updatedAt` 仍不变、不越过 readAt；
  *   ④ `/v1/sessions?live=1` 行 `updatedAt` 同口径（内容时间，不是 lastActivity）；
- *   ⑤ 真实内容事件（assistant_message + settled）后 `updatedAt` 必须前进并越过 readAt（新一轮完成能点亮绿点）。
+ *   ⑤ 真实内容事件（assistant_message + settled）后 `updatedAt` 必须前进并越过 readAt（新一轮完成能点亮绿点）；
+ *   ⑥ 已读后只改元数据，重扫 /v1/sessions 和 live 内容时间均不变；即使正文相同，新报告仍点亮工作区。
  *
  * `--selftest`（阴性控制，规则 30）：把坏实现写进 src 副本，同一套断言必须判红 ——
  *   ① `live_sessions` 快照退回 `snap.lastActivity`；
  *   ② `session_live` delta 退回 `new Date()`（现在）；
  *   ③ 只读 response 也推进内容钟（`pi-session.mjs`）；
- *   ④ 内容事件不推进内容钟（`pi-session.mjs`）。
+ *   ④ 内容事件不推进内容钟（`pi-session.mjs`）；
+ *   ⑤ 工作区回退到 `lastActivity`；⑥ 磁盘报告时间回退到文件 mtime。
  *
  * 用法：`env -u PI_SUBAGENT_CHILD node test/live-content-time.mjs [--selftest]`
  * 内部参数：`PI_HUB_LIVE_CONTENT_SRC=<dir>`（selftest 的 src 副本）。
@@ -33,6 +35,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { allReadAt } from "../packages/web/model-status.js";
+import { groupIndicator } from "../packages/web/model-indicator.js";
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO = path.resolve(path.dirname(SELF), "..");
@@ -42,6 +46,8 @@ delete process.env.PI_SUBAGENT_CHILD;
 
 if (SELFTEST) {
   const base = fs.mkdtempSync(path.join(REPO, ".tmp-tests-live-content-selftest-"));
+  // server 在 import 时从 src 的上级目录取版本，坏实现也必须跑到断言。
+  fs.copyFileSync(path.join(REPO, "package.json"), path.join(base, "package.json"));
   const run = (name, target, mutate) => {
     const copy = path.join(base, name);
     fs.mkdirSync(copy, { recursive: true });
@@ -65,9 +71,10 @@ if (SELFTEST) {
       env: { ...process.env, PI_HUB_LIVE_CONTENT_SRC: copy },
       encoding: "utf8",
     });
-    const red = res.status !== 0;
+    // 副本启动失败也会非零退出，不能把它误认成捕获了回归。
+    const red = res.status === 1 && res.stdout.includes("LIVE-CONTENT-TIME: FAIL") && /^FAIL /m.test(res.stdout);
     console.log(`${red ? "PASS" : "FAIL"} selftest:${name}（坏实现必须判红） rc=${res.status}`);
-    if (!red) console.log(res.stdout.split("\n").filter((l) => l.startsWith("FAIL")).slice(0, 4).join("\n"));
+    if (!red) console.log(res.error?.message ?? res.stderr.split("\n").slice(0, 5).join("\n"));
     return red ? 0 : 1;
   };
   let bad = 0;
@@ -88,7 +95,7 @@ if (SELFTEST) {
   );
   // ④ 内容事件不推进内容钟 ⇒ 真实内容后 updatedAt 必须前进的断言必红
   bad += run("content-does-not-advance-clock", "pi-session.mjs", (t) =>
-    t.replace("    if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();\n", ""),
+    t.replace("    noteContentEvent(this, event);\n", ""),
   );
   // ⑤ /v1/workspaces 退回 lastActivity ⇒ 只读 RPC 后 lastUsedAt 判据必红
   bad += run("workspaces-uses-lastActivity", "server.mjs", (t) =>
@@ -96,6 +103,9 @@ if (SELFTEST) {
       "liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));",
       "liveRows = liveRows.map((row) => ({ ...row, updatedAt: row.lastActivity }));",
     ),
+  );
+  bad += run("report-uses-file-mtime", "sessions-index.mjs", (t) =>
+    t.replace("return meta.reportAtMs ?? checkpoint?.updatedAtMs ?? stat.mtimeMs;", "return stat.mtimeMs;"),
   );
   try {
     fs.rmSync(base, { recursive: true, force: true });
@@ -113,7 +123,7 @@ process.env.PI_HUB_UPLOAD_DIR = path.join(tmp, "uploads");
 process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS;
 process.env.PI_HUB_WEB = "off";
 delete process.env.PI_HUB_EXTRA_SESSION_DIRS;
-for (const k of ["PI_HUB_CONFIG_DIR", "PI_HUB_UPLOAD_DIR", SESSIONS, CWD]) fs.mkdirSync(k, { recursive: true });
+for (const k of [process.env.PI_HUB_CONFIG_DIR, process.env.PI_HUB_UPLOAD_DIR, SESSIONS, CWD]) fs.mkdirSync(k, { recursive: true });
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -149,6 +159,20 @@ const { LiveSession } = await import(pathToFileURL(path.join(SRC_DIR, "pi-sessio
   const afterSettled = s.lastContentAt;
   s.onStdout(`${JSON.stringify({ type: "response", id: "r2", success: true, data: {} })}\n`);
   check("settled 后的只读 response 不再推 lastContentAt（内容时间停在收口时刻）", s.lastContentAt === afterSettled);
+
+  // 同一轮的收口重放、非消息 entry（包括超长时的截断帧）和压缩都不是新报告。
+  await sleep(5);
+  for (const rec of [
+    { type: "turn_end" },
+    { type: "agent_end" },
+    { type: "agent_settled", aborted: false },
+    { type: "entry_appended", entry: { type: "thinking_level_change", thinkingLevel: "high" } },
+    { type: "entry_appended", entry: { type: "custom", data: "x".repeat(9000) } },
+    { type: "compaction_end", aborted: false },
+  ]) {
+    s.onStdout(`${JSON.stringify(rec)}\n`);
+    check(`① ${rec.entry?.type ?? rec.type} 不刷新已收口的内容钟`, s.lastContentAt === afterSettled);
+  }
 
   // user_message（落盘解析在无 sessionFile 时立即释放）也属于内容事件。
   await sleep(5);
@@ -324,6 +348,52 @@ check(
   Boolean(releaseDone) && releaseDone.event.reason === "reap" && !hub.registry.live.has("s-clock") && session.closed === true,
   JSON.stringify({ frame: releaseDone?.event ?? null, closed: session.closed }),
 );
+
+// ⑥ 普通会话（没有 Hub 改名断点）：已读后只改元数据，重扫磁盘列表与 live 对账都不能复亮。
+{
+  const { listSessions, contentUpdatedAtMs } = await import(pathToFileURL(path.join(SRC_DIR, "sessions-index.mjs")).href);
+  const sync = async () => {
+    listSessions({ force: true }); // 不等目录快照的 3 秒 TTL
+    const res = await fetch(`${base}/v1/sessions`, { headers: auth });
+    return (await res.json()).sessions.find((r) => r.id === "s-clock");
+  };
+  const updated = (ms) => new Date(ms).toISOString();
+  const append = (rec, ms) => {
+    fs.appendFileSync(SESSION_FILE, JSON.stringify({ ...rec, timestamp: updated(ms) }) + "\n");
+    fs.utimesSync(SESSION_FILE, new Date(ms), new Date(ms));
+  };
+  const report = (id) => ({ type: "message", id, message: { role: "assistant", content: "正式报告", stopReason: "stop", timestamp: contentMs } });
+  const t = newContentMs + 1000;
+  append(report("report-1"), t);
+  const initial = await sync();
+  let readAt = allReadAt({}, [initial], t + 500);
+  const indicator = (row) => groupIndicator({ cwd: CWD, rows: [row] }, { readAt });
+  check("⑥ 读完报告再同步不亮", initial.updatedAt === updated(t) && indicator(await sync()) === "none");
+  let at = t + 1000;
+  for (const rec of [
+    null,
+    { type: "thinking_level_change", thinkingLevel: "high" },
+    { type: "model_change", modelId: "other" },
+    { type: "session_info", name: "改标题" },
+    { type: "custom", data: "x".repeat(70_000) }, // 消息退到 64 KiB 窗外
+  ]) {
+    if (rec) append(rec, at);
+    else fs.utimesSync(SESSION_FILE, new Date(at), new Date(at));
+    const row = await sync();
+    check(`⑥ ${rec?.type ?? "仅 mtime"} 后列表与 live 保持已读`,
+      indicator(row) === "none" && row.updatedAt === initial.updatedAt && contentUpdatedAtMs(SESSION_FILE, 0) === t,
+      `updatedAt=${row.updatedAt} indicator=${indicator(row)}`);
+    at += 1000;
+  }
+  // 正文甚至生成开始时间都一样，但这是之后完成的另一条报告。
+  append(report("report-2"), at);
+  append({ type: "custom", data: "同步" }, at + 1000);
+  const next = await sync();
+  check("⑥ 新报告按落盘条目的时间重新亮绿点", indicator(next) === "unread" && next.updatedAt === updated(at) && contentUpdatedAtMs(SESSION_FILE, 0) === at);
+  readAt = allReadAt(readAt, [next], at + 1500);
+  append({ type: "compaction", summary: "摘要" }, at + 2000);
+  check("⑥ 再次阅读后压缩不复亮", indicator(await sync()) === "none");
+}
 
 sse1.close();
 await hub.close?.();

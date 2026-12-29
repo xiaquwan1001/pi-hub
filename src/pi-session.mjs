@@ -61,7 +61,7 @@ export const USAGE_THROTTLE_MS = 500;
  * 走 `touch()` 推 `lastActivity`，**不算**内容 —— `lastContentAt` 是 live 帧 `updatedAt`
  * 的口径（客户端未读绿点/最近活跃排序按它判读），`lastActivity` 仍只服务淘汰/staleActiveMs。
  */
-export const CONTENT_EVENT_TYPES = new Set([
+const CONTENT_EVENT_TYPES = new Set([
   "user_message",
   "assistant_start",
   "assistant_message",
@@ -73,12 +73,22 @@ export const CONTENT_EVENT_TYPES = new Set([
   "tool_start",
   "tool_progress",
   "tool_end",
-  "turn_end",
-  "agent_end",
-  "settled",
-  "compaction_end",
-  "entry_appended",
 ]);
+
+// entry_appended 只是写盘通知（含设置和扩展状态），正文已有消息事件和磁盘条目时间；
+// 压缩、重复收口和 attach 的 owner 退出都不代表一轮新回复。只给有内容的轮次计一次收口。
+export function noteContentEvent(session, event) {
+  const type = event?.type;
+  if (CONTENT_EVENT_TYPES.has(type)) {
+    session.contentSinceSettled = true;
+  } else if (session.contentSinceSettled && (type === "turn_end" || type === "agent_end" || type === "settled")) {
+    if (type === "settled") session.contentSinceSettled = false;
+  } else {
+    return;
+  }
+  session.lastContentAt = Date.now();
+}
+
 /**
  * spawn 的 `user_message` 落盘竞态窗口：pi 在 `message_end(user)` 事件之后才把该 user 条目 append 进
  * 会话文件，hub 收到事件时立刻读尾窗通常还没写完，所以短重试拿正式 `entryId`；超时降级旧行为（不带
@@ -206,11 +216,12 @@ export class LiveSession {
     this.startedAt = Date.now();
     this.lastActivity = Date.now();
     /**
-     * 会话内容时间（毫秒；0 = 还没有任何内容事件）：只在真实内容/轮次事件推进（见 CONTENT_EVENT_TYPES）。
+     * 会话内容时间（毫秒；0 = 还没有任何内容事件）：只在真实内容/轮次事件推进（见 noteContentEvent）。
      * 与 lastActivity 分离：只读 RPC response / lease / 心跳会 touch() lastActivity，但绝不能刷新它，
      * 否则刚读过的会话会被 live 帧的 updatedAt 推成「已完成未读」。
      */
     this.lastContentAt = 0;
+    this.contentSinceSettled = false;
     this.seq = 0;
     /**
      * seq 的「命名空间」：seq 从 1 开始、只在本对象内单调。hub 重启（或会话被回收后重建）
@@ -876,7 +887,7 @@ export class LiveSession {
     if (event && event.type === "session_renamed" && typeof this.globalFrameHook === "function") {
       if (this.globalFrameHook({ ...event })) return null;
     }
-    if (event && CONTENT_EVENT_TYPES.has(event.type)) this.lastContentAt = Date.now();
+    noteContentEvent(this, event);
     const ev = { seq: ++this.seq, ...event };
     this.ring.push(ev);
     if (this.ring.length > RING_MAX) this.ring.splice(0, this.ring.length - RING_MAX);

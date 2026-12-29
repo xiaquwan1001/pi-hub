@@ -63,11 +63,10 @@ export function parentSessionIdOf(value) {
 }
 
 /**
- * 会话的「内容更新时间」（毫秒）：会话文件 mtime（排除纯改名追加）与会话内容钟（`lastContentAt`）取较大者。
+ * 会话的「内容更新时间」（毫秒）：磁盘内容时间与会话内容钟（`lastContentAt`）取较大者。
  *
  * 为什么两个取最大：
- * - 会话文件 mtime 与 `/v1/sessions` 磁盘行 `updatedAt` 同源，是真实内容落盘时间（旧会话续跑/attach
- *   不会把旧内容算成「刚更新」）；
+ * - 与 `/v1/sessions` 磁盘行共用完成报告的条目时间，续跑补写元数据不算「刚更新」；
  * - `lastContentAt` 只在真实内容/轮次事件推进，覆盖「事件刚发出、文件还差几毫秒才 flush」的窗口；
  * - 两者都没有（未落盘/测试 stub）返回 0，由调用方回落到 `startedAt`（**绝不**用 `lastActivity`，
  *   它会被只读 RPC response / lease / 心跳 touch，也不允许用当前时间兜底）。
@@ -77,17 +76,22 @@ export function parentSessionIdOf(value) {
  * @returns {number}
  */
 export function contentUpdatedAtMs(sessionFile, lastContentAt) {
-  let mtimeMs = 0;
+  let diskMs = 0;
   if (sessionFile) {
     try {
       const stat = fs.statSync(sessionFile);
-      mtimeMs = sessionNameAt(sessionFile, stat)?.updatedAtMs ?? stat.mtimeMs;
+      diskMs = diskContentMs(readFileMeta(sessionFile, stat), stat, sessionNameAt(sessionFile, stat));
     } catch {
-      mtimeMs = 0;
+      // 未落盘或文件刚被删除，仍可用 live 内容钟。
     }
   }
   const contentMs = Number.isFinite(lastContentAt) && lastContentAt > 0 ? lastContentAt : 0;
-  return Math.max(mtimeMs, contentMs);
+  return Math.max(diskMs, contentMs);
+}
+
+// 只有正常完成的助手回复能提供报告时间。旧日志缺时间、尾窗不完整或非完成态时保留原口径。
+function diskContentMs(meta, stat, checkpoint) {
+  return meta.reportAtMs ?? checkpoint?.updatedAtMs ?? stat.mtimeMs;
 }
 
 /** @type {{at:number, entries:any[]}} */
@@ -271,7 +275,7 @@ function statusOfMessage(message) {
  * 顺便逆查最新 session_info（可能早于最后一条消息，空名表示清除）。
  */
 function parseTail(tail) {
-  let name, status;
+  let name, status, reportAtMs;
   const lines = tail.text.split("\n");
   // 尾部 64KB 从行中间切进来时，第一行必然不完整，丢掉（与 readHistory 丢弃半行同口径）。
   if (tail.truncated) lines.shift();
@@ -285,12 +289,21 @@ function parseTail(tail) {
       continue;
     }
     if (name === undefined && rec?.type === "session_info" && typeof rec.name === "string") name = rec.name.trim() || null;
-    if (!status && rec?.type === "message" && rec.message) status = statusOfMessage(rec.message);
+    if (!status && rec?.type === "message" && rec.message) {
+      status = statusOfMessage(rec.message);
+      if (status === "done" && rec.message.role === "assistant") {
+        // Pi 条目的 timestamp 是回复写入日志的时间；message.timestamp 可能早在生成开始时就已设置。
+        // 后续 session_info、模型/思考设置、扩展状态乃至单纯 touch 都不应改变这条报告的时间。
+        const ts = rec.timestamp;
+        const ms = typeof ts === "string" && /^\d{4}-\d{2}-\d{2}T/.test(ts) ? Date.parse(ts) : ts;
+        if (Number.isSafeInteger(ms) && ms > 0 && Number.isFinite(new Date(ms).getTime())) reportAtMs = ms;
+      }
+    }
     if (status && name !== undefined) break;
   }
   // 窗口被截断却一行 message 都没解析出来（最后一条记录 >窗口）：不知道就说不知道，
   // 别把 aborted/error 画成 done（R2 用 100KB 尾记录复现过）。
-  return { name, status: status ?? (tail.truncated ? null : "done") };
+  return { name, reportAtMs, status: status ?? (tail.truncated ? null : "done") };
 }
 
 function readFileMeta(file, stat) {
@@ -317,6 +330,7 @@ function readFileMeta(file, stat) {
     let tail = parseTail(readTail(file, stat.size, TAIL_BYTES));
     if (!tail.status) tail = parseTail(readTail(file, stat.size, TAIL_RETRY_BYTES));
     meta.lastStatus = tail.status ?? "done";
+    meta.reportAtMs = tail.reportAtMs;
     if (tail.name !== undefined) meta.name = tail.name;
   } catch {
     // 忽略损坏/被并发重写的文件
@@ -459,7 +473,7 @@ function scanSessions(force = false) {
       const checkpoint = sessionNameAt(file, stat);
       const renamed = checkpoint?.id === id;
       const name = renamed ? checkpoint.name : meta.name;
-      const updatedAtMs = renamed ? checkpoint.updatedAtMs : stat.mtimeMs;
+      const updatedAtMs = diskContentMs(meta, stat, renamed ? checkpoint : null);
       if (meta.cwd) cwds.add(meta.cwd);
       // 同一次扫描里一个 cwd 只 stat 一次（大量会话共享工作区）。
       let cwdExists = true;
@@ -485,6 +499,7 @@ function scanSessions(force = false) {
         updatedAt: new Date(updatedAtMs).toISOString(),
         updatedAtMs,
         file,
+        mtimeMs: stat.mtimeMs, // 正文搜索缓存仍按文件变化失效，不能用报告时间代替。
         size: stat.size,
         projectDir,
       });

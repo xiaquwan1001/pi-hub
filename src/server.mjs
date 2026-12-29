@@ -1225,7 +1225,7 @@ function mergedSessions(
   for (const [id, session] of live) {
     if (rows.some((r) => r.id === id)) continue;
     // registry.list() 返回的已经是快照，不要再调 .snapshot()
-    // 未落盘的行没有文件 mtime：`updatedAt` 取内容时间（内容钟/文件 mtime），拿不到才回落 startedAt；
+    // 未进磁盘列表的 live 行：`updatedAt` 取内容时间（内容钟/磁盘内容时间），拿不到才回落 startedAt；
     // **不能**用 `lastActivity`（只读 RPC / lease 会刷新它）—— 否则刚读过的会话会重新变未读。
     const liveObj = registry.live?.get?.(id) ?? null;
     const rowInput = { id, pid: session.pid ?? null, cwd: session.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting };
@@ -2486,7 +2486,7 @@ export function createHubServer({
   /**
    * live 帧行的「内容更新时间」：未读绿点（`updatedAt > readAt`）与最近活跃排序的判据。
    *
-   * 优先级：会话文件 mtime / 会话内容钟（`lastContentAt`，只在真实内容/轮次事件推进）取较大者 →
+   * 优先级：磁盘内容时间 / 会话内容钟（`lastContentAt`，只在真实内容/轮次事件推进）取较大者 →
    * `startedAt`（会话创建时间；不随时间漂移）。**绝不**用 `lastActivity`（只读 RPC response / lease /
    * 心跳都会 touch 它）或 `new Date()` 当「现在」：那会把刚读过的会话重新推成已完成未读（2026-12-23 回归）。
    * @param {string} id
@@ -2556,7 +2556,7 @@ export function createHubServer({
       expectWakeCount: waiting.expectWakeCount,
       // 只增字段（dispatch-r13 §1.4）：会话级不活跃标记（live:false 帧也带真实标记，供客户端回收槽位/徽标）。
       inactive: readSessionInactiveIds().has(ev.id),
-      // 内容时间（文件 mtime/内容钟/startedAt），不是 lastActivity：见 liveContentUpdatedAt。
+      // 内容时间（磁盘内容时间/内容钟/startedAt），不是 lastActivity：见 liveContentUpdatedAt。
       updatedAt: liveContentUpdatedAt(ev.id, ev) ?? (typeof ev.updatedAt === "string" ? ev.updatedAt : null),
       ...(live ? {} : { reason: ev.reason ?? "stop" }),
       ts: Date.now(),
@@ -3558,7 +3558,7 @@ export function createHubServer({
           diskRows = diskRows.filter((row) => !row.empty);
           liveRows = liveRows.filter((row) => row.firstUserText || row.name);
         }
-        // live 行用内容时间（文件 mtime/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
+        // live 行用内容时间（磁盘内容时间/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
         // cwdExists 由这里补上（registry 快照没有磁盘扫描字段），供 aggregateWorkspaces 产出 `exists`。
         liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));
         // 行只增 `inactive` 布尔（缺省 false）；inactive 的行仍留在列表里（客户端负责折叠）。
