@@ -83,7 +83,7 @@ if (SELFTEST) {
   bad += runBad("server-ignore-key", (file, text) => {
     if (file !== "server.mjs") return text;
     return text.replace(
-      "        const outcome = await sessionCreateIdem.run(authIdempotencyKey(req, auth), clientRequestId, createOnce);",
+      "        const outcome = await sessionCreateIdem.run(authIdempotencyKey(req, auth), clientRequestId, createOnce, cwd);",
       "        const outcome = { dedupe: false, value: await createOnce() };",
     );
   });
@@ -96,7 +96,7 @@ if (SELFTEST) {
 }
 
 delete process.env.PI_HUB_NO_AUTH;
-process.env.PI_HUB_MAX_LIVE = "8";
+process.env.PI_HUB_MAX_LIVE = "64";
 process.env.PI_HUB_WEB = "off";
 
 let failures = 0;
@@ -201,6 +201,29 @@ const { createSessionCreateIdempotency, authIdempotencyKey, SESSION_CREATE_IDEMP
       "TTL 内命中（999ms），过期（1000ms）后重新创建",
       calls === 2 && a.value.id === "s-1" && b.value.id === "s-1" && b.dedupe === true && c.dedupe === false && c.value.id === "s-2",
       JSON.stringify({ calls, a, b, c }),
+    );
+  }
+
+  // 6b) A1：60 s 边界（59_999ms 命中 / 60_000ms 新键）与 canonical cwd 作用域隔离
+  {
+    let now = 5_000_000;
+    let calls = 0;
+    const idem = createSessionCreateIdempotency({ now: () => now });
+    const create = async () => ({ id: `s-${++calls}` });
+    const a = await idem.run("primary", "op-60s", create, "/tmp/proj-a");
+    now += SESSION_CREATE_IDEMPOTENCY_TTL_MS - 1;
+    const edge = await idem.run("primary", "op-60s", create, "/tmp/proj-a");
+    now += 1;
+    const expired = await idem.run("primary", "op-60s", create, "/tmp/proj-a");
+    const otherDir = await idem.run("primary", "op-60s", create, "/tmp/proj-b");
+    check(
+      "A1 跨 60s：59_999ms 命中（dedupe=true），60_000ms 重新创建；不同 canonical cwd 作用域独立",
+      calls === 3 &&
+        a.dedupe === false && a.value.id === "s-1" &&
+        edge.dedupe === true && edge.value.id === "s-1" &&
+        expired.dedupe === false && expired.value.id === "s-2" &&
+        otherDir.dedupe === false && otherDir.value.id === "s-3",
+      JSON.stringify({ calls, a, edge, expired, otherDir }),
     );
   }
 
@@ -343,7 +366,8 @@ class FakeSession {
 
 let createdIds = [];
 let failOnceCwd = null;
-const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+let idemNow = Date.now();
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), now: () => idemNow, livenessScanMs: 0 });
 hub.registry.createSession = (opts) => {
   if (failOnceCwd && opts.cwd === failOnceCwd) {
     failOnceCwd = null;
@@ -422,12 +446,15 @@ try {
   const id1 = first.body?.session?.id;
   const createdAfterFirst = createdIds.length;
   const second = await api("POST", "/v1/sessions", { cwd: CWD, clientRequestId: "client-seq-1" });
-  check("同 key 首次 POST ⇒ 201 + session id", first.status === 201 && typeof id1 === "string" && createdAfterFirst === 1, `${first.status} ${JSON.stringify(first.body)?.slice(0, 160)}`);
+  const stripDedupe = (body) => { const { dedupe, ...rest } = body ?? {}; return JSON.stringify(rest); };
+  check("同 key 首次 POST ⇒ 201 + dedupe:false + session id", first.status === 201 && first.body?.dedupe === false && typeof id1 === "string" && createdAfterFirst === 1, `${first.status} ${JSON.stringify(first.body)?.slice(0, 160)}`);
   check(
-    "同 key 重复 POST ⇒ 同一 session id、不再 spawn",
-    second.status === 201 && second.body?.session?.id === id1 && createdIds.length === 1,
-    JSON.stringify({ status: second.status, id: second.body?.session?.id, created: createdIds.length }),
+    "同 key 重复 POST ⇒ 200 + dedupe:true + 同一 session id、不再 spawn、除 dedupe 外 body 同首次",
+    second.status === 200 && second.body?.dedupe === true && second.body?.session?.id === id1 && createdIds.length === 1 &&
+      stripDedupe(second.body) === stripDedupe(first.body),
+    JSON.stringify({ status: second.status, body: second.body?.dedupe, id: second.body?.session?.id, created: createdIds.length }),
   );
+  check("resume/无 key 响应也显式 dedupe:false（只增字段兼容）", first.body?.dedupe === false && second.body?.dedupe === true);
   check("同 key 重复 POST 回显 boot 一致（false）", second.body?.boot === false, JSON.stringify(second.body?.boot));
 
   // 2) 同 key 并发：6 个同时到，只 spawn 一次、全部同一 id
@@ -438,9 +465,11 @@ try {
     );
     const ids = new Set(results.map((r) => r.body?.session?.id));
     check(
-      "同 key 并发 6 个 POST：只 spawn 一次、全部返回同一 session id",
-      results.every((r) => r.status === 201) && createdIds.length === before + 1 && ids.size === 1 && !ids.has(id1),
-      JSON.stringify({ statuses: results.map((r) => r.status), created: createdIds.length - before, ids: [...ids] }),
+      "同 key 并发 6 个 POST：只 spawn 一次、恰一个 201+dedupe:false 其余 200+dedupe:true、全部同一 session id",
+      results.filter((r) => r.status === 201 && r.body?.dedupe === false).length === 1 &&
+        results.filter((r) => r.status === 200 && r.body?.dedupe === true).length === 5 &&
+        createdIds.length === before + 1 && ids.size === 1 && !ids.has(id1),
+      JSON.stringify({ statuses: results.map((r) => r.status), dedupe: results.map((r) => r.body?.dedupe), created: createdIds.length - before, ids: [...ids] }),
     );
   }
 
@@ -477,7 +506,7 @@ try {
     const replay = await api("POST", "/v1/sessions", { cwd: CWD, clientRequestId: "client-fail-1" });
     check(
       "失败（500）不缓存：同 key 重试成功并缓存，三次后只建一个",
-      failed.status === 500 && retried.status === 201 && replay.status === 201 &&
+      failed.status === 500 && retried.status === 201 && retried.body?.dedupe === false && replay.status === 200 && replay.body?.dedupe === true &&
         retried.body?.session?.id === replay.body?.session?.id && createdIds.length === before + 1,
       JSON.stringify({ failed: failed.status, retried: retried.status, replay: replay.status, created: createdIds.length - before }),
     );
@@ -489,8 +518,55 @@ try {
     const resumed = await api("POST", "/v1/sessions", { id: id1, cwd: CWD });
     check(
       "resume（body.id）语义不变：返回同一 id、不新建",
-      resumed.status === 201 && resumed.body?.session?.id === id1 && createdIds.length === before,
+      resumed.status === 201 && resumed.body?.dedupe === false && resumed.body?.session?.id === id1 && createdIds.length === before,
       JSON.stringify({ status: resumed.status, id: resumed.body?.session?.id, created: createdIds.length - before }),
+    );
+  }
+
+  // 6b) A1 canonical cwd：两目录（含符号链接归一）、非目录/不存在拒绝、跨 60s、同 key 不同目录独立
+  {
+    const dirA = path.join(CWD, "proj-a");
+    const dirB = path.join(CWD, "proj-b");
+    const linkA = path.join(CWD, "link-a");
+    const fileC = path.join(CWD, "not-a-dir.txt");
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    fs.writeFileSync(fileC, "x\n");
+    try { fs.symlinkSync(dirA, linkA); } catch {}
+
+    const missing = await api("POST", "/v1/sessions", { cwd: path.join(CWD, "does-not-exist") });
+    check("不存在 cwd ⇒ 400 cwd_missing", missing.status === 400 && missing.body?.error?.code === "cwd_missing", JSON.stringify(missing.body)?.slice(0, 160));
+    const notDir = await api("POST", "/v1/sessions", { cwd: fileC });
+    check("非目录 cwd ⇒ 400 cwd_missing", notDir.status === 400 && notDir.body?.error?.code === "cwd_missing", JSON.stringify(notDir.body)?.slice(0, 160));
+
+    const before = createdIds.length;
+    const a1 = await api("POST", "/v1/sessions", { cwd: linkA, clientRequestId: "client-two-dirs" });
+    const a2 = await api("POST", "/v1/sessions", { cwd: dirA, clientRequestId: "client-two-dirs" });
+    const b1 = await api("POST", "/v1/sessions", { cwd: dirB, clientRequestId: "client-two-dirs" });
+    check(
+      "canonical cwd：符号链接入口 realpath 归一后与真实目录同键命中（200 dedupe:true），两目录同 key 独立（201 新会话）",
+      a1.status === 201 && a1.body?.dedupe === false && a1.body?.session?.cwd === fs.realpathSync(dirA) &&
+        a2.status === 200 && a2.body?.dedupe === true && a2.body?.session?.id === a1.body?.session?.id &&
+        b1.status === 201 && b1.body?.dedupe === false && b1.body?.session?.id !== a1.body?.session?.id &&
+        createdIds.length === before + 2,
+      JSON.stringify({ a1: [a1.status, a1.body?.session?.cwd], a2: [a2.status, a2.body?.dedupe], b1: [b1.status, b1.body?.session?.cwd], created: createdIds.length - before }),
+    );
+
+    // 跨 60 s（注入时钟）：59_999ms 命中 200；60_000ms 新创建 201；同一操作键改目标目录（新 canonical cwd）也是新键。
+    const baseNow = idemNow;
+    const k1 = await api("POST", "/v1/sessions", { cwd: dirA, clientRequestId: "client-60s" });
+    idemNow = baseNow + 60_000 - 1;
+    const kHit = await api("POST", "/v1/sessions", { cwd: dirA, clientRequestId: "client-60s" });
+    idemNow = baseNow + 60_000;
+    const kExpired = await api("POST", "/v1/sessions", { cwd: dirA, clientRequestId: "client-60s" });
+    const kOtherDir = await api("POST", "/v1/sessions", { cwd: dirB, clientRequestId: "client-60s" });
+    check(
+      "A1 跨 60s（e2e）：59_999ms ⇒ 200 dedupe:true 同 id；60_000ms ⇒ 201 dedupe:false 新 id；改目标目录 ⇒ 新键新会话",
+      k1.status === 201 && k1.body?.dedupe === false &&
+        kHit.status === 200 && kHit.body?.dedupe === true && kHit.body?.session?.id === k1.body?.session?.id &&
+        kExpired.status === 201 && kExpired.body?.dedupe === false && kExpired.body?.session?.id !== k1.body?.session?.id &&
+        kOtherDir.status === 201 && kOtherDir.body?.dedupe === false && kOtherDir.body?.session?.id !== kExpired.body?.session?.id,
+      JSON.stringify({ k1: k1.status, hit: [kHit.status, kHit.body?.dedupe], expired: [kExpired.status, kExpired.body?.session?.id], otherDir: kOtherDir.status }),
     );
   }
 

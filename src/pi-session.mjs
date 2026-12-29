@@ -52,7 +52,17 @@ const READ_ONLY_COMMANDS = new Set([
   "get_entries",
   "get_available_thinking_levels",
   "export_html",
+  "client_capabilities",
+  "get_capabilities",
 ]);
+/**
+ * A3（W1 冻结）：Hub 作为 Pi RPC 客户端显式声明能渲染/保留 `masked`/`sensitive` 的输入对话框。
+ * 新宿主（Pi RPC）只在收到此声明后才下发带标记的 `ui.input`（否则 fail-closed 直接按取消）；
+ * 旧宿主不认这条命令，回 error/忽略，由 #start 吞错保持兼容。
+ */
+export const RPC_CLIENT_CAPABILITIES = Object.freeze({
+  extensionUI: Object.freeze({ input: Object.freeze({ masked: true, sensitive: true }) }),
+});
 /** message_update 顶层 usage 的最小发送间隔。 */
 export const USAGE_THROTTLE_MS = 500;
 /**
@@ -359,6 +369,15 @@ export class LiveSession {
     // 子进程早退后往 stdin 写会 EPIPE：没有 error 监听时那是未捕获异常，会把 hub 一起带走。
     // 真正的「只回 5xx」由 #write 的 writable 检查负责，这里只负责不让事件逃出去。
     this.child.stdin.on("error", (err) => this.log("pi.stdin error", this.id, err.message));
+    // A3：spawn 后立即声明客户端能力（早于 extension session_start 后的首个 prompt，也早于 get_state 等待）。
+    // 旧 Pi：未知命令回 error（或忽略），只记一行日志，不阻断启动。
+    try {
+      this.#rpc("client_capabilities", { capabilities: RPC_CLIENT_CAPABILITIES }, 5000).catch((err) => {
+        this.log("client_capabilities unsupported", this.id, err?.message ?? String(err));
+      });
+    } catch (err) {
+      this.log("client_capabilities write failed", this.id, err?.message ?? String(err));
+    }
 
     let state = null;
     try {

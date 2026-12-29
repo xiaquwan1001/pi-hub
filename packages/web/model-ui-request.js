@@ -54,6 +54,22 @@ export function uiRequestExpired(receivedAt, timeoutMs, nowMs) {
   return left !== null && left <= 0;
 }
 
+/**
+ * 敏感输入（A3 / W1 冻结）：只认显式 `masked`/`sensitive` 字段，绝不按 title/占位符猜密码。
+ * 即使字段要求敏感，也要服务端显式声明 `masked-ui-input` 能力才允许收集；
+ * 能力未知（旧服务端 / health 未回来）或缺失一律 fail-closed 拒绝收集。
+ * @param {{method?: string, masked?: unknown, sensitive?: unknown}} req
+ * @param {{capabilities?: unknown, capabilitiesKnown?: unknown}} [caps]
+ * @returns {{secret: boolean, allowed: boolean}}
+ */
+export function uiRequestSecretPolicy(req, caps = {}) {
+  const wantsSecret = req?.method === "input" && (req.masked === true || req.sensitive === true);
+  if (!wantsSecret) return { secret: false, allowed: true };
+  const known = caps?.capabilitiesKnown === true;
+  const list = Array.isArray(caps?.capabilities) ? caps.capabilities : [];
+  return { secret: true, allowed: known && list.includes("masked-ui-input") };
+}
+
 /** 作答失败错误键：409 / unknown_ui_request 用专用键，其余返回 null（调用方走各自通用兜底）。 */
 export function uiRequestErrorKey(status, errorCode) {
   if (errorCode === "unknown_ui_request" || Number(status) === 409) return "error.unknown_ui_request";

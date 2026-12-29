@@ -16,6 +16,7 @@ import "./_isolate.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-ui-answer-"));
 const TMP_CWD = path.join(TMP, "cwd");
@@ -29,6 +30,7 @@ fs.writeFileSync(
   `#!/usr/bin/env node
 const fs = require("node:fs");
 let buf = "";
+let caps = false;
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
   buf += d;
@@ -41,6 +43,24 @@ process.stdin.on("data", (d) => {
     let rec;
     try { rec = JSON.parse(line); } catch { continue; }
     if (rec.type === "extension_ui_response") continue;
+    if (rec.type === "client_capabilities") {
+      const input = rec.capabilities && rec.capabilities.extensionUI && rec.capabilities.extensionUI.input;
+      caps = Boolean(input && input.masked === true && input.sensitive === true);
+      if (process.env.FAKE_PI_REJECT_CAPS === "1") {
+        process.stdout.write(JSON.stringify({ id: rec.id, type: "response", command: rec.type, success: false, error: "Unknown command: client_capabilities" }) + "\\n");
+      } else {
+        process.stdout.write(JSON.stringify({ id: rec.id, type: "response", command: rec.type, success: true, data: {} }) + "\\n");
+      }
+      continue;
+    }
+    if (rec.type === "prompt" && rec.message === "ASK_MASKED") {
+      // 模拟上游 RPC 模式：只有客户端显式声明 masked+sensitive 能力才下发敏感输入；否则 fail-closed 直接不弹。
+      if (caps) {
+        process.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "ui-ask-masked", method: "input", title: "占位标题", placeholder: "占位", masked: true, sensitive: true }) + "\\n");
+      }
+      process.stdout.write(JSON.stringify({ id: rec.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } }) + "\\n");
+      continue;
+    }
     const data = rec.type === "get_state"
       ? { sessionFile: null, sessionName: "fake", model: null, messageCount: 0, isStreaming: false }
       : { ok: true };
@@ -113,6 +133,19 @@ try {
   sessionId = created.body?.session?.id;
   session = hub.registry.get(sessionId);
   check("夹具：live 会话建立", created.status === 201 && Boolean(session), `status=${created.status}`);
+  // A3：Hub 作为 Pi RPC 客户端在 spawn 时显式声明 masked/sensitive 能力（不声明则上游 fail-closed 不下发敏感输入）
+  const capFrame = readPiFrames().find((f) => f.type === "client_capabilities");
+  check(
+    "A3 RPC 能力声明：Hub spawn 时向 Pi 发送 client_capabilities{extensionUI.input.masked/sensitive:true}",
+    capFrame?.capabilities?.extensionUI?.input?.masked === true && capFrame?.capabilities?.extensionUI?.input?.sensitive === true,
+    JSON.stringify(capFrame ?? null),
+  );
+  const healthCaps = await call("GET", "/v1/health");
+  check(
+    "A3 服务端能力声明：GET /v1/health.capabilities 含 masked-ui-input",
+    healthCaps.status === 200 && Array.isArray(healthCaps.body?.capabilities) && healthCaps.body.capabilities.includes("masked-ui-input"),
+    JSON.stringify(healthCaps.body?.capabilities ?? null),
+  );
   const UI_ID = "u-mask-endpoint";
   session.onStdout(`${JSON.stringify({ type: "extension_ui_request", id: UI_ID, method: "input", title: "sudo 密码", masked: true, sensitive: true })}\n`);
   const uiEvent = session.ring.find((e) => e.type === "ui_request" && e.uiId === UI_ID);
@@ -247,6 +280,52 @@ try {
   check("逃生阀放行后答案只写回 pi stdin", allowedReply.length === 1 && allowedReply[0].value === SENTINEL3);
   check("逃生阀放行后哨兵仍不进 ring/snapshot/日志", !JSON.stringify(session.ring).includes(SENTINEL3) && !JSON.stringify(session.snapshot()).includes(SENTINEL3) && capturedLogs.every((l) => !l.includes(SENTINEL3)));
 
+  // ---------- 9) A3 真实子进程 RPC→Hub 链路：能力声明后才有 masked ui_request；旧 Pi 拒绝能力命令仍能建会话 ----------
+  {
+    // 9a) 已声明能力 ⇒ prompt 触发上游仅在有声明时下发 masked/sensitive ui_request
+    const RPC_UI_ID = "ui-ask-masked";
+    const ask = await call("POST", `/v1/sessions/${sessionId}/prompt`, { body: { text: "ASK_MASKED" } });
+    let rpcUi = null;
+    for (let i = 0; i < 40 && !rpcUi; i++) {
+      rpcUi = session.ring.find((e) => e.type === "ui_request" && e.uiId === RPC_UI_ID) ?? null;
+      if (!rpcUi) await sleep(25);
+    }
+    check(
+      "A3 RPC→Hub：声明能力后子进程发 extension_ui_request(masked/sensitive) → Hub ui_request 事件两标志 true",
+      ask.status === 200 && Boolean(rpcUi) && rpcUi.masked === true && rpcUi.sensitive === true && session.uiPending.has(RPC_UI_ID),
+      JSON.stringify({ ask: ask.status, rpcUi: rpcUi && { masked: rpcUi.masked, sensitive: rpcUi.sensitive } }),
+    );
+    if (rpcUi) await call("POST", `/v1/sessions/${sessionId}/ui/${RPC_UI_ID}`, { body: { cancelled: true } });
+
+    // 9b) 旧 Pi 不认 client_capabilities（回 error）⇒ Hub 启动/建会话不受阻
+    process.env.FAKE_PI_REJECT_CAPS = "1";
+    const oldCreate = await call("POST", "/v1/sessions", { body: { cwd: TMP_CWD } });
+    delete process.env.FAKE_PI_REJECT_CAPS;
+    check(
+      "A3 旧 Pi 兼容：client_capabilities 被拒（success:false）时 POST /v1/sessions 仍 201 且会话 ready",
+      oldCreate.status === 201 && Boolean(oldCreate.body?.session?.id) && hub.registry.get(oldCreate.body.session.id)?.ready === true,
+      JSON.stringify({ status: oldCreate.status, id: oldCreate.body?.session?.id ?? null }),
+    );
+    const oldSessionId = oldCreate.body?.session?.id;
+    if (oldSessionId) await call("DELETE", `/v1/sessions/${oldSessionId}`, { body: { delete: true } }).catch(() => {});
+  }
+
+  // ---------- 10) A3 无能力负例（直接驱动假 RPC 子进程，不经 Hub 声明）：敏感输入 fail-closed 不弹 UI ----------
+await (async () => {
+  const child = spawn(process.execPath, [FAKE_PI], { env: { ...process.env, FAKE_PI_IN_LOG: IN_LOG }, stdio: ["pipe", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stdin.write(JSON.stringify({ id: "p1", type: "prompt", message: "ASK_MASKED" }) + "\n");
+  child.stdin.end();
+  await new Promise((resolve) => child.on("exit", resolve));
+  const lines = out.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  const hasUi = lines.some((l) => l.type === "extension_ui_request");
+  check(
+    "A3 无能力负例：未声明 client_capabilities 时上游不向客户端索要敏感输入（无 masked ui_request）",
+    !hasUi && lines.some((l) => l.type === "response" && l.command === "prompt" && l.success === true),
+    JSON.stringify(lines.map((l) => l.type + ":" + (l.command ?? l.method ?? ""))),
+  );
+})();
   await call("DELETE", `/v1/sessions/${sessionId}`);
 } catch (err) {
   failures++;
@@ -255,6 +334,7 @@ try {
   await hub.close().catch(() => {});
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log = origLog;
-  console.log(failures === 0 ? "UI-ANSWER-ENDPOINT: OK" : `UI-ANSWER-ENDPOINT: ${failures} FAILURE(S)`);
-  process.exit(failures === 0 ? 0 : 1);
 }
+
+console.log(failures === 0 ? "UI-ANSWER-ENDPOINT: OK" : `UI-ANSWER-ENDPOINT: ${failures} FAILURE(S)`);
+process.exit(failures === 0 ? 0 : 1);

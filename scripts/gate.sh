@@ -408,6 +408,8 @@ case "$MODE" in
     run_step "web-group-menu:selftest" 240 node "$HUB/test/web-group-menu.mjs" --selftest
     # 宿主保活：active/parked 不回收，无待办的 settled 即时释放；旧 pi-auto 契约仍退役
     run_step "host-liveness" 60 node "$HUB/test/host-liveness.mjs"
+    # A2 真实插件 liveness 夹具：按会话 provider（timer/bg/cancel/切会话/reload）+ lease 只 touch 负例
+    run_step "plugin-liveness-fixture" 120 node "$HUB/test/plugin-liveness-fixture.mjs"
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
     run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
     # 判活回收 × 交棒血缘联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handedOffTo + 阴控

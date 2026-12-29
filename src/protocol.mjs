@@ -32,7 +32,8 @@ export const CONNECTION = {
  *   queue-rewrite（队列改写端点）/ bridge-answer（sudo bridge 回答端点）/ session-inactive（会话不活跃标记）/
  *   global-sse（全局 /v1/events 流）/ handoff（交接端点）/ session-create-idempotency（clientRequestId 幂等）/
  *   prompt-idempotency（clientMessageId 幂等）/ error-retry（统一 errorEnvelope retryable/retryAfterMs + Retry-After）/
- *   attach-relay（attach 实时流 Unix socket ingress）/ attach-rewind（attach control 平面 rewind 转发）。
+ *   attach-relay（attach 实时流 Unix socket ingress）/ attach-rewind（attach control 平面 rewind 转发）/
+ *   masked-ui-input（A3：ui_request input 的 masked/sensitive 透传 + 掩码答案传输门 + 向 Pi RPC 声明客户端能力）。
  */
 export const PROTOCOL_CAPABILITIES = Object.freeze([
   "queue-rewrite",
@@ -45,6 +46,7 @@ export const PROTOCOL_CAPABILITIES = Object.freeze([
   "error-retry",
   "attach-relay",
   "attach-rewind",
+  "masked-ui-input",
 ]);
 
 /**

@@ -242,8 +242,13 @@ class FakeSession {
   }
 }
 
-const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
-hub.registry.createSession = (opts) => new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name });
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), livenessScanMs: 0 });
+let createdCount = 0;
+hub.registry.createSession = (opts) => {
+  createdCount += 1;
+  return new FakeSession({ id: opts.id, cwd: opts.cwd, name: opts.name });
+};
+const stripDedupe = (body) => { const { dedupe, ...rest } = body ?? {}; return JSON.stringify(rest); };
 const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
 const auth = { authorization: `Bearer ${hub.token}` };
@@ -267,23 +272,25 @@ try {
   const p1 = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "第一条", clientMessageId: "msg-1" });
   const p1b = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "第一条", clientMessageId: "msg-1" });
   check(
-    "同 clientMessageId 重复：只投递一次，返回首次同一响应",
-    p1.status === 200 && p1.body?.disposition === "started" && p1b.status === 200 && JSON.stringify(p1b.body) === JSON.stringify(p1.body) && session.prompts.length === 1,
+    "同 clientMessageId 重复：只投递一次，同 status 同业务字段（首次 dedupe:false / 命中 dedupe:true）",
+    p1.status === 200 && p1.body?.disposition === "started" && p1.body?.dedupe === false &&
+      p1b.status === 200 && p1b.body?.dedupe === true && stripDedupe(p1b.body) === stripDedupe(p1.body) &&
+      session.prompts.length === 1,
     JSON.stringify({ p1: p1.body, p1b: p1b.body, prompts: session.prompts.length }),
   );
 
   const p2 = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "第二条", clientMessageId: "msg-2" });
   check(
     "阴控：不同 clientMessageId 两次均生效（投递 2 次）",
-    p2.status === 200 && session.prompts.length === 2 && session.prompts[1].message === "第二条",
+    p2.status === 200 && p2.body?.dedupe === false && session.prompts.length === 2 && session.prompts[1].message === "第二条",
     JSON.stringify({ status: p2.status, prompts: session.prompts.length }),
   );
 
   const p3 = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "无幂等键" });
   const p4 = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "无幂等键" });
   check(
-    "不带 clientMessageId：保持旧行为（每次各投递一次）",
-    p3.status === 200 && p4.status === 200 && session.prompts.length === 4,
+    "不带 clientMessageId：保持旧行为（每次各投递一次，dedupe:false）",
+    p3.status === 200 && p4.status === 200 && p3.body?.dedupe === false && p4.body?.dedupe === false && session.prompts.length === 4,
     String(session.prompts.length),
   );
 
@@ -291,9 +298,13 @@ try {
     Array.from({ length: 5 }, () => api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "并发", clientMessageId: "msg-conc" })),
   );
   check(
-    "同 clientMessageId 并发 5 次：只投递一次，全部 200 同一响应",
-    conc.every((r) => r.status === 200) && session.prompts.length === 5 && new Set(conc.map((r) => JSON.stringify(r.body))).size === 1,
-    JSON.stringify({ prompts: session.prompts.length, statuses: conc.map((r) => r.status) }),
+    "同 clientMessageId 并发 5 次：只投递一次，全部 200；恰一个 dedupe:false 其余 dedupe:true 且业务字段一致",
+    conc.every((r) => r.status === 200) &&
+      conc.filter((r) => r.body?.dedupe === false).length === 1 &&
+      conc.filter((r) => r.body?.dedupe === true).length === 4 &&
+      new Set(conc.map((r) => stripDedupe(r.body))).size === 1 &&
+      session.prompts.length === 5,
+    JSON.stringify({ prompts: session.prompts.length, statuses: conc.map((r) => r.status), dedupe: conc.map((r) => r.body?.dedupe) }),
   );
 
   session.failNext = true;
@@ -301,8 +312,9 @@ try {
   const retryRes = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "失败重试", clientMessageId: "msg-fail" });
   const cachedRes = await api("POST", `/v1/sessions/${sessionId}/prompt`, { text: "失败重试", clientMessageId: "msg-fail" });
   check(
-    "失败不缓存：首次 409，同 id 重试 200 并缓存，再重放不再投递",
-    failRes.status === 409 && failRes.body?.error?.code === "prompt_rejected" && retryRes.status === 200 && cachedRes.status === 200 && session.prompts.length === 7,
+    "失败不缓存：首次 409，同 id 重试 200 dedupe:false 并缓存，再重放 200 dedupe:true 不再投递",
+    failRes.status === 409 && failRes.body?.error?.code === "prompt_rejected" && retryRes.status === 200 && retryRes.body?.dedupe === false &&
+      cachedRes.status === 200 && cachedRes.body?.dedupe === true && stripDedupe(cachedRes.body) === stripDedupe(retryRes.body) && session.prompts.length === 7,
     JSON.stringify({ fail: failRes.status, retry: retryRes.status, prompts: session.prompts.length }),
   );
 
@@ -324,10 +336,54 @@ try {
   const a1 = await api("POST", "/v1/sessions/attached-1/prompt", { text: "转桌面", clientMessageId: "msg-att-1" });
   const a2 = await api("POST", "/v1/sessions/attached-1/prompt", { text: "转桌面", clientMessageId: "msg-att-1" });
   check(
-    "attach 模式 202 分支同样幂等（重复只投递一次，返回首次 202）",
-    a1.status === 202 && a1.body?.disposition === "attached" && a1.body?.forwarded === true && a2.status === 202 && JSON.stringify(a2.body) === JSON.stringify(a1.body) && attached.prompts.length === 1,
+    "attach 模式 202 分支同样幂等（同 status 202，首次 dedupe:false / 命中 dedupe:true，只投递一次）",
+    a1.status === 202 && a1.body?.disposition === "attached" && a1.body?.forwarded === true && a1.body?.dedupe === false &&
+      a2.status === 202 && a2.body?.dedupe === true && stripDedupe(a2.body) === stripDedupe(a1.body) && attached.prompts.length === 1,
     JSON.stringify({ a1: a1.body, a2: a2.body, prompts: attached.prompts.length }),
   );
+
+  // A1：create 成功 prompt 失败重试 —— 重试 create 命中同一会话（200 dedupe:true，不新建），prompt 用同一
+  // clientMessageId 重试成功；两目录同 clientRequestId/同 clientMessageId 各自独立投递。
+  {
+    const beforeCreate = createdCount;
+    const c = await api("POST", "/v1/sessions", { cwd: CWD, clientRequestId: "cid-create-prompt-fail" });
+    const sid = c.body?.session?.id;
+    const s = hub.registry.get(sid);
+    s.failNext = true;
+    const failedPrompt = await api("POST", `/v1/sessions/${sid}/prompt`, { text: "kickoff", clientMessageId: "cmid-coupled" });
+    const replayCreate = await api("POST", "/v1/sessions", { cwd: CWD, clientRequestId: "cid-create-prompt-fail" });
+    const retryPrompt = await api("POST", `/v1/sessions/${sid}/prompt`, { text: "kickoff", clientMessageId: "cmid-coupled" });
+    const replayPrompt = await api("POST", `/v1/sessions/${sid}/prompt`, { text: "kickoff", clientMessageId: "cmid-coupled" });
+    check(
+      "A1 create 成功 / prompt 失败重试：create 201 dedupe:false；prompt 409 不缓存；重试 create ⇒ 200 dedupe:true 同会话不新建；同 clientMessageId 重试 prompt ⇒ 200 dedupe:false 再重放 dedupe:true",
+      c.status === 201 && c.body?.dedupe === false &&
+        failedPrompt.status === 409 && failedPrompt.body?.error?.code === "prompt_rejected" &&
+        replayCreate.status === 200 && replayCreate.body?.dedupe === true && replayCreate.body?.session?.id === sid && createdCount === beforeCreate + 1 &&
+        retryPrompt.status === 200 && retryPrompt.body?.dedupe === false &&
+        replayPrompt.status === 200 && replayPrompt.body?.dedupe === true && stripDedupe(replayPrompt.body) === stripDedupe(retryPrompt.body) &&
+        s.prompts.length === 2,
+      JSON.stringify({ create: c.status, failed: failedPrompt.status, replayCreate: [replayCreate.status, replayCreate.body?.dedupe], retry: [retryPrompt.status, retryPrompt.body?.dedupe], replay: replayPrompt.status, created: createdCount - beforeCreate, prompts: s.prompts.length }),
+    );
+  }
+  {
+    const dirA = fs.mkdtempSync(path.join(CWD, "dir-a-"));
+    const dirB = fs.mkdtempSync(path.join(CWD, "dir-b-"));
+    const ca = await api("POST", "/v1/sessions", { cwd: dirA, clientRequestId: "cid-two-dirs" });
+    const cb = await api("POST", "/v1/sessions", { cwd: dirB, clientRequestId: "cid-two-dirs" });
+    const ida = ca.body?.session?.id;
+    const idb = cb.body?.session?.id;
+    const pa1 = await api("POST", `/v1/sessions/${ida}/prompt`, { text: "同操作键", clientMessageId: "cmid-two-dirs" });
+    const pb1 = await api("POST", `/v1/sessions/${idb}/prompt`, { text: "同操作键", clientMessageId: "cmid-two-dirs" });
+    const pa2 = await api("POST", `/v1/sessions/${ida}/prompt`, { text: "同操作键", clientMessageId: "cmid-two-dirs" });
+    check(
+      "A1 两目录：同 clientRequestId 建出两个独立会话；同 clientMessageId 投递各自生效（首次各 dedupe:false）并按 sessionId 分别重放",
+      ca.status === 201 && cb.status === 201 && ca.body?.dedupe === false && cb.body?.dedupe === false && ida && idb && ida !== idb &&
+        pa1.status === 200 && pa1.body?.dedupe === false && pb1.status === 200 && pb1.body?.dedupe === false &&
+        pa2.status === 200 && pa2.body?.dedupe === true &&
+        hub.registry.get(ida).prompts.length === 1 && hub.registry.get(idb).prompts.length === 1,
+      JSON.stringify({ ca: ca.status, cb: cb.status, ids: [ida, idb], pa1: pa1.body?.dedupe, pb1: pb1.body?.dedupe, pa2: pa2.body?.dedupe }),
+    );
+  }
 } finally {
   await hub.close?.().catch(() => {});
   try {

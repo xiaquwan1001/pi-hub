@@ -552,6 +552,7 @@ export const EN = {
   "uiRequest.allow": "Allow",
   "uiRequest.reject": "Reject",
   "uiRequest.queued": "{count} more request(s) queued",
+  "uiRequest.sensitiveUnsupported": "This server has not confirmed masked/sensitive input support, so sensitive input collection was refused. Cancel and update the server.",
   // ---------- net ----------
   "net.gapReloading": "Stream gap; reloading history",
   "net.connected": "Connected",
