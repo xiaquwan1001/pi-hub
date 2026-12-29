@@ -2,7 +2,7 @@
 
 ## v1.23.0 — 2026-12-29（A1 重放反馈 + A3 敏感输入能力；protocolVersion 仍 1）
 
-> 全部 additive，`protocolVersion` 仍 **1**；契约计数不变（**95 端点 / 40 事件 / 150 错误码**）；web 生成物与 lock 同步 `packageVersion` 1.23.0（Android lock/生成物由 Android lane 后续同步，本轮只读核验不改）。
+> 全部 additive，`protocolVersion` 仍 **1**；契约计数不变（**95 端点 / 40 事件 / 150 错误码**）；Web 与 Android 生成物和两份协议锁同步 `packageVersion` 1.23.0。
 
 - **`POST /v1/sessions` 只增响应字段 `dedupe:boolean`**（required:false）：首次创建 `201 dedupe:false`、短窗口（60 s）幂等命中 `200 dedupe:true` 并回首次完整 value；入口 `cwd` 按 `realpath` canonical 化并拒绝不存在/非目录（`400 cwd_missing`）；幂等作用域 = 鉴权主体 + canonical cwd + `clientRequestId`（两目录即使同 key 也独立）。
 - **`POST /v1/sessions/:id/prompt` 只增响应字段 `dedupe:boolean`**（required:false）：保持 200/202 语义，首次与命中同 status 同业务字段（仅 `dedupe` 标明重放）。
