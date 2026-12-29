@@ -7375,9 +7375,9 @@ function scenarioChecks(obs) {
   const views = eSetup?.usageViews;
   add(
     "场景 E（用量）：四次调用合计可切单次，后台刷新不串到累计，顶栏不把累计当上下文",
-    views?.pickerShown && views?.pickerGone && views.totals["本轮 tokens"] === "440" && !("上下文 tokens" in views.totals) &&
-      views.point["本次 tokens"] === "110" && views.point["上下文 tokens"] === "100" &&
-      views.session["累计 tokens"] === "987" && !("上下文 tokens" in views.session),
+    views?.pickerShown && views?.pickerGone && views.totals["本轮 tokens"] === "440" && !("上下文" in views.totals) &&
+      views.point["本次 tokens"] === "110" && views.point["上下文"] === "100" &&
+      views.session["累计 tokens"] === "987" && !("上下文" in views.session),
     err(eSetup) || JSON.stringify(views),
   );
   add(

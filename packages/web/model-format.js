@@ -315,7 +315,8 @@ export function usageStatRows(stats) {
   const rows = [];
   const push = (field, value) => rows.push({ field, value });
   const ctx = stats?.contextUsage ?? null;
-  const ctxTokens = Number.isFinite(ctx?.tokens) ? ctx.tokens : stats?.tokens?.total;
+  // 累计账单含旧分支和多次请求，不能代替未知的当前上下文（如压缩后、只读跟随）。
+  const ctxTokens = Number.isFinite(ctx?.tokens) ? ctx.tokens : null;
   const win = Number.isFinite(ctx?.contextWindow) ? formatContextWindow(ctx.contextWindow) : "";
   if (Number.isFinite(ctxTokens) && win) push("context", `${formatTokens(ctxTokens)}/${win}`);
   else if (Number.isFinite(ctxTokens)) push("context", formatTokens(ctxTokens));
