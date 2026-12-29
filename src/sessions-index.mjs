@@ -699,6 +699,20 @@ export function projectMessageBlocks(message, { turnIndex = 0, messageIndex = 0 
 }
 
 /**
+ * 历史消息里的思考块总数（`blocks[].type === "thinking"`；`/stats.thinkingBlocks` 口径，
+ * 文件聚合 / live / attach 三处共用同一计数，避免各写一份口径）。
+ * @param {any[]} messages `readHistory` 规整后的消息（可空）
+ * @returns {number}
+ */
+export function countThinkingBlocks(messages) {
+  let count = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    for (const b of Array.isArray(m?.blocks) ? m.blocks : []) if (b?.type === "thinking") count++;
+  }
+  return count;
+}
+
+/**
  * 从会话文件读取历史消息（只读；按完整 JSONL 行解析，半行丢弃）。
  *
  * 解析结果按 `(file, mtimeMs, size)` 缓存在 `historyCache`（同 `readFileMeta` 的 `fileCache` 口径）：

@@ -463,9 +463,7 @@ export const ZH_CN = {
   "modelFormat.usageCacheHit": "缓存命中 {hit}",
   "modelFormat.turnCacheHit": "缓存命中 {hit}",
   "modelFormat.turnContext": "本轮上下文 {tokens}",
-  "modelFormat.rowContextUsage": "上下文占用",
-  "modelFormat.rowContextTokens": "上下文 tokens",
-  "modelFormat.rowContextWindow": "上下文窗口",
+  "modelFormat.rowContext": "上下文",
   // dual-client-align-r2 w2 B-33（w0 落键）：用量弹层新增行标签
   "modelFormat.rowModel": "模型",
   "modelFormat.rowTokensInput": "输入 tokens",
@@ -476,6 +474,8 @@ export const ZH_CN = {
   "modelFormat.rowCost": "累计成本",
   "modelFormat.rowTokensTotal": "累计 tokens",
   "modelFormat.rowMessageCount": "消息条数",
+  "modelFormat.rowToolThinking": "工具调用/思考总次数",
+  "modelFormat.rowUserMessages": "用户对话次数",
   // ---------- messages（消息渲染 / 工具卡空态 / 每轮操作行） ----------
   "messages.toolNoOutput": "（这次调用没有文本输出）",
   "messages.toolWaitingOutput": "等待输出…",

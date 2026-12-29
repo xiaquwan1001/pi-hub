@@ -463,9 +463,7 @@ export const EN = {
   "modelFormat.usageCacheHit": "Cache hit {hit}",
   "modelFormat.turnCacheHit": "Cache hit {hit}",
   "modelFormat.turnContext": "Turn context {tokens}",
-  "modelFormat.rowContextUsage": "Context usage",
-  "modelFormat.rowContextTokens": "Context tokens",
-  "modelFormat.rowContextWindow": "Context window",
+  "modelFormat.rowContext": "Context",
   // dual-client-align-r2 w2 B-33（w0 落键）：用量弹层新增行标签
   "modelFormat.rowModel": "Model",
   "modelFormat.rowTokensInput": "Input tokens",
@@ -476,6 +474,8 @@ export const EN = {
   "modelFormat.rowCost": "Total cost",
   "modelFormat.rowTokensTotal": "Total tokens",
   "modelFormat.rowMessageCount": "Messages",
+  "modelFormat.rowToolThinking": "Tool calls / thinking",
+  "modelFormat.rowUserMessages": "User messages",
   // ---------- messages ----------
   "messages.toolNoOutput": "(this call produced no text output)",
   "messages.toolWaitingOutput": "Waiting for output…",

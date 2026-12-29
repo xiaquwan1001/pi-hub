@@ -349,8 +349,8 @@ await awaitTest("get_state：messageCount / isStreaming / sessionFile", async ()
 await awaitTest("get_session_stats：message 计数 + tokens 聚合", async () => {
   const stats = await attached.command("get_session_stats");
   assert.deepEqual(
-    { userMessages: stats.userMessages, assistantMessages: stats.assistantMessages, toolCalls: stats.toolCalls, toolResults: stats.toolResults, totalMessages: stats.totalMessages },
-    { userMessages: 1, assistantMessages: 1, toolCalls: 1, toolResults: 1, totalMessages: 3 },
+    { userMessages: stats.userMessages, assistantMessages: stats.assistantMessages, toolCalls: stats.toolCalls, toolResults: stats.toolResults, thinkingBlocks: stats.thinkingBlocks, totalMessages: stats.totalMessages },
+    { userMessages: 1, assistantMessages: 1, toolCalls: 1, toolResults: 1, thinkingBlocks: 1, totalMessages: 3 },
   );
   assert.deepEqual(stats.tokens, { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, total: 120 });
   assert.equal(stats.cost, 0.02);

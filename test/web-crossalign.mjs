@@ -251,30 +251,33 @@ function expectedFromAuditTable(total, active) {
   // stats 弹层：字段全部来自 /stats，缺失字段不显示
   const statsRows = statsUsageRows({
     totalMessages: 267,
+    toolCalls: 12,
+    thinkingBlocks: 5,
+    userMessages: 18,
     tokens: { input: 120572, output: 75125, cacheRead: 16371840, cacheWrite: 0, total: 16567537 },
     cost: 1.832881,
     contextUsage: { tokens: 199405, contextWindow: 1_000_000, percent: 19.9405 },
     tokensPerSecond: 51,
     cacheHitRate: 0.9927,
   });
-  check("用量弹层：live stats → 上下文/窗口/速率/命中/成本/累计齐全",
+  check("用量弹层：live stats → 上下文合并行/速率/命中/成本/累计齐全",
     JSON.stringify(statsRows) ===
       JSON.stringify([
-        ["上下文占用", "20%"],
-        ["上下文 tokens", "199.4k"],
-        ["上下文窗口", "1M"],
+        ["上下文", "199.4k/1M"],
         ["输入 tokens", "120.6k"],
         ["缓存读 tokens", "16.37M"],
         ["输出 tokens", "75.1k"],
         ["累计 tokens", "16.57M"],
         ["消息条数", "267"],
+        ["工具调用/思考总次数", "17"],
+        ["用户对话次数", "18"],
         ["累计成本", "$1.833"],
         ["速率", "51.0 tok/s"],
         ["缓存命中", "99.3%"],
       ]),
     JSON.stringify(statsRows));
-  check("用量弹层：非 live（contextUsage=null）不显示上下文占比行",
-    statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 }).every(([label]) => !label.startsWith("上下文占用")));
+  check("用量弹层：非 live（contextUsage=null）用累计 tokens 代替上下文行",
+    statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 }).some(([label, value]) => label === "上下文" && value === "1.2k"));
 
   // 坏样本：旧的错误字段名（inputTokens/outputTokens）什么都渲染不出来
   // 判据从「有字就行」改成「真的有命中/上下文两段」：否则新口径下的 `耗时` 段会让 legacy 样本也能非空（恒真）

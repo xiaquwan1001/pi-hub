@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -779,6 +779,7 @@ export class AttachedSession {
       assistantMessages,
       toolCalls,
       toolResults,
+      thinkingBlocks: countThinkingBlocks(messages),
       totalMessages: messages.length,
       tokens,
       cost,

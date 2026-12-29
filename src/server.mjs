@@ -19,7 +19,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
@@ -960,6 +960,7 @@ function fileSessionStats(entry) {
     assistantMessages,
     toolCalls,
     toolResults,
+    thinkingBlocks: countThinkingBlocks(messages),
     totalMessages: messages.length,
     tokens,
     cost,
@@ -1805,12 +1806,15 @@ async function runQueueWriteWindow(session, start) {
 async function liveSessionStats(live) {
   const data = await live.command("get_session_stats");
   const file = live.sessionFile;
-  const rates = sessionRates(file ? readHistory(file) : [], data?.tokens ?? null);
+  const history = file ? readHistory(file) : [];
+  const rates = sessionRates(history, data?.tokens ?? null);
   return {
     userMessages: data?.userMessages ?? 0,
     assistantMessages: data?.assistantMessages ?? 0,
     toolCalls: data?.toolCalls ?? 0,
     toolResults: data?.toolResults ?? 0,
+    // pi 的 `get_session_stats` 不带思考块计数：与速率同源从会话文件聚合（读不到 ⇒ 0）。
+    thinkingBlocks: countThinkingBlocks(history),
     totalMessages: data?.totalMessages ?? 0,
     tokens: data?.tokens ?? null,
     cost: data?.cost ?? 0,
