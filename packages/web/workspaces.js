@@ -8,7 +8,7 @@ import { SHARED } from "./protocol.generated.js";
 // ---------- 跨端对齐 R1（crossalign-r1 §3）：工作区截断 / 排序 / 每轮用量 ----------
 
 /**
- * 工作区抽屉里每组最多显示几个会话（逐字复刻安卓 `Ui.kt:3939` `workspacePreviewLimit`）：
+ * 历史原生客户端对齐夹具（安卓 `Ui.kt:3939`）；当前抽屉按用户预览设置截取。
  * `total <= 3` 全显；否则 base 按 3/4/5/6/7 分档；当前会话所在工作区 +1；结果夹在 3..7。
  * `total` 由调用方给「本组实际能显示的行数」（本地 rows.length，不是服务端磁盘行数）。
  */
@@ -155,7 +155,7 @@ export function workspaceLastUsedMs(workspace) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-/** 该工作区是否属于 DORMANT_7D/30D 档（「加载更早工作区（不活跃 N 个）」的 N 口径）。 */
+/** 该工作区是否属于 DORMANT_7D/30D 档。 */
 export function workspaceIsDormant(workspace, nowMs = Date.now()) {
   return workspaceTier(workspaceLastUsedMs(workspace), nowMs) !== WORKSPACE_TIER_RECENT;
 }
@@ -179,7 +179,7 @@ export function sortWorkspacesByLastUsed(workspaces) {
 /**
  * 工作区一级分页（dispatch-r11 W2）：`/v1/workspaces` 一次拉全（limit=2000）后按 `lastUsedAt`
  * 降序客户端切片；「已标记不活跃」的工作区由抽屉折叠段单独处理，不占分页名额。
- * 返回 `{visible, hidden, dormantHidden}`：hidden 里属于 DORMANT_7D/30D 档的计数即横幅里的 N。
+ * 返回可见、隐藏及隐藏中的休眠工作区。
  * @param {Array<any>} workspaces
  * @param {number} limit `state.workspaceLimit`（0/缺省 = 一页）
  * @param {number} [nowMs]
@@ -208,7 +208,6 @@ function sameLocalDay(ms, nowMs) {
  * 不再用 [workspacePageSlice] 独立按 `lastUsedAt` 切片：排序档有 recent/interaction/size 三档，
  * 两套顺序不同源时，当前排序在前的工作区会被 lastUsedAt 切片误判成 hidden 而消失（Bug 2）。
  * 并入热区的当日活跃组保持传入 [groups] 的排序顺序（不重排）；hidden 顺序不变。
- * `dormantHidden` 只数真正 hidden 且 [workspaceIsDormant] 的组（横幅「不活跃 N 个」口径）。
  * @param {Array<any>} groups 已按当前排序档排好序的工作区分组（非 inactive）
  * @param {number} limit `state.workspaceLimit`（0/缺省 = 一页）
  * @param {{nowMs?:number, activePath?:string}} [ctx]
@@ -231,23 +230,7 @@ export function workspaceHotZone(groups, limit = WORKSPACE_PAGE_SIZE, ctx = {}) 
     if (index < pageSize || isHot(group)) visible.push(group);
     else hidden.push(group);
   });
-  const dormantHidden = hidden.filter((group) => workspaceIsDormant(group, nowMs));
-  return { visible, hidden, dormantHidden };
-}
-
-/**
- * 一级横幅文案：`n > 0` 逐字 `加载更早工作区（不活跃 N 个）`；
- * 0（或坏值按 0）不带「不活跃 0 个」后缀，只显示 `加载更早工作区`。
- */
-export function workspaceOlderLabel(dormantCount) {
-  const n = Number.isFinite(Number(dormantCount)) ? Math.max(0, Math.trunc(Number(dormantCount))) : 0;
-  return n > 0 ? t("workspaces.loadOlderDormant", { n }) : t("workspaces.loadOlder");
-}
-
-/** 工作区是否还有更早（`/v1/workspaces` 的 total/truncated 与已放下的条数对比）。 */
-export function hasOlderWorkspaces(total, rendered, truncated = false) {
-  if (truncated) return true;
-  return Number.isFinite(Number(total)) && Number(total) > (Number(rendered) || 0);
+  return { visible, hidden };
 }
 
 /**

@@ -159,7 +159,8 @@ import {
   groupHasOlderSessions,
   groupOlderLabel,
   groupPageOf,
-  olderBannerVisible,
+  sessionPreview,
+  SESSION_EXPAND_STEP,
   rewindTurnInfo,
   searchClearVisible,
   setGroupPage,
@@ -203,10 +204,8 @@ import {
   WORKSPACE_TIER_DORMANT_30D,
   WORKSPACE_TIER_DORMANT_7D,
   WORKSPACE_TIER_RECENT,
-  hasOlderWorkspaces,
   workspaceHitGroups,
   workspaceIsDormant,
-  workspaceOlderLabel,
   workspaceOnlyGroups,
   workspacePageSlice,
   workspaceHotZone,
@@ -273,6 +272,8 @@ const stageEndpointDeps = (dir) => {
     // dual-client-align-r2 w2：model-view.js import model-format.js；markdown.js import model-filelinks.js
     "model-format.js",
     "model-filelinks.js",
+    "model-status.js",
+    "workspaces.js",
   ];
   for (const dep of deps) {
     fs.copyFileSync(path.join(HERE, "..", "packages", "web", dep), path.join(dir, dep));
@@ -289,7 +290,7 @@ const stageEndpointDeps = (dir) => {
  */
 const stageSelectionModelDeps = (dir) => {
   stageEndpointDeps(dir);
-  for (const dep of ["model.js", "model-select.js", "model-blocks.js", "model-view.js", "model-update.js", "model-delete.js", "model-status.js", "workspaces.js"]) {
+  for (const dep of ["model.js", "model-select.js", "model-blocks.js", "model-view.js", "model-update.js", "model-delete.js"]) {
     fs.copyFileSync(path.join(HERE, "..", "packages", "web", dep), path.join(dir, dep));
   }
 };
@@ -2516,27 +2517,27 @@ if (SELFTEST) {
   }
 }
 
-// ---------- dispatch-r9 W1：R1「加载更早」提示行 / R4 排序键文案 ----------
-// R1（用户 2026-12-14：「底部的『加载更早』横幅提供关闭按钮」）：显隐是四态合成，纯函数在
-// `model-view.js#olderBannerVisible`；这里把四种输入（hasMore / loading / dismissed / searching）
-// 全跑一遍，同一份断言也在 --selftest 里跑「dismissed 恒 false」的旧实现（见文件末尾）。
-function olderBannerChecks(impl, report) {
-  const check = (name, ok, detail = "") => report(name, ok, detail);
-  check("R1 还有更早未载入 ⇒ 显示整行", impl({ hasMore: true }) === true);
-  check("R1 没有更早且不在加载 ⇒ 隐藏整行", impl({ hasMore: false }) === false);
-  check("R1 正在加载更早 ⇒ 也显示（按钮文案变「加载中…」）", impl({ hasMore: false, loading: true }) === true);
-  check(
-    "R1 搜索态一律隐藏（命中的是子集，提示「还有更早」会误导）",
-    impl({ hasMore: true, searching: true }) === false && impl({ hasMore: true, loading: true, searching: true }) === false,
-  );
-  check("R1 已点 × 关闭（dismissed） ⇒ 隐藏整行", impl({ hasMore: true, dismissed: true }) === false);
-  check(
-    "R1 dismissed 后 loading 也不复活（关一次就一直是关的）",
-    impl({ hasMore: true, loading: true, dismissed: true }) === false && impl({ loading: true, dismissed: true }) === false,
-  );
-  check("R1 坏入参不抛且不显示（undefined / null）", impl() === false && impl(null) === false);
+// 抽屉预览：时间窗和条数只限定首屏，展开保留已展示的行。
+function previewChecks(impl, report) {
+  const now = Date.parse("2026-12-21T18:00:00Z");
+  const ctx = { cutoff: now - 12 * 3_600_000, limit: 5 };
+  const row = (id, delta) => ({ id, updatedAt: new Date(ctx.cutoff + delta).toISOString() });
+  const old = Array.from({ length: 12 }, (_, i) => row("old" + i, -i - 1));
+  const recent = Array.from({ length: 7 }, (_, i) => row("new" + i, i));
+  const rows = [...old, ...recent];
+  const ids = (items) => items.map((r) => r.id).join(",");
+  report("预览：12h 边界包含，早 1ms 排除；旧置顶不占 5 个名额", ids(impl(rows, ctx)) === ids(recent.slice(0, 5)));
+  report("预览：展开保留已展示的 5 条，按组序补 5 条", ids(impl(rows, ctx, 5 + SESSION_EXPAND_STEP)) === ids([...old.slice(0, 5), ...recent.slice(0, 5)]));
+  report("预览：没有近期行从 0 展开到 5，末页不重复", !impl(old, ctx).length && impl(old, ctx, 5).length === 5 && impl(old, ctx, 15).length === 12);
+  report("预览：搜索不截断，时间不限仍尊重用户上限", impl(rows, { ...ctx, searching: true }).length === 19 && ids(impl(rows, { cutoff: 0, limit: 3 })) === ids(old.slice(0, 3)));
+  report("预览：正在工作算活动，仅 live 或坏日期不算", ids(impl([{ id: "idle", live: true }, { id: "busy", live: true, liveness: "active" }], ctx)) === "busy");
 }
-olderBannerChecks(olderBannerVisible, check);
+previewChecks(sessionPreview, check);
+{
+  const { normalizePreviewHours, normalizePreviewLimit } = await import("../packages/web/model-settings.js");
+  check("预览：偏好缺失或坏值回退 12h / 5", [null, undefined, "", -1, "bad"].every((v) => normalizePreviewHours(v) === "12" && normalizePreviewLimit(v) === "5"));
+  check("预览：不限时间与自选上限可持久化", normalizePreviewHours("0") === "0" && normalizePreviewLimit("20") === "20");
+}
 
 // R4（用户 2026-12-14：「切换的 icon 旁边带文字解释」）：icon 旁常驻的就是这三条文案，
 // 由 drawer.js#applyWorkspaceSortButton 写进 `#sort-label`（web-ui 钉住这处接线，这里钉文案本身）。
@@ -2546,24 +2547,11 @@ check(
     "排序：最近活跃|排序：客户端交互|排序：工作区体积",
 );
 
-// R1 阴性控制：把 dismissed 丢掉的旧实现（只有 hasMore/loading）⇒ 上面的 dismissed 用例必红。
 if (SELFTEST) {
-  const legacyOlderDismissIgnored = (input = {}) => {
-    const { hasMore = false, loading = false, searching = false } = input ?? {};
-    return !searching && (Boolean(hasMore) || Boolean(loading));
-  };
   const red = [];
-  olderBannerChecks(legacyOlderDismissIgnored, (name, ok) => {
-    if (!ok) red.push(name);
-  });
-  const coreRed = red.some((name) => name.includes("dismissed 后 loading 也不复活"));
-  const ok = coreRed && red.length >= 2;
-  if (!ok) failures++;
-  console.log(
-    `${ok ? "PASS" : "FAIL"} SELFTEST 旧形状必红：olderBannerVisible dismissed 恒 false（红 ${red.length} 条：${red.join(" / ") || "无"}）`,
-  );
+  previewChecks((rows, ctx, target) => rows.slice(0, target || ctx.limit), (name, ok) => { if (!ok) red.push(name); });
+  check("SELFTEST 只切前 N 行会丢失近期行且破坏展开，必须检出", red.length >= 3);
 }
-
 
 // ---------- 复核 P2-3（登记债）：live 轮的身份键不随 prepend 平移 ----------
 {
@@ -2735,14 +2723,14 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
     groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: true }) === true &&
       groupHasOlderSessions({ cwd: "/w/a", sessions: null, rows: [] }, {}, { globalHasOlder: false }) === false);
   check("P2-3 groupOlderLabel：计数未知（null/undefined/坏值）不带（x/y）假计数",
-    groupOlderLabel(3, null) === "加载更早会话" &&
-      groupOlderLabel(3, undefined) === "加载更早会话" &&
-      groupOlderLabel(3, NaN) === "加载更早会话" &&
-      groupOlderLabel(0, null) === "加载更早会话");
-  check("P2-3 groupOlderLabel：有计数保持「加载更早会话（x/y）」",
-    groupOlderLabel(3, 21) === "加载更早会话（3/21）" &&
-      groupOlderLabel(3, "21") === "加载更早会话（3/21）" &&
-      groupOlderLabel(21, 21) === "加载更早会话（21/21）");
+    groupOlderLabel(3, null) === "更多会话" &&
+      groupOlderLabel(3, undefined) === "更多会话" &&
+      groupOlderLabel(3, NaN) === "更多会话" &&
+      groupOlderLabel(0, null) === "更多会话");
+  check("P2-3 groupOlderLabel：有计数保持「更多会话（x/y）」",
+    groupOlderLabel(3, 21) === "更多会话（3/21）" &&
+      groupOlderLabel(3, "21") === "更多会话（3/21）" &&
+      groupOlderLabel(21, 21) === "更多会话（21/21）");
 
   // ⑤a 跨端共享常量（client-audit 02 R2）：web 导出值全部来自生成物 SHARED，不许各自写死数字
   check(
@@ -2791,7 +2779,7 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
     slice.visible.map((w) => w.path).join(","),
   );
   check("W2 workspacePageSlice：hidden 里的不活跃计数 N = 2（old7 + old30）",
-    slice.hidden.length === 2 && slice.dormantHidden.length === 2 && workspaceOlderLabel(slice.dormantHidden.length) === "加载更早工作区（不活跃 2 个）");
+    slice.hidden.length === 2 && slice.dormantHidden.length === 2);
   check("W2 workspacePageSlice：limit 0/缺省按一页（WORKSPACE_PAGE_SIZE）", WORKSPACE_PAGE_SIZE >= 1 && workspacePageSlice(workspaces.slice(1), 0, NOW).visible.length === Math.min(3, WORKSPACE_PAGE_SIZE));
   // subagent-hotzone-fix-r1：热区 = 当前排序前 N ∪ 当日活跃 ∪ activePath（不再独立按 lastUsedAt 切片）
   const hotGroups = [0,1,2,3,4,5,6,7,8].map((i) => ({
@@ -2804,8 +2792,7 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
     hz.visible.slice(0, 6).map((g) => g.path).join(",") === [0,1,2,3,4,5].map((i) => "/w/h" + i).join(","));
   check("HZ workspaceHotZone：live>0 与当日 lastUsedAt 工作区即使排在 limit 后也并入热区",
     hz.visible.some((g) => g.path === "/w/h7") && hz.visible.some((g) => g.path === "/w/h8") && !hz.hidden.some((g) => g.path === "/w/h7" || g.path === "/w/h8"));
-  check("HZ workspaceHotZone：非活跃旧工作区仍收 hidden，dormantHidden 只数 hidden 的",
-    hz.hidden.map((g) => g.path).join(",") === "/w/h6" && hz.dormantHidden.length === 1);
+  check("HZ workspaceHotZone：非活跃旧工作区仍收 hidden", hz.hidden.map((g) => g.path).join(",") === "/w/h6");
   check("HZ workspaceHotZone：activePath 在 limit 外也永不隐藏，且保持原排序顺序",
     (() => {
       const z = workspaceHotZone(hotGroups, 2, { nowMs: NOW, activePath: "/w/h4" });
@@ -2815,14 +2802,6 @@ check("foldGrowthTrusted：差在 max(4px, 2%) 内算可信，否则不可信；
   check("HZ workspaceHotZone：limit 0/缺省按一页；空/坏入参不抛",
     workspaceHotZone(hotGroups, 0, { nowMs: NOW }).visible.length >= WORKSPACE_PAGE_SIZE &&
       workspaceHotZone(null).visible.length === 0);
-  check("P2-4 workspaceOlderLabel：0 不带「不活跃 0 个」后缀（坏值按 0）",
-    workspaceOlderLabel(0) === "加载更早工作区" &&
-      workspaceOlderLabel(undefined) === "加载更早工作区" &&
-      workspaceOlderLabel(NaN) === "加载更早工作区" &&
-      workspaceOlderLabel(-3) === "加载更早工作区");
-  check("P2-4 workspaceOlderLabel：n>0 保持冻结文案「加载更早工作区（不活跃 N 个）」",
-    workspaceOlderLabel(4) === "加载更早工作区（不活跃 4 个）" && workspaceOlderLabel("10") === "加载更早工作区（不活跃 10 个）");
-  check("W2 hasOlderWorkspaces 与 total/truncated 联动", hasOlderWorkspaces(10, 6, false) === true && hasOlderWorkspaces(6, 6, false) === false && hasOlderWorkspaces(6, 6, true) === true);
   const only = workspaceOnlyGroups(workspaces, ["/w/recent1"]);
   check("W2 workspaceOnlyGroups：只补没有会话行的非 inactive 工作区（不重复、跳过 inactive）",
     only.some((g) => g.path === "/w/recent2") && !only.some((g) => g.path === "/w/recent1") && !only.some((g) => g.path === "/w/sleep/inactive"));

@@ -405,12 +405,10 @@ async function behaviorChecks() {
     state.pinnedWorkspaces = [];
     state.pinnedSessions = [];
     state.collapsedGroups = [];
-    state.expandedGroups = new Set();
+    state.expandedGroups = new Map();
     state.readAt = {};
     state.workspaceOrder = [];
     state.workspaceLimit = 0;
-    state.workspaceTotal = 0;
-    state.workspaceTruncated = false;
     state.workspaceGroups = [
       { id: "g1", name: "工作", paths: ["/a"] },
       { id: "g2", name: "生活", paths: ["/b"] },

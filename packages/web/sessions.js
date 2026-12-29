@@ -31,7 +31,7 @@ import { SETTINGS_STORE_KEYS, normalizeUnreadCleanupDays } from "./model-setting
 import { drawerSearchState } from "./model-search.js";
 import { sessionActionIds } from "./model-actions.js";
 import {
-  WORKSPACE_PAGE_SIZE, collectMigratedWorkspaces, mergeWorkspaceList, parsePathList, serializeWorkspaceOrder, workspaceIsInactive,
+  collectMigratedWorkspaces, mergeWorkspaceList, parsePathList, serializeWorkspaceOrder, workspaceIsInactive,
 } from "./workspaces.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import { closeAttachmentPreview, closeImageViewer } from "./attachments.js";
@@ -52,13 +52,13 @@ import {
 } from "./drawer.js";
 
 import {
-  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl, loadMoreWorkspaces,
+  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
   refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, toggleHideUngroupedWorkspaces, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
 // 偏好/小件实现的转出（actions/dialogs/app 仍从 sessions.js 取同名导出）。
 export {
-  cleanupPlaceholderReferences, cycleWorkspaceSortMode, loadMoreWorkspaces, loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs,
+  cleanupPlaceholderReferences, cycleWorkspaceSortMode, loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs,
   loadWorkspaceSortMode, markNewRow, saveWorkspaceGroups,
 };
 // actions.js / dialogs.js / composer.js 仍按老路径从本模块取这三个（跨域不改 import）；
@@ -193,16 +193,14 @@ export function loadPinnedPrefs() { return loadPinnedPrefsImpl(); }
  * 增量 < 2 ms（WEB-AUDIT 5-W6）；拉不到就 `.catch(() => null)` 降级，不挡聊天。
  */
 let pruneIndexRequested = false;
-export async function loadSessions({ older = false, cwd = "" } = {}) {
+export async function loadSessions({ older = false, cwd = "", missing, target } = {}) {
+  const expanded = state.expandedGroups;
   const pruneIndex = !older && pruneIndexRequested;
   if (pruneIndex) pruneIndexRequested = false;
   const cwdKey = normalizeWorkspacePath(cwd);
   const page = cwdKey ? groupPageOf(state.groupPages, cwdKey) : null;
   if (older && cwdKey && page.loading) return;
   if (older && !cwdKey && state.sessionsLoadingOlder) return;
-  // dispatch-r9 R1 → dispatch-r11 D3：**不**在这里清 `olderBannerDismissed`。
-  // 14 个自动刷新调用点（改名/删除/新会话第一条消息/SSE…）会把用户刚点的 × 撤销；
-  // 现在只在显式刷新 `refreshSessionList()` 与搜索词变化（`bindSessions`）时清。
   if (older && !cwdKey) state.sessionsLoadingOlder = true;
   if (older && cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: true });
   // 翻页一开始先画一帧「加载中…」（复位与最终重画同在 finally）
@@ -214,7 +212,7 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
       // 服务端 `?cwd=` POSIX 归一化精确过滤，`total`/`truncated` 都是该工作区口径。
       const groupRows = state.sessions.filter((row) => normalizeWorkspacePath(row.cwd) === cwdKey);
       const cursor = page.cursor ?? lastSessionCursor(groupRows);
-      query = olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey });
+      query = olderSessionsQuery(cursor, missing, { hideEmpty: true, cwd: cwdKey });
     } else if (older) {
       query = olderSessionsQuery(lastSessionCursor(state.sessions), 200, { hideEmpty: true });
     } else {
@@ -241,8 +239,6 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
       const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), groupPaths = workspaceGroupPaths(state.workspaceGroups);
       state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
       state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
-      if (Number.isFinite(Number(workspaceData?.total))) state.workspaceTotal = Number(workspaceData.total);
-      if (typeof workspaceData?.truncated === "boolean") state.workspaceTruncated = workspaceData.truncated;
       state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
       // dispatch-r11 D4：合并后窗口可能已覆盖 total ⇒ 只有确实还有更早时才保留 truncated
       state.sessionTruncated = hasOlderSessions(state.sessionTotal, state.sessions.length) && data?.truncated === true;
@@ -250,11 +246,16 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
       const before = state.sessions.length;
       state.sessions = mergeSessionPages(state.sessions, incoming);
       const grew = state.sessions.length > before;
+      const loaded = state.sessions.filter((row) => normalizeWorkspacePath(row.cwd) === cwdKey).length;
+      const total = Number.isFinite(data?.total) ? data.total : page.total;
+      // truncated 是 total > 本页条数，不能据此在末页继续请求。游标无进展也要停。
       state.groupPages = setGroupPage(state.groupPages, cwdKey, {
         cursor: lastSessionCursor(incoming) ?? page.cursor,
-        total: Number.isFinite(Number(data?.total)) ? Number(data.total) : page.total,
-        truncated: grew && data?.truncated === true,
+        total: grew ? total : loaded,
+        truncated: grew && total === null && data?.truncated === true,
       });
+      // 修改设置会替换 Map；在途响应仍可入缓存，但不再展开旧预览。
+      if (target && expanded === state.expandedGroups) expanded.set(cwdKey, Math.min(target, loaded));
     } else {
       const before = state.sessions.length;
       state.sessions = mergeSessionPages(state.sessions, incoming);
@@ -276,7 +277,7 @@ export async function loadSessions({ older = false, cwd = "" } = {}) {
     if (!older) renderSessionTopbar();
   } finally {
     // dispatch-r11 W1（用户报的「一直加载中」）：
-    // drawer.js 按 loading 状态写组尾/横幅按钮的 `disabled` 与文案，所以复位必须**先于**重画 ——
+    // drawer.js 按 loading 状态写组尾按钮的 `disabled` 与文案，所以复位必须**先于**重画 ——
     // 放 finally 里 = 成功/失败两条路径都复位并重画（`api()` 抛错时 try 内的重画走不到）。
     if (older) {
       if (cwdKey) state.groupPages = setGroupPage(state.groupPages, cwdKey, { loading: false });
@@ -327,8 +328,6 @@ export async function refreshSessionList() {
   state.search = searchValue;
   // search-clear-r1：程序化/刷新同步搜索值时，清空按钮的显隐一并同步（判据只有 searchClearVisible 一份）。
   syncSearchClear();
-  // dispatch-r11 D3：只有**用户显式刷新**与搜索词变化才清一级横幅的关闭标志
-  state.olderBannerDismissed = false;
   btn.disabled = true;
   btn.classList.add("spinning");
   try {
@@ -731,9 +730,7 @@ export function bindSessions() {
   $("btn-sort-workspaces").addEventListener("click", () => cycleWorkspaceSortMode());
   // D1=A（web-group-ux-r2）：抽屉主按钮与顶栏 ＋ / rail ＋ 同语义（上下文新建；无 cwd 才展开表单），不再做展开/收起切换。
   $("btn-new-session-toggle").addEventListener("click", () => newSessionIn(newSessionCwd()));
-  // dispatch-r11 W2：一级横幅改语义 = 加载更早工作区（不活跃 N 个）；会话翻页全部下沉到组内。
-  $("btn-load-older").addEventListener("click", () => loadMoreWorkspaces());
-  // dispatch-r11 W2：组内「加载更早会话（x/y）」委托（按钮只写 data-cwd，见 drawer.js）。
+  // 组内缓存不足时才补拉，加载失败不增加展示目标。
   $("session-list").addEventListener("click", (event) => {
     const emptyAdd = event.target instanceof Element ? event.target.closest(".group-empty-add") : null;
     if (emptyAdd) { event.stopPropagation(); openAddWorkspacesDialog(emptyAdd.dataset.groupId ?? ""); return; }
@@ -741,21 +738,12 @@ export function bindSessions() {
     if (!btn || btn.disabled) return;
     const cwd = btn.dataset.cwd ?? "";
     if (!cwd) return;
-    // 首次翻页同时放开本地预览截断，否则拉回来的行仍被 workspacePreviewLimit 挡着看不见
-    state.expandedGroups.add(cwd);
+    const target = Number(btn.dataset.target), missing = Number(btn.dataset.missing);
     invalidateInteractionOrder({ sessionPath: cwd });
-    loadSessions({ older: true, cwd }).catch((err) => toast(t("sessions.loadFailed", { message: err.message })));
-  });
-  // dispatch-r9 R1：× = 关掉本次页面的一级横幅（不取消数据、不阻止后续加载）；
-  // dispatch-r11 D3：重置时机收窄为显式刷新（refreshSessionList）与搜索词变化（见下）。
-  $("btn-load-older-close").addEventListener("click", () => {
-    state.olderBannerDismissed = true;
-    renderDrawer();
+    loadSessions({ older: true, cwd, missing, target }).catch((err) => toast(t("sessions.loadFailed", { message: err.message })));
   });
   $("session-search").addEventListener("input", (event) => {
     state.search = event.target.value;
-    // 搜索词一变（含用空词退回未筛选单）⇒ 提示行按新状态重算，不继承上一次的关闭
-    state.olderBannerDismissed = false;
     // search-clear-r1：搜索词非空才显示「一键清空」×（判据 = model-view.js#searchClearVisible）
     syncSearchClear();
     renderDrawer();
@@ -769,7 +757,6 @@ export function bindSessions() {
     const search = $("session-search");
     if (search) search.value = "";
     state.search = "";
-    state.olderBannerDismissed = false;
     renderDrawer();
     scheduleSearchBackfill();
     syncSearchClear();

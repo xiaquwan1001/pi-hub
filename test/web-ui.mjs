@@ -233,7 +233,7 @@ check(
     !/id="btn-new-session-toggle"[^>]*>[\s\S]*?data-i18n="drawer\.newSession"/.test(html) &&
     !globalSettingsHtml.includes('class="caret"') &&
     !globalSettingsHtml.includes("drawer.newSessionWorkspace") &&
-    !regionOf(html, '<div class="drawer-foot">', "</aside>").includes('id="btn-new-session-toggle"'),
+    !regionOf(html, '<div id="session-list"', "</aside>").includes('id="btn-new-session-toggle"'),
 );
 check("新建表单默认收起", /<form id="new-session"[^>]*hidden/.test(html));
 check("表单收起时 display:none", /\.new-session\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
@@ -729,17 +729,16 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // ---------- 21) 会话列表分页（lane A/C：total/truncated + before 游标） ----------
 {
   const loadBody = app.slice(app.indexOf("async function loadSessions"), app.indexOf("function renderDrawer"));
-  check("抽屉底部有「加载更早」按钮", /id="btn-load-older"/.test(html) && /隐藏|hidden/.test(html));
-  check("按钮默认 hidden 且有样式", /class="load-older"/.test(html) && /\.load-older\[hidden\]\s*\{[^}]*display:\s*none/.test(css));
+  check("无手动工作区分页栏及样式", !/load-older|drawer-foot/.test(html + css));
   check(
     "app 从 model.js 引入分页纯函数",
     /hasOlderSessions/.test(app) && /lastSessionCursor/.test(app) && /mergeSessionPages/.test(app) && /olderSessionsQuery/.test(app),
   );
   check(
     "loadSessions 支持 older/cwd 参数并用 before 游标（组内分页带 cwd）",
-    /async function loadSessions\(\{ older = false, cwd = "" \} = \{\}\)/.test(app) &&
+    /async function loadSessions\(\{ older = false, cwd = "", missing, target \} = \{\}\)/.test(app) &&
       loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions)") &&
-      loadBody.includes("olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey })"),
+      loadBody.includes("olderSessionsQuery(cursor, missing, { hideEmpty: true, cwd: cwdKey })"),
   );
   // 空会话隐藏（用户诉求）：抽屉列表与工作区组头数字同一开关，首屏/翻页都带 hide_empty=1
   check(
@@ -760,10 +759,8 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     /hasOlderSessions\(state\.sessionTotal, state\.sessions\.length, state\.sessionTruncated\)/.test(app),
   );
   check(
-    "一级按钮走 loadMoreWorkspaces；组内按钮走 loadSessions({ older: true, cwd })",
-    app.includes('$("btn-load-older").addEventListener') &&
-      app.includes("loadMoreWorkspaces()") &&
-      app.includes("loadSessions({ older: true, cwd })"),
+    "缓存不足才发起组内分页，按本次展开差额请求",
+    app.includes("Math.max(0, target - group.rows.length)") && app.includes("loadSessions({ older: true, cwd, missing, target })"),
   );
   check("翻页有防连点状态（全局 sessionsLoadingOlder + 组内 groupPages.loading）", /sessionsLoadingOlder/.test(app) && /groupPages/.test(app));
 }
@@ -931,11 +928,10 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 // 这里只钉「app.js/CSS/HTML 真的接上了那条链路」，防后续改动悄悄删掉。
 {
   const modelSrc = readModelLayer();
-  // W1：抽屉截断 + 「显示全部」 + 内存展开态
-  check("W1 引入 workspacePreviewLimit 并在每组算 limit", app.includes("workspacePreviewLimit(group.rows.length, active)"));
-  check("W1 截断只在非搜索态生效", /!searching && group\.rows\.length > limit/.test(app));
-  check("W1 尾部行文案固定「显示全部 N 个会话」（键锚点 drawer.showAll）", app.includes('t("drawer.showAll", { count: group.rows.length })'));
-  check("W1 展开态是内存 Set（不落 localStorage）", /expandedGroups: new Set\(\)/.test(app) && !/STORE_KEYS\.expandedGroups/.test(app));
+  check("W1 工作区预览读取时间窗和数量设置", app.includes("normalizePreviewHours(store(SETTINGS_STORE_KEYS.previewHours))") && app.includes("normalizePreviewLimit(store(SETTINGS_STORE_KEYS.previewLimit))"));
+  check("W1 仅非搜索显示更多入口", app.includes("!searching && (groupOlder || shown.length < group.rows.length)"));
+  check("W1 从实际可见数展开", app.includes("shown.length + SESSION_EXPAND_STEP") && app.includes("sessionPreview(group.rows, preview, state.expandedGroups.get(group.cwd))"));
+  check("W1 展开态为内存 Map", app.includes("expandedGroups: new Map()") && !app.includes("STORE_KEYS.expandedGroups"));
   check("W1 分档纯函数在 model.js（与安卓同表）", /export function workspacePreviewLimit\(total, active\)/.test(modelSrc));
   // W2：归一化 + 服务端计数 + 组序
   check("W2 组键用 normalizeWorkspacePath", /const path = normalizeWorkspacePath\(s\.cwd\)/.test(app));
@@ -2660,13 +2656,7 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
-// ---------- dispatch-r9 W1：侧边栏对齐安卓（4 条用户报项，2026-12-14 09:35 截图） ----------
-// 用户原话：「1. 底部的『加载更早』横幅提供关闭按钮；2. 顶部的全局信息的：『全局』这个字去掉（只需要
-// 代码逻辑知道这一块是全局信息就行，不需要前端展示）；3. 检查更新按钮放进设置里面；4. 工作区排序逻辑
-// 应该移动到工作区列表开始处，并且切换的 icon 旁边带文字解释（现在只有光标悬浮按钮上才有一句话解释）」。
-// 这里的断言钉「形状 + 接线」；判据的纯函数面在 `test/web-model.mjs`（`olderBannerVisible` /
-// `workspaceSortLabel`），运行时无脚本错误在 `test/web-render.mjs`。与 WG/WJ/WN2 同法：能接受任意
-// 一份源文本，`--selftest` 把对应实现换回旧形状再跑同一份（必红）。
+// 抽屉自动分页、全局信息、更新入口和排序栏：源码接线与变异检查。
 function r9Checks({ html, css, drawer, sessions }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
@@ -2676,49 +2666,13 @@ function r9Checks({ html, css, drawer, sessions }) {
   const globalHtml = region(html, '<div id="global-settings"', '<div id="session-list"');
   const sortRowHtml = region(html, '<div id="workspace-sort-row"', '<form id="new-session"');
   const settingsHtml = region(html, '<section id="settings"', "</section>");
-  const olderRowHtml = region(html, '<div id="load-older-row"', "</aside>");
   /** 抽屉/行内的**可见**文本：去掉注释与标签（`aria-label="全局设置"` 这类属性不算「显示出来」）。 */
   const visibleText = (text) => text.replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]*>/g, "");
-  // 「加载更早」那段渲染（只取 renderDrawer 里处理 older 的那一块，跨函数切片会假绿）
-  const olderRender = region(drawer, 'const older = $("btn-load-older");', "renderSessionCrumbs();");
-  // loadSessions 函数体（到 refreshSessionList 为止）+ 刷新函数体 + 搜索处理器 + 排序键文案函数体
-  const loadBody = region(sessions, "export async function loadSessions(", "export async function refreshSessionList(");
-  const refreshBody = region(sessions, "export async function refreshSessionList(", "export function loadReadAt(");
-  const searchHandler = region(sessions, '$("session-search").addEventListener("input"', "});");
-  const closeHandler = region(sessions, '$("btn-load-older-close").addEventListener("click"', "});");
   const sortBody = region(drawer, "export function applyWorkspaceSortButton(", "\n}\n");
 
-  // R1：横幅加关闭按钮，隐藏单位从按钮变成整行
-  check(
-    "R1 #btn-load-older 包进 #load-older-row，右侧有 × #btn-load-older-close（aria-label「关闭加载更早提示」）",
-    /id="btn-load-older"/.test(olderRowHtml) &&
-      /id="btn-load-older-close"[^>]*data-i18n-attr="aria-label:drawer\.loadOlderClose;title:drawer\.loadOlderClose"/.test(olderRowHtml) && ZH["drawer.loadOlderClose"] === "关闭加载更早提示",
-  );
-  check(
-    "R1 隐藏单位是整行：#load-older-row 的 hidden 由 olderBannerVisible 算（按钮自己不再写 hidden）",
-    olderRender.includes('$("load-older-row")') &&
-      /const visible = olderBannerVisible\(\{/.test(olderRender) &&
-      /if \(row\) row\.hidden = !visible;/.test(olderRender) &&
-      !/older\.hidden\s*=/.test(olderRender),
-  );
-  check(
-    "R1 × 只隐藏本次页面的提示行（置 state.olderBannerDismissed 后重画，不碰数据/翻页）",
-    /state\.olderBannerDismissed = true;/.test(closeHandler) &&
-      closeHandler.includes("renderDrawer();") &&
-      !/loadSessions\(/.test(closeHandler) &&
-      !/state\.sessions\s*=/.test(closeHandler),
-  );
-  check(
-    "R11-W2 dismissed 只在显式刷新与搜索词变时清：loadSessions 不清，refreshSessionList 清",
-    !/state\.olderBannerDismissed\s*=/.test(loadBody) &&
-      /state\.olderBannerDismissed = false;/.test(refreshBody) &&
-      refreshBody.includes("await loadSessions();"),
-  );
-  check("R1 搜索词变化清 dismissed（退出搜索后按新状态重算）", /state\.olderBannerDismissed = false;/.test(searchHandler));
-  check(
-    "R1 样式：.load-older-row[hidden] display:none + × 的 .load-older-close 规则",
-    /\.load-older-row\[hidden\]\s*\{[^}]*display:\s*none/.test(css) && /(?:^|\n)\.load-older-close\s*\{/.test(css),
-  );
+  check("R1 无工作区底栏和关闭逻辑", !/load-older|drawer-foot|olderBannerDismissed|loadMoreWorkspaces/.test(html + css + drawer + sessions));
+  check("R1 滚动和容器变高都触发检查", drawer.includes('addEventListener("scroll", scheduleWorkspacePage, { passive: true })') && drawer.includes('observeResize($("session-list"), scheduleWorkspacePage)'));
+  check("R1 哨兵只在列表可见且接近视口时续页", drawer.includes("!list.clientHeight") && drawer.includes("end.getBoundingClientRect().top > list.getBoundingClientRect().bottom") && drawer.includes("state.workspaceLimit = limit;"));
 
   // R2：删掉「全局」二字标题（代码语义留在 role/aria-label 上）
   check(
@@ -2764,33 +2718,11 @@ const R9_BASE = { html, css, drawer: read("web/drawer.js"), sessions: readSessio
 for (const result of r9Checks(R9_BASE)) check(result.name, result.ok, result.detail);
 
 // R9 阴性控制：每条断言把对应实现改回旧形状 ⇒ 必红（替换未命中源码也计 FAIL，不假绿）。
-// 旧形状 = 2026-12-14 09:35 截图那一版：横幅没有 ×、抽屉里写着「全局」、检查更新在全局区、
-// 排序键在抽屉头且只有 tooltip。
 if (process.argv.includes("--selftest")) {
   const controls = [
-    {
-      field: "html",
-      needle: "R1 #btn-load-older 包进 #load-older-row",
-      mutate: (text) =>
-        text.replace(
-          '          <button id="btn-load-older-close" class="load-older-close" type="button"\n                  data-i18n-attr="aria-label:drawer.loadOlderClose;title:drawer.loadOlderClose">×</button>\n',
-          "",
-        ),
-    },
-    {
-      field: "drawer",
-      needle: "R1 隐藏单位是整行",
-      mutate: (text) => text.replace("if (row) row.hidden = !visible;", "older.hidden = !visible;"),
-    },
-    {
-      field: "sessions",
-      needle: "R11-W2 dismissed 只在显式刷新与搜索词变时清",
-      mutate: (text) =>
-        text.replace(
-          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n",
-          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n    state.olderBannerDismissed = false;\n",
-        ),
-    },
+    { field: "html", needle: "R1 无工作区底栏", mutate: (text) => text + '<div class="drawer-foot"></div>' },
+    { field: "drawer", needle: "R1 滚动和容器变高", mutate: (text) => text.replace('"scroll", scheduleWorkspacePage', '"click", scheduleWorkspacePage') },
+    { field: "drawer", needle: "R1 哨兵只在列表可见", mutate: (text) => text.replace("!list.clientHeight", "false") },
     {
       field: "html",
       needle: "R2 「全局」文字标题元素",
@@ -3305,11 +3237,7 @@ if (process.argv.includes("--selftest")) {
 }
 
 
-// ---------- dispatch-r11 W2：缓存口径 + 组内会话分页 + 一级「加载更早工作区」（源码断言 + 阴性控制） ----------
-// 判据契约（PLAN §3 W2）：① 非翻页 loadSessions 用 upsert 合并（不再 state.sessions = incoming）；
-// ② olderBannerDismissed 只在显式刷新/搜索词变清；③ runSearchBackfill 不碰 sessionTotal（死状态 searchTotal 已删）；
-// ④ 读 state.sessionTruncated 进 hasMore 判据；⑤ 组内翻页 loadSessions({older:true,cwd}) + 三态 groupPages；
-// ⑥ 一级横幅 = 「加载更早工作区（不活跃 N 个）」（workspaceTier / workspacePageSlice / workspaceOlderLabel）。
+// 缓存合并、按需补拉、热区自动续页。
 // 每条断言接受任意一份源文本；`--selftest` 把旧形状换回来各跑一遍（必红）。
 function w2Checks(src) {
   const results = [];
@@ -3322,13 +3250,7 @@ function w2Checks(src) {
     return to < 0 ? text.slice(from) : text.slice(from, to);
   };
   const loadBody = bodyOf(sessions, "export async function loadSessions(");
-  const refreshBody = bodyOf(sessions, "export async function refreshSessionList(");
   const backfillBody = bodyOf(sessions, "async function runSearchBackfill(");
-  const searchHandler = (() => {
-    const from = sessions.indexOf('$("session-search").addEventListener("input"');
-    const to = from < 0 ? -1 : sessions.indexOf("});", from);
-    return from >= 0 && to > from ? sessions.slice(from, to) : "";
-  })();
 
   check(
     "W2 非翻页分支 upsert 合并：没有 state.sessions = incoming，改用 mergeSessionPages(..., { preferIncoming: true })",
@@ -3337,11 +3259,8 @@ function w2Checks(src) {
       loadBody.includes("mergeSessionPages(state.sessions, incoming, { preferIncoming: true })"),
   );
   check(
-    "W2 dismissed 只在显式刷新/搜索词变清：loadSessions 不清、refreshSessionList 与搜索 input 清",
-    loadBody.length > 0 &&
-      !/state\.olderBannerDismissed\s*=/.test(loadBody) &&
-      refreshBody.includes("state.olderBannerDismissed = false;") &&
-      searchHandler.includes("state.olderBannerDismissed = false;"),
+    "W2 只在缓存不足时拉差额，末页不盲信 truncated",
+    drawer.includes("missing > 0 && groupHasOlderSessions") && loadBody.includes("grew && total === null && data?.truncated === true"),
   );
   check(
     "W2 搜索补拉不写 sessionTotal（命中 total 不污染全局会话数）",
@@ -3363,25 +3282,22 @@ function w2Checks(src) {
     "W2 组内会话分页：drawer 组尾走 groupHasOlderSessions + groupOlderLabel（.group-older；计数未知不带 x/y）",
     drawer.includes("groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder })") &&
       drawer.includes('all.className = groupOlder ? "show-all group-older" : "show-all"') &&
-      drawer.includes("groupOlderLabel(group.rows.length, groupServiceTotal)") &&
+      drawer.includes("groupOlderLabel(shown.length, groupServiceTotal)") &&
       modelView.includes("export function groupOlderLabel(loaded, total)"),
   );
   check(
     "W2 组内分页接线：loadSessions({older:true,cwd}) → olderSessionsQuery 带 cwd；groupPages 三态落盘/复位",
-    loadBody.includes("olderSessionsQuery(cursor, 200, { hideEmpty: true, cwd: cwdKey })") &&
+    loadBody.includes("olderSessionsQuery(cursor, missing, { hideEmpty: true, cwd: cwdKey })") &&
       loadBody.includes("setGroupPage(state.groupPages, cwdKey, { loading: true })") &&
       loadBody.includes("setGroupPage(state.groupPages, cwdKey, { loading: false })") &&
       sessions.includes('closest(".group-older")') &&
-      sessions.includes("loadSessions({ older: true, cwd })"),
+      sessions.includes("loadSessions({ older: true, cwd, missing, target })"),
   );
   check(
-    "W2 一级横幅改语义：workspaceOlderLabel(dormantHiddenCount) + workspaceHotZone（不删、仍是 #load-older-row）",
-    drawer.includes("workspaceHotZone(activeGroups, state.workspaceLimit") &&
-      !drawer.includes("workspacePageSlice(state.workspaces, state.workspaceLimit)") &&
-      drawer.includes("workspaceOlderLabel(dormantHiddenCount)") &&
-      /id="btn-load-older"/.test(h) &&
-      /id="btn-load-older-close"/.test(h) &&
-      sessions.includes('$("btn-load-older").addEventListener("click", () => loadMoreWorkspaces())'),
+    "W2 按当前 tab 热区的第一个隐藏组自动续页，不受全局工作区计数影响",
+    drawer.includes("workspaceHotZone(activeGroups, state.workspaceLimit") && drawer.includes("if (workspaceHot.hidden.length)") &&
+      drawer.includes("activeGroups.indexOf(workspaceHot.hidden[0]) + WORKSPACE_PAGE_SIZE") &&
+      !drawer.includes("state.workspaceTotal") && !h.includes("btn-load-older"),
   );
   check(
     "W2 workspaceTier 照 Android WorkspaceTier.kt:10 口径（7/30 天阈值，未知/未来按 recent；阈值来自生成物 SHARED）",
@@ -3430,23 +3346,15 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "sessions",
-      needle: "W2 dismissed 只在显式刷新/搜索词变清",
-      label: "b) dismissed 在通用分支清",
-      mutate: (text) =>
-        text.replace(
-          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n",
-          "  if (older && !cwdKey) state.sessionsLoadingOlder = true;\n  state.olderBannerDismissed = false;\n",
-        ),
+      needle: "W2 只在缓存不足时拉差额",
+      label: "b) 末页仍认为有更多会话",
+      mutate: (text) => text.replace("grew && total === null && data?.truncated", "grew && data?.truncated"),
     },
     {
       field: "drawer",
       needle: "W2 组内会话分页",
       label: "c) 组内按钮退回纯客户端切片（groupOlder=false）",
-      mutate: (text) =>
-        text.replace(
-          "const groupOlder = !searching && groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder });",
-          "const groupOlder = false;",
-        ),
+      mutate: (text) => text.replace("groupHasOlderSessions(group, page, { globalHasOlder: sessionHasOlder })", "false"),
     },
     {
       field: "sessions",
@@ -3470,7 +3378,7 @@ if (process.argv.includes("--selftest")) {
       label: "f) 组尾退回固定 x/y 模板（计数未知也会显示假计数）",
       mutate: (text) =>
         text.replace(
-          "groupOlderLabel(group.rows.length, groupServiceTotal)",
+          "groupOlderLabel(shown.length, groupServiceTotal)",
           "`加载更早会话（${group.rows.length}/${groupTotal}）`",
         ),
     },
@@ -4032,13 +3940,13 @@ function uxR1Checks(src) {
     drawer.includes("let inactiveSectionExpanded = false;")
       && drawerRender.includes("const expanded = searching || inactiveSectionExpanded;")
       && drawerRender.includes("sectionBody.hidden = !expanded;")
-      && !slice(drawerRender, "const inactiveTotal = inactiveGroups.length;", "const renderGroup =").includes("store("),
+      && !slice(drawerRender, "if (inactiveTotal) {", "for (const group of inactiveGroups) renderGroup").includes("store("),
   );
   sink(
     "A4 普通分组里不再出现 inactive 工作区（按 workspaceIsInactive 拆分），折叠段内仍画完整组头/会话行",
     drawerRender.includes("workspaceIsInactive(state.workspaces, group.path)")
       && drawerRender.includes("inactiveGroups.push(group)")
-      && /for \(const group of activeGroups\) renderGroup\(group, list\);/.test(drawerRender)
+      && drawerRender.includes("for (const group of workspaceHot.visible) renderGroup(group, list);")
       && drawerRender.includes("for (const group of inactiveGroups) renderGroup(group, sectionBody);"),
   );
   sink(
@@ -4445,11 +4353,10 @@ function searchClearUiChecks({ html: h, css: c, sessions: s, modelView }) {
       s.includes("if (btn) btn.hidden = !view.clearVisible;"),
   );
   check(
-    "SC3 #btn-search-clear click 清空四动作：清值 + state.search=\"\" + olderBannerDismissed=false + renderDrawer + scheduleSearchBackfill + 按钮隐藏 + focus",
+    "SC3 #btn-search-clear click 清空四动作：清值 + state.search=\"\" + renderDrawer + scheduleSearchBackfill + 按钮隐藏 + focus",
     clearHandler.length > 0 &&
       clearHandler.includes('search.value = "";') &&
       clearHandler.includes('state.search = "";') &&
-      clearHandler.includes("state.olderBannerDismissed = false;") &&
       clearHandler.includes("renderDrawer();") &&
       clearHandler.includes("scheduleSearchBackfill();") &&
       clearHandler.includes("syncSearchClear();") &&

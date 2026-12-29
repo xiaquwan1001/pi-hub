@@ -129,16 +129,9 @@ export const state = {
   /**
    * 组内会话分页三态（dispatch-r11 W2）：归一化 cwd → `{cursor, total, truncated, loading}`；
    * 读写口径只在 `model-view.js#groupPageOf/setGroupPage`，`drawer.js` 按它画组尾
-   * 「加载更早会话（x/y）」/「加载中…」。
+   * 「更多会话（x/y）」/「加载中…」。
    */
   groupPages: {},
-  /**
-   * 本次页面已点 × 关闭一级「加载更早工作区」提示行（dispatch-r9 R1 + dispatch-r11 D3）：
-   * 只是内存态，不取消数据、也不阻止后续加载。显隐由 `model-view.js#olderBannerVisible` 算；
-   * 清回 false 的时机只有**用户显式刷新**（`refreshSessionList`）与**搜索词变化**，
-   * `loadSessions` 的自动刷新分支一律不清（D3）。
-   */
-  olderBannerDismissed: false,
   /**
    * 回放水位（epoch ms，服务端时钟 = 历史消息 `ts` 的最大值）（dispatch-r12 U6）：
    * `consumeReplayFrames` 丢弃「早于水位且未匹配历史」的回放帧（属于被 `/tree` 回滚掉的旧分支）。
@@ -205,10 +198,7 @@ export const state = {
   workspaces: [],
   /** 已迁移 / 占位工作区（refresh-migrated-placeholders-r1）：由 `collectMigratedWorkspaces` 收口，抽屉折叠段展示。 */
   migratedWorkspaces: [],
-  /** `/v1/workspaces` 的 total/truncated（dispatch-r11 W2 一级「加载更早工作区」分页判据）。 */
-  workspaceTotal: 0,
-  workspaceTruncated: false,
-  /** 一级已放下的工作区条数上限（0 = 默认一页；`loadMoreWorkspaces` 每次 +WORKSPACE_PAGE_SIZE）。 */
+  /** 当前排序内已展开的工作区前缀长度（0 = 默认一页）。 */
   workspaceLimit: 0,
   /**
    * 抽屉工作区排序档（ui-r18 T3，X7）：`recent` 最近活跃 / `interaction` 客户端交互 / `size` 工作区体积。
@@ -259,11 +249,8 @@ export const state = {
   expandedLineage: new Set(),
   search: "",
   pinned: true,
-  /**
-   * 本次浏览已「显示全部」的工作区（W1）。**只是内存态**：刷新/重开页面回到截断态，
-   * 因为安卓那边「查看全部」是导航二级页，网页没有这条路由，就地展开是等价物（WEB-AUDIT P1-2）。
-   */
-  expandedGroups: new Set(),
+  /** 本次浏览已展开的工作区 → 展示目标条数，刷新页面或修改预览设置后复位。 */
+  expandedGroups: new Map(),
   /** 上一次 scroll 事件的 scrollTop：用来区分「用户主动上滑」和「内容变长」。 */
   lastScrollTop: 0,
   /**

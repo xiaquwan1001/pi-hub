@@ -4,6 +4,7 @@
 
 import { endpointPath } from "./protocol-path.js";
 import { t } from "./i18n.js";
+import { rowIsActive } from "./model-status.js";
 
 /**
  * 锚定菜单的落点（F1）：菜单必须从**被点的那一个按钮**旁长出，且永不出窗口。
@@ -318,10 +319,8 @@ export function groupHasOlderSessions(group, page = {}, { globalHasOlder = false
 }
 
 /**
- * 组尾「加载更早会话」按钮文案：服务端该组计数未知（`page.total == null && group.sessions == null`）
- * 时不显示 `（x/y）`（避免把本地已载入数当总数的假计数），只显示 `加载更早会话`；
- * 有计数时保持 `加载更早会话（x/y）`。
- * @param {number} loaded 本组当前已载入行数
+ * 组尾「更多会话」：总数未知时不显示 x/y，以免把本地缓存条数当作总数。
+ * @param {number} loaded 本组当前展示行数
  * @param {number|null|undefined} total 服务端该组计数；null/坏值 = 未知
  * @returns {string}
  */
@@ -334,27 +333,21 @@ export function groupOlderLabel(loaded, total) {
   return t("model.loadOlderCount", { loaded: loadedCount, total: Math.trunc(totalN) });
 }
 
-/**
- * 「加载更早」提示行（`#load-older-row`）的显隐判据（dispatch-r9 R1；用户 2026-12-14：
- * 「底部的『加载更早』横幅提供关闭按钮」）。
- *
- * 旧形状只有按钮自己 `hidden = !(还有更早)`：被截断的列表永远占着抽屉底部一行，关不掉。
- * 现在的口径是四态合成，兑现在一个纯函数里（`drawer.js#renderDrawer` 只喂状态、只写 DOM）：
- * - `searching`：搜索态不显示（命中的是子集，提示「还有更早」会误导）；
- * - `dismissed`：用户点 × 关闭了本次页面的提示 ⇒ **所有**后续状态都不复活，包括 `loading`；
- * - `hasMore` / `loading`：还有更早一页，或正在拉这一页（按钮文案变「加载中…」）。
- *
- * `dismissed` 是页面级内存态，不是持久偏好：仅剩重置时机由调用方负责（手动刷新 `#btn-refresh` /
- * 重新载入会话列表 / 搜索词变化），三处都是「用户重新表达了要看列表」。
- *
- * @param {{hasMore?:boolean, loading?:boolean, dismissed?:boolean, searching?:boolean}} [input]
- * @returns {boolean} 是否显示整行
- */
-export function olderBannerVisible(input = {}) {
-  const { hasMore = false, loading = false, dismissed = false, searching = false } = input ?? {};
-  if (searching) return false;
-  if (dismissed) return false;
-  return Boolean(hasMore) || Boolean(loading);
+export const SESSION_EXPAND_STEP = 5;
+
+/** 首屏只取时间窗内（或正在工作）的会话。展开时保留首屏，按原组序补足目标数，
+ * 避免旧的置顶行在放开时间窗后挤掉已展示的行。搜索结果不套用预览规则。 */
+export function sessionPreview(rows, ctx, target = 0) {
+  if (ctx.searching || (target > 0 && target >= rows.length)) return rows;
+  const initial = [];
+  for (const row of rows) {
+    if (!ctx.cutoff || Date.parse(row.updatedAt) >= ctx.cutoff || rowIsActive(row, ctx)) initial.push(row);
+    if (initial.length === ctx.limit) break;
+  }
+  if (target <= initial.length) return initial;
+  const keep = new Set(initial);
+  let remaining = target - initial.length;
+  return rows.filter((row) => keep.has(row) || remaining-- > 0);
 }
 
 /**

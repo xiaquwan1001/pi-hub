@@ -7,7 +7,7 @@ import { NEW_BADGE_MS, newRowBadge, nextWorkspaceSortMode, parseCollapsedGroups,
 import { cleanupSessionsByPaths, cleanupWorkspaceIndex, commitRecentActivity, reconcileWorkspaceIndex, refreshWorkspaceSortState } from "./model-status.js";
 import { parsePinned, serializePinned } from "./pins.js";
 import {
-  WORKSPACE_PAGE_SIZE, normalizeWorkspacePath, parsePathList, parseRecentWorkspaces, parseWorkspaceOrder,
+  normalizeWorkspacePath, parsePathList, parseRecentWorkspaces, parseWorkspaceOrder,
   serializePathList, serializeWorkspaceOrder,
 } from "./workspaces.js";
 import { ALL_GROUP_TAB, effectiveGroupTab, parseWorkspaceGroups, serializeWorkspaceGroups } from "./workspace-groups.js";
@@ -123,17 +123,6 @@ export function cycleWorkspaceSortMode() {
   // dispatch-r12 §1.2d：排序键常驻长文案已去掉 ⇒ 切换时短暂气泡提示当前档位（约 1.5s 自动消失）。
   toast(workspaceSortLabel(next), 1500);
   return next;
-}
-
-/**
- * 一级「加载更早工作区（不活跃 N 个）」：再放下 `WORKSPACE_PAGE_SIZE` 个工作区（dispatch-r11 W2）。
- * `/v1/workspaces?limit=2000` 已一次拉全；热区由 `workspaceHotZone` 按当前排序档前 N ∪ 当日活跃算出
- * （subagent-hotzone-fix-r1），`state.workspaceLimit` 只增不减，显式刷新也保持用户已放下的页。
- */
-export function loadMoreWorkspaces() {
-  const base = Number(state.workspaceLimit) > 0 ? Number(state.workspaceLimit) : WORKSPACE_PAGE_SIZE;
-  state.workspaceLimit = base + WORKSPACE_PAGE_SIZE;
-  renderDrawer();
 }
 
 /** 当前活跃工作区路径（用于刷新对账时保留它，不因为首屏还没会话被误删）。 */
