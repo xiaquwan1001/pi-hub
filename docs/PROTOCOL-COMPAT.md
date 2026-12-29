@@ -13,7 +13,7 @@
 
 | protocolVersion | 服务端 pi-hub-server | 网页 pi-hub-web（packages/web） | 安卓 versionName |
 |---|---|---|---|
-| 1 | 0.90.0 | 0.90.0 | 0.67.0 |
+| 1 | 0.90.1 | 0.90.1 | 0.67.0 |
 
 - 一列一仓一产品版本号；同一行 = 同一代协议下「这三份实现互为兼容」的发布组合。
 - **同仓同版本号发布**：`packages/web` 与 `pi-hub-server` 同仓、同一个版本号一起发布（C6 逐字对齐）；所以即使只改
@@ -41,7 +41,7 @@
 
 | 面 | 声明位置 | 机检 |
 |---|---|---|
-| 契约 | `packages/protocol/endpoints.json` 的 `protocolVersion`（当前 1；94 端点 / 40 事件 / 150 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
+| 契约 | `packages/protocol/endpoints.json` 的 `protocolVersion`（当前 1；95 端点 / 40 事件 / 150 错误码） | `check-compat` C1；`pi-hub-server/scripts/check-protocol.mjs`（↔ `src/protocol.mjs` 常量） |
 | 协议元数据 | `packages/protocol/package.json`（private，`name="@pi-hub/protocol"`）/ `version` | `check-compat` C2；`node packages/protocol/bin/gen.mjs --check` |
 | 服务端 | 内置 `packages/protocol/`（`dependencies` 不得再声明独立协议依赖）+ `src/protocol.mjs` 的 `PROTOCOL_VERSION` + `GET /v1/health.protocolVersion` | `check-compat` C9/C10；`check-protocol.mjs`；`test/protocol.mjs` |
 | 网页 | `packages/web/protocol.generated.js` 的 `PROTOCOL_VERSION`（生成物）+ `packages/web/package.json#piHub.protocolVersion` 与 `serverMin` + `packages/web/protocol.lock.json` | `check-compat` C3/C4/C5；`node packages/protocol/bin/gen.mjs --check`（经 `scripts/gen-protocol.mjs` 补仓内落点）；`test/web-build.mjs` |
