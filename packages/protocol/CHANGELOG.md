@@ -1,5 +1,14 @@
 # 变更记录（pi-hub-protocol）
 
+## v1.23.0 — 2026-12-29（A1 重放反馈 + A3 敏感输入能力；protocolVersion 仍 1）
+
+> 全部 additive，`protocolVersion` 仍 **1**；契约计数不变（**95 端点 / 40 事件 / 150 错误码**）；web 生成物与 lock 同步 `packageVersion` 1.23.0（Android lock/生成物由 Android lane 后续同步，本轮只读核验不改）。
+
+- **`POST /v1/sessions` 只增响应字段 `dedupe:boolean`**（required:false）：首次创建 `201 dedupe:false`、短窗口（60 s）幂等命中 `200 dedupe:true` 并回首次完整 value；入口 `cwd` 按 `realpath` canonical 化并拒绝不存在/非目录（`400 cwd_missing`）；幂等作用域 = 鉴权主体 + canonical cwd + `clientRequestId`（两目录即使同 key 也独立）。
+- **`POST /v1/sessions/:id/prompt` 只增响应字段 `dedupe:boolean`**（required:false）：保持 200/202 语义，首次与命中同 status 同业务字段（仅 `dedupe` 标明重放）。
+- **能力协商新增 `masked-ui-input`**：服务端声明支持 `ui_request` input 的 `masked/sensitive` 透传与掩码答案传输门；Hub 作为 Pi RPC 客户端通过 `client_capabilities` 声明能力，web 在能力未知/缺失时拒绝收集敏感输入，不按标题猜密码。
+- **夹具/生成物/文档**：`fixtures/endpoints/{health,sessions-create,session-prompt}.json` 同步；web `protocol.generated.js`/`protocol.lock.json` 重新生成；`docs/PROTOCOL.md` 同步。
+
 ## v1.22.0 — 2026-12-27（T9 剩余协议批次：`ui_request` input 只增 `masked`/`sensitive`；`plugins_unavailable` 错误码；sudo bridge 端点/事件/错误码标 `legacy` + web 密码框；`protocolVersion` 仍 1）
 
 > 全部 additive / 状态标注，`protocolVersion` 仍 **1**；契约计数 **93 端点 / 40 事件 / 149 错误码**（+1）；生成物与两份 `protocol.lock.json` 同步 `packageVersion` 1.22.0。

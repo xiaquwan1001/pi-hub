@@ -27,6 +27,7 @@ export const EN = {
   "app.oneTimeCodeFailed": "One-time code login failed: {message}",
   // ---------- drawer ----------
   "drawer.toggle": "Sessions / Collapse sidebar",
+  "drawer.resize": "Drag to resize sidebar (double-click to reset)",
   "drawer.newSession": "New session",
   "drawer.newSessionIn": "New session in {group}",
   "drawer.more": "More",
@@ -551,6 +552,7 @@ export const EN = {
   "uiRequest.allow": "Allow",
   "uiRequest.reject": "Reject",
   "uiRequest.queued": "{count} more request(s) queued",
+  "uiRequest.sensitiveUnsupported": "This server has not confirmed masked/sensitive input support, so sensitive input collection was refused. Cancel and update the server.",
   // ---------- net ----------
   "net.gapReloading": "Stream gap; reloading history",
   "net.connected": "Connected",

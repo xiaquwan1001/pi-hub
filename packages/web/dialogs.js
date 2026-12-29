@@ -57,6 +57,7 @@ import { groupOfWorkspace, moveWorkspaceToGroup } from "./workspace-groups.js";
 import { closeTopModal } from "./modal-focus.js";
 import { openAnchoredPopup, closeAnchoredPopup } from "./anchored-popup.js";
 import { confirmDialog } from "./confirm-dialog.js";
+import { applySidebarWidth, bindSidebarResize } from "./sidebar-resize.js";
 
 export { openGroupManageDialog, openMoveGroupDialog };
 export { openAddWorkspacesDialog, openGroupTabMenu };
@@ -543,6 +544,8 @@ export function showDrawer() {
 export function applySidebarCollapsed() {
   closeAnchoredMenu();
   document.body.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  // 桌面侧栏宽度偏好也按当前视口回放/收紧（拖窗跨断点时与折叠态同一处重算）
+  applySidebarWidth();
   const expanded = isWideScreen() ? !state.sidebarCollapsed : !$("drawer").hidden;
   $("btn-drawer")?.setAttribute("aria-expanded", String(expanded));
   applyTopbarChrome();
@@ -588,6 +591,7 @@ export function closeDrawer() {
 
 /** 菜单与抽屉：侧栏开合、锚定菜单、组菜单、全局键盘、收起全部过程、重命名（由 app.js#wire 调用）。 */
 export function bindDialogs() {
+  bindSidebarResize();
   $("btn-drawer").addEventListener("click", toggleSidebar);
   // 跨断点拖窗：顶栏入口/☰ 的 aria 语义都跟着宽度变（applySidebarCollapsed 内部会转调 applyTopbarChrome）
   window.addEventListener("resize", applySidebarCollapsed);

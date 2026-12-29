@@ -2403,6 +2403,7 @@ export function createHubServer({
   autoUpdateIntervalMs = 60000,
   autoUpdate: autoUpdateOptions = {},
   attachRelay = null,
+  now = Date.now,
 } = {}) {
   // attach relay ingress 默认不启动（测试/历史调用共享真实 XDG_CONFIG/XDG_RUNTIME，自动 bind 会有副作用）；
   // 生产入口 `src/cli/serve.mjs` 显式传 `attachRelay: true`。对象形式支持 {enabled, socketPath, tokenFile, timeoutMs, ...}。
@@ -2728,9 +2729,9 @@ export function createHubServer({
     return false;
   };
   // 建会话短窗口幂等（客户端 `clientRequestId`）：连点发送/并发重试不重复 spawn 同名会话。
-  const sessionCreateIdem = createSessionCreateIdempotency();
+  const sessionCreateIdem = createSessionCreateIdempotency({ now });
   // 投 prompt 短窗口幂等（客户端 `clientMessageId`，client-audit 04 E9）：10 min 内同键重复/并发只投递一次。
-  const promptIdem = createPromptIdempotency();
+  const promptIdem = createPromptIdempotency({ now });
   // 一次性登录码（M4）：只在内存，单次消费、2 min TTL（otp.mjs 的 OTP_TTL_MS）
   const otpStore = createOtpStore();
   const otpCreateLimited = slidingWindowLimiter();
@@ -3765,9 +3766,22 @@ export function createHubServer({
       // POST /v1/sessions
       if (method === "POST" && url.pathname === "/v1/sessions") {
         const body = await readJsonBody(req);
-        const cwd = typeof body.cwd === "string" && body.cwd ? path.resolve(body.cwd) : null;
-        if (!cwd) throw new HttpError(400, "cwd is required", "cwd_missing");
-        if (!fs.existsSync(cwd)) throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
+        const rawCwd = typeof body.cwd === "string" && body.cwd ? path.resolve(body.cwd) : null;
+        if (!rawCwd) throw new HttpError(400, "cwd is required", "cwd_missing");
+        // A1（W1 冻结）：入口 canonical 化 cwd（realpath）并拒绝不存在/非目录；会话 cwd 与幂等作用域名都用它。
+        let cwd;
+        try {
+          cwd = fs.realpathSync(rawCwd);
+        } catch {
+          throw new HttpError(400, `cwd does not exist: ${rawCwd}`, "cwd_missing");
+        }
+        let cwdStat;
+        try {
+          cwdStat = fs.statSync(cwd);
+        } catch {
+          throw new HttpError(400, `cwd does not exist: ${cwd}`, "cwd_missing");
+        }
+        if (!cwdStat.isDirectory()) throw new HttpError(400, `cwd is not a directory: ${cwd}`, "cwd_missing");
         const resumeId = typeof body.id === "string" && body.id ? body.id : null;
         // 续跑（resume）也是写：子会话只能由子代理插件的 `subagent_resume` 处理。
         if (resumeId) assertWritableSession(resumeId);
@@ -3813,11 +3827,13 @@ export function createHubServer({
         // resume（带 id）语义不变（本来就不新建）。重放/并发同 key 返回首次的同一响应，不二次 spawn/广播。
         const clientRequestId = typeof body.clientRequestId === "string" ? body.clientRequestId : "";
         if (resumeId || !clientRequestId.trim()) {
-          return json(res, 201, await createOnce());
+          return json(res, 201, { ...(await createOnce()), dedupe: false });
         }
-        const outcome = await sessionCreateIdem.run(authIdempotencyKey(req, auth), clientRequestId, createOnce);
+        // A1（W1 冻结）：201=首次创建、200=短窗幂等命中；响应带 `dedupe`，命中回首次完整 value。
+        // 幂等作用域含 canonical cwd：同 clientRequestId 跨两目录互不命中（不同目标必须独立）。
+        const outcome = await sessionCreateIdem.run(authIdempotencyKey(req, auth), clientRequestId, createOnce, cwd);
         if (outcome.dedupe) log("sessions create dedupe", outcome.value?.session?.id ?? null);
-        return json(res, 201, outcome.value);
+        return json(res, outcome.dedupe ? 200 : 201, { ...outcome.value, dedupe: outcome.dedupe });
       }
 
       if (parts[0] === "v1" && parts[1] === "sessions" && parts[2]) {
@@ -4157,7 +4173,8 @@ export function createHubServer({
           const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : "";
           const outcome = await promptIdem.run(authIdempotencyKey(req, auth), sessionId, clientMessageId, sendOnce);
           if (outcome.dedupe) log("session prompt dedupe", sessionId);
-          return json(res, outcome.value.status, outcome.value.body);
+          // A1（W1 冻结）：保 200/202 语义并只增 `dedupe`；首次与命中同 status、同响应字段（仅 dedupe 标明重放）。
+          return json(res, outcome.value.status, { ...outcome.value.body, dedupe: outcome.dedupe });
         }
 
         // POST /v1/sessions/:id/follow-up  {text, images?} → 转发 pi `follow_up`（agent 说完再说）

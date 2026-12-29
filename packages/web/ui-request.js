@@ -12,6 +12,7 @@ import {
   uiRequestExpired,
   uiRequestPayload,
   uiRequestRemainingMs,
+  uiRequestSecretPolicy,
 } from "./model-ui-request.js";
 
 /** 扩展对话框的兜底占位符：服务端（扩展）给了 ev.placeholder 就用它的；没给才用统一默认文案。 */
@@ -150,26 +151,37 @@ function renderHead() {
     const multiline = req.method === "editor";
     // T9 / 协议 1.22.0 additive：`input` 上 masked/sensitive 为 true 时渲染密码框（不回显，禁自动填充）；
     // 缺省 false 保持原明文行为不变（`editor` 永远是多行明文）。
-    const secret = !multiline && (req.masked === true || req.sensitive === true);
-    const input = document.createElement(multiline ? "textarea" : "input");
-    if (multiline) input.rows = 8;
-    else if (secret) {
-      input.type = "password";
-      input.setAttribute("autocomplete", "new-password");
-    } else input.type = "text";
-    input.placeholder = req.placeholder || uiPlaceholderDefault(multiline ? "editor" : "input");
-    input.value = req.prefill ?? "";
-    row.append(input);
-    const submit = document.createElement("button");
-    submit.type = "button";
-    submit.className = "btn primary";
-    submit.textContent = t("uiRequest.submit");
-    submit.addEventListener("click", () => answer("submit", input.value));
-    row.append(submit);
-    button(t("common.cancel"), "cancel");
+    // A3 fail-closed：只认显式字段，不按标题猜密码；字段要求敏感但服务端未声明能力（或能力未知）⇒
+    // 不渲染输入框、不收集任何内容，只给说明与取消。
+    const policy = uiRequestSecretPolicy(req, state);
+    if (policy.secret && !policy.allowed) {
+      const note = document.createElement("div");
+      note.className = "ui-request-note";
+      note.textContent = t("uiRequest.sensitiveUnsupported");
+      row.append(note);
+      button(t("common.cancel"), "cancel");
+    } else {
+      const input = document.createElement(multiline ? "textarea" : "input");
+      if (multiline) input.rows = 8;
+      else if (policy.secret) {
+        input.type = "password";
+        input.setAttribute("autocomplete", "new-password");
+      } else input.type = "text";
+      input.placeholder = req.placeholder || uiPlaceholderDefault(multiline ? "editor" : "input");
+      input.value = req.prefill ?? "";
+      row.append(input);
+      const submit = document.createElement("button");
+      submit.type = "button";
+      submit.className = "btn primary";
+      submit.textContent = t("uiRequest.submit");
+      submit.addEventListener("click", () => answer("submit", input.value));
+      row.append(submit);
+      button(t("common.cancel"), "cancel");
+    }
   }
   wrap.append(row);
   box.hidden = false;
+  // 截图保护仍按显式敏感字段（即使能力不足被拒绝收集也不泄露标题/占位符）。
   markSensitive(box, req.masked === true || req.sensitive === true);
   box.append(wrap);
   refreshSecureScreen(); // T7/L3-7：掩码/敏感密码框打开 ⇒ 薄壳按页 FLAG_SECURE（无桥 no-op）

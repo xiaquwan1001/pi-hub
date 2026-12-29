@@ -37,6 +37,7 @@
       "mode": "none",
       "hubExtensions": true,
       "controllable": true
-    }
+    },
+    "dedupe": false
   }
 }

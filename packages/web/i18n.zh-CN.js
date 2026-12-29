@@ -28,6 +28,7 @@ export const ZH_CN = {
   "app.oneTimeCodeFailed": "一次性码登录失败：{message}",
   // ---------- drawer（会话抽屉 / 分组 / 行 / 排序提示） ----------
   "drawer.toggle": "会话列表 / 收起侧栏",
+  "drawer.resize": "拖拽调整侧栏宽度（双击恢复默认）",
   "drawer.newSession": "新建会话",
   "drawer.newSessionIn": "在 {group} 新建会话",
   "drawer.more": "更多",
@@ -551,6 +552,7 @@ export const ZH_CN = {
   "uiRequest.allow": "允许",
   "uiRequest.reject": "拒绝",
   "uiRequest.queued": "还有 {count} 条请求排队",
+  "uiRequest.sensitiveUnsupported": "当前服务端未确认支持敏感输入（masked/sensitive），已拒绝收集；请取消并升级服务端。",
   // ---------- net（连接态 / 登录 / 断档重载） ----------
   "net.gapReloading": "连接断档，正在重新加载历史",
   "net.connected": "已连接",

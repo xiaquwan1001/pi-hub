@@ -58,12 +58,14 @@ export function createSessionCreateIdempotency({ ttlMs = SESSION_CREATE_IDEMPOTE
      * @param {string} authKey 同 `authIdempotencyKey()` 的归一结果
      * @param {string} clientRequestId 客户端幂等键（空白/非字符串 = 不去重）
      * @param {() => Promise<T>} create
+     * @param {string} [scope] 额外作用域（A1：canonical cwd）；同 key 跨目标目录必须互不命中
      * @returns {Promise<{dedupe: boolean, value: T}>}
      */
-    async run(authKey, clientRequestId, create) {
+    async run(authKey, clientRequestId, create, scope = "") {
       const raw = typeof clientRequestId === "string" ? clientRequestId.trim() : "";
       if (!raw) return { dedupe: false, value: await create() };
-      const key = `${authKey}\u0000${raw}`;
+      // A1：目标目录（canonical cwd）进键；调用方即使误复用同一个 clientRequestId，两目录也不互相命中。
+      const key = `${authKey}\u0000${scope ?? ""}\u0000${raw}`;
       const hit = entries.get(key);
       if (hit) {
         if (now() - hit.at < ttlMs) return { dedupe: true, value: hit.value };

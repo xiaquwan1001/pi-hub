@@ -2658,6 +2658,11 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   display: none;
 }
 
+/* 桌面宽屏侧栏宽度拖拽把手：窄屏、折叠态与薄壳默认隐藏（见 @media (min-width:900px) 与 html.pihub-shell 覆盖）。 */
+.drawer-resize {
+  display: none;
+}
+
 /* 折叠态图标栏（只在桌面折叠时显示，见文末 @media (min-width:900px)）。
    π 在最顶部：不再给 fixed 的 #btn-drawer 留 52px 占位（宽屏 ☰ 已移到内容区顶栏行）。 */
 .rail {
@@ -4012,6 +4017,48 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
     /* 2026-12-14 用户报项「侧边栏太宽」：300 → 264。⟳ 已搬出抽屉头（省 30+8），
        搜索框从此 = 264-20 = 244 ≥ 改前的 241（搜索体验不回归），正文列多 36px。 */
     --sidebar: 264px;
+  }
+
+  /* 用户拖拽自定义宽度：html[data-sidebar-width] 由 sidebar-resize.js 挂上并写 --sidebar-width。 */
+  :root[data-sidebar-width] {
+    --sidebar: var(--sidebar-width);
+  }
+
+  .drawer-resize {
+    display: block;
+    position: absolute;
+    top: 0;
+    right: -4px;
+    bottom: 0;
+    width: 8px;
+    z-index: 2;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .drawer-resize::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background 0.12s ease;
+  }
+  .drawer-resize:hover::after,
+  .drawer-resize:focus-visible::after,
+  body.sidebar-resizing .drawer-resize::after {
+    background: var(--accent);
+  }
+  .drawer-resize:focus-visible {
+    outline: none;
+  }
+  body.sidebar-collapsed .drawer-resize {
+    display: none;
+  }
+  body.sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
   }
 
   .drawer,
@@ -5664,6 +5711,10 @@ html.pihub-shell .topbar #session-actions .act {
 html.pihub-shell .drawer {
   width: min(312px, calc(100vw - 48px));
   background: var(--bg-soft);
+}
+/* 薄壳沿用原生抽屉宽度规则，不显示浏览器桌面宽屏的拖拽把手。 */
+html.pihub-shell .drawer-resize {
+  display: none;
 }
 html.pihub-shell .drawer-head {
   padding: 10px 10px 10px 50px;

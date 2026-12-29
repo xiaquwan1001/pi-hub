@@ -239,6 +239,8 @@ case "$MODE" in
     # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 packages/web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
+    # 桌面宽屏侧栏拖拽宽度（纯宽度钳制 + 静态接线）；只读 packages/web
+    run_step "web-sidebar-resize" 120 node "$HUB/test/web-sidebar-resize.mjs"
     # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线棘轮（只减不增，超基线必红）+ A14 渲染层禁同名
     # 纯函数 + A15 不做格原因/日期与反向标记；A 级冻结表只读不改。原 4 处未抽象（B-5 web/B-6 android/
     # B-7 android/B-8 web）已抽离 ⇒ 默认运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
@@ -406,6 +408,8 @@ case "$MODE" in
     run_step "web-group-menu:selftest" 240 node "$HUB/test/web-group-menu.mjs" --selftest
     # 宿主保活：active/parked 不回收，无待办的 settled 即时释放；旧 pi-auto 契约仍退役
     run_step "host-liveness" 60 node "$HUB/test/host-liveness.mjs"
+    # A2 真实插件 liveness 夹具：按会话 provider（timer/bg/cancel/切会话/reload）+ lease 只 touch 负例
+    run_step "plugin-liveness-fixture" 120 node "$HUB/test/plugin-liveness-fixture.mjs"
     run_step "hub-auto-liveness" 180 node "$HUB/test/hub-auto-liveness.mjs"
     run_step "hub-auto-liveness:selftest" 420 node "$HUB/test/hub-auto-liveness.mjs" --selftest
     # 判活回收 × 交棒血缘联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handedOffTo + 阴控
