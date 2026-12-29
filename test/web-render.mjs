@@ -1147,8 +1147,8 @@ const SCENARIO_R13_ATT = `(async () => {
 /**
  * 场景 CSS-GEOM（L-CSS 复核 P2-3）：把四条**像素**读数搬进仓内门（此前只有静态规则 + 仓外临时探针）。
  *   ① 30 条空壳 `.msg` 不得各吃一个 12px gap（两条可见气泡间距 = `.messages` gap 12px，不是 360px）；
- *   ② 模型/强度档标签有可读宽度（强度 ≥56px、模型 ≥90px，否则只剩 `∨`）；
- *   ③ 侧栏 264px + 搜索框仍 ≥240px，刷新键与排序键同排且刷新键在 `#workspace-sort-row` 内；
+ *   ② 模型/强度档图标按钮宽 28–40px；
+ *   ③ 侧栏默认 264px + 搜索框仍 ≥170px，刷新键与排序键同排且刷新键在 `#workspace-sort-row` 内；
  *   ④ 附件两张卡横排 Δtop ≈0（在场景 F 里量，见 cardTopDelta）。
  * 视口 1000×800（L-CSS 探针的复现档；桌面 ≥900 侧栏可见、composer 一行）。
  */
@@ -8665,8 +8665,8 @@ const CSS_NO_HIDE_ROOT = SELFTEST
 const CSS_SELECT_MIN_ROOT = SELFTEST
   ? doctoredWebRoot(
     "style.css",
-    "grid-template-columns: minmax(0, 132px) 34px minmax(0, 112px);",
-    "grid-template-columns: minmax(0, 20px) 34px minmax(0, 20px);",
+    "grid-template-columns: 34px 34px minmax(0, 112px);",
+    "grid-template-columns: 20px 34px minmax(0, 112px);",
   )
   : null;
 // i) 侧栏回到 300px ⇒ CSS-GEOM（侧栏）必红。
