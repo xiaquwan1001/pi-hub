@@ -5520,6 +5520,11 @@
                 "name": "toolResults",
                 "type": "integer"
               },
+                {
+                  "name": "thinkingBlocks",
+                  "type": "integer",
+                  "required": false
+                },
               {
                 "name": "totalMessages",
                 "type": "integer"
@@ -6146,6 +6151,11 @@
                 "name": "toolResults",
                 "type": "integer"
               },
+                {
+                  "name": "thinkingBlocks",
+                  "type": "integer",
+                  "required": false
+                },
               {
                 "name": "totalMessages",
                 "type": "integer"

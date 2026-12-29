@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 a95060fdeb78e10e9e59d75f8d3466ad61756b2549ae292458cc9a39ae1bbc06）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 246ea53d57d70b1fe5114b7d38e48e8e7b86d8f3e64011356d63cbe9d517ed10）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -2113,6 +2113,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "assistantMessages", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "toolCalls", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "toolResults", type: "integer", required: true, nullable: false }),
+          Object.freeze({ name: "thinkingBlocks", type: "integer", required: false, nullable: false }),
           Object.freeze({ name: "totalMessages", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "tokens", type: "object", required: true, nullable: true,
             fields: Object.freeze([
@@ -2260,6 +2261,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "assistantMessages", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "toolCalls", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "toolResults", type: "integer", required: true, nullable: false }),
+          Object.freeze({ name: "thinkingBlocks", type: "integer", required: false, nullable: false }),
           Object.freeze({ name: "totalMessages", type: "integer", required: true, nullable: false }),
           Object.freeze({ name: "tokens", type: "object", required: true, nullable: true,
             fields: Object.freeze([

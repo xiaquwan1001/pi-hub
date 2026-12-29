@@ -972,7 +972,7 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     turnModelLabel("ustc-dsf", "ustc-dsf") === "" && turnModelLabel("ustc-dsf", "claude-opus") === "ustc-dsf");
   check("turnModelLabel：首轮（无上一条）出现，空模型永不出现",
     turnModelLabel("ustc-dsf", "") === "ustc-dsf" && turnModelLabel("", "ustc-dsf") === "" && turnModelLabel(undefined, undefined) === "");
-  check("statsUsageRows：contextUsage=null 时不编上下文占比", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => k !== "上下文占用"));
+  check("statsUsageRows：contextUsage=null 时不编上下文行", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => !k.startsWith("上下文")));
 }
 
 // ---------- 网页块顺序（mobile-r15 #3） ----------
@@ -4112,6 +4112,9 @@ function w2FormatChecks(impl, sink) {
     model: "claude-sonnet",
     tokens: { input: 1000, cacheRead: 4000, output: 2000, total: 7000 },
     totalMessages: 8,
+    toolCalls: 3,
+    thinkingBlocks: 2,
+    userMessages: 2,
     cost: 1.235,
     tokensPerSecond: 100.24,
     cacheHitRate: 0.8,
@@ -4119,15 +4122,15 @@ function w2FormatChecks(impl, sink) {
   sink(
     "B-33 usageStatRows：字段表全序 + 数字格式同源（窗口 1M）",
     JSON.stringify(statRows) === JSON.stringify([
-      { field: "contextPercent", value: "16%" },
-      { field: "contextTokens", value: "160.0k" },
-      { field: "contextWindow", value: "1M" },
+      { field: "context", value: "160.0k/1M" },
       { field: "model", value: "claude-sonnet" },
       { field: "tokensInput", value: "1.0k" },
       { field: "tokensCacheRead", value: "4.0k" },
       { field: "tokensOutput", value: "2.0k" },
       { field: "tokensTotal", value: "7.0k" },
       { field: "messages", value: "8" },
+      { field: "toolThinking", value: "5" },
+      { field: "userMessages", value: "2" },
       { field: "cost", value: "$1.235" },
       { field: "speed", value: "100.2 tok/s" },
       { field: "cacheHit", value: "80.0%" },
@@ -4136,11 +4139,9 @@ function w2FormatChecks(impl, sink) {
   );
   const sparseRows = impl.usageStatRows({ contextUsage: { percent: 0, tokens: 0, contextWindow: 200000 }, cost: 0.5 });
   sink(
-    "B-33 usageStatRows：缺 model/tokens 不编行（0% / 0 / 200k / $0.500）",
+    "B-33 usageStatRows：缺 model/tokens 不编行（上下文 0/200k · $0.500）",
     JSON.stringify(sparseRows) === JSON.stringify([
-      { field: "contextPercent", value: "0%" },
-      { field: "contextTokens", value: "0" },
-      { field: "contextWindow", value: "200k" },
+      { field: "context", value: "0/200k" },
       { field: "cost", value: "$0.500" },
     ]),
     JSON.stringify(sparseRows),
@@ -4585,7 +4586,7 @@ if (SELFTEST) {
   await runMutated("model-queue.js", 'order: ["clear", "dequeue", "abort"],', 'order: ["abort", "clear", "dequeue"],', (m, s) => w2QueueChecks(m, s), "B-35 abortPlan 顺序错（先 abort 后 clear）", "顺序");
   await runMutated("model-update.js", 'if (off === true) return { due: false };', '/* 坏样本：忽略 off */', (m, s) => w2UpdateChecks(m, s), "B-21 updateDecision 忽略 off", "off=true");
   await runMutated("model-format.js", 'if (cost > 0) push("cost", formatCost(cost, 3));', 'if (cost > 0) push("cost", String(cost));', (m, s) => w2FormatChecks(m, s), "B-24 turnUsageLine 费用不走 formatCost", "全字段表");
-  await runMutated("model-format.js", 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatContextWindow(ctx.contextWindow));', 'if (Number.isFinite(ctx?.contextWindow)) push("contextWindow", formatTokens(ctx.contextWindow));', (m, s) => w2FormatChecks(m, s), "B-33 usageStatRows 窗口写 1.00M（不同源）", "窗口 1M");
+  await runMutated("model-format.js", `const win = Number.isFinite(ctx?.contextWindow) ? formatContextWindow(ctx.contextWindow) : "";`, `const win = Number.isFinite(ctx?.contextWindow) ? formatTokens(ctx.contextWindow) : "";`, (m, s) => w2FormatChecks(m, s), "B-33 usageStatRows 窗口写 1.00M（不同源）", "窗口 1M");
   await runMutated("model-view.js", '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "")', '.replace(/!\\[([^\\]]*)\\]\\([^)]*\\)/g, "$1")', (m, s) => w2SpeechChecks(m, s), "B-12 speechText 保留图片 alt（旧形状）", "图片删除");
   await runMutated("model-view.js", "if (multiselect === true || longText !== true) return false;", "if (longText !== true) return false;", (m, s) => w2SpeechChecks(m, s), "B-28 userBubbleCollapsed 多选态仍折叠", "多选态禁用");
   await runMutated("model-view.js", 'return { key: "ui.generating" };', 'return totalTokens ? { key: "ui.generating" } : { key: "ui.generatingWaiting" };', (m, s) => w2SpeechChecks(m, s), "B-25 generatingLabel 旧等待态（0/null 返 ui.generatingWaiting）", "0 / null");
