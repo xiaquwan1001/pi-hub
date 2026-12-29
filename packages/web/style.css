@@ -2733,9 +2733,13 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   min-width: 0;
 }
 
-/* 输入框右侧给 × 留位，文字不压在按钮下；× 相对 .search-box 定位（气泡并列后不再贴抽屉右端） */
+/* 输入框右侧给「高级」胶囊留位（约 40px），占位符「搜索工作区/会话…」不被截断；
+   一键清空 × 出现时（.has-clear）再让出 × 的位置。× 相对 .search-box 定位（气泡并列后不再贴抽屉右端）。 */
 .drawer-head .search-box input {
-  padding-right: 78px;
+  padding-right: 52px;
+}
+.drawer-head .search-box.has-clear input {
+  padding-right: 82px;
 }
 
 /* 搜索区「高级」入口（GET /v1/sessions/search 面板）：绝对定位在搜索框右端，不挤 #session-search 宽度 */
@@ -5261,27 +5265,6 @@ dialog.modal:not([open]) {
   min-width: 32px;
   padding: 0 8px;
   text-align: center;
-}
-.group-tab-hide {
-  flex: 0 0 auto;
-  min-height: 32px;
-  padding: 0 8px;
-  border: 1px dashed var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-dim);
-  font-size: 12px;
-  cursor: pointer;
-}
-.group-tab-hide:hover,
-.group-tab-hide:focus-visible {
-  color: var(--fg);
-  border-color: var(--accent);
-}
-.group-tab-hide[aria-pressed="true"] {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .group-tab-manage {
   margin-left: auto;

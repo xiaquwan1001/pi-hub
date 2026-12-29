@@ -34,7 +34,7 @@ import { normalizePreviewHours, normalizePreviewLimit, SETTINGS_STORE_KEYS } fro
 import { observeResize } from "./platform-observe.js";
 import { decorateSessionRow } from "./selection-view.js";
 import { pinnedFirst } from "./pins.js";
-import { ALL_GROUP_TAB, effectiveGroupTab, groupOfWorkspace, workspaceInGroupTab } from "./workspace-groups.js";
+import { ALL_GROUP_TAB, effectiveGroupTab, workspaceInGroupTab } from "./workspace-groups.js";
 import { renderGroupTabs } from "./group-tabs.js";
 import { getLocale, t } from "./i18n.js";
 import { renderMigratedSection } from "./migrated-view.js";
@@ -337,10 +337,9 @@ export function renderDrawer() {
   const searching = Boolean(needle);
   const activePath = activeWorkspacePath();
   // workspace-groups-r1：搜索态忽略/隐藏分组 tab（搜索跨全部分组，G4）；非搜索态把选中 tab 归一化。
-  const hideUngroupedWorkspaces = Boolean(state.hideUngroupedWorkspaces);
   const groupTab = searching
     ? ALL_GROUP_TAB
-    : effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab, { hideUngrouped: hideUngroupedWorkspaces });
+    : effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
   // interaction 档展示顺序快照失效判据：排序档 / 分组视图切换（含直接赋 tab）⇒ 下次渲染重排。
   syncInteractionOrder({ mode: state.workspaceSortMode, tab: groupTab, searching });
   // 最近活跃：只在绿色正式汇报出现/更新时提升（工作/工具调用不跳）；其余两档不入此状态。
@@ -366,10 +365,7 @@ export function renderDrawer() {
   };
   applyWorkspaceSortButton();
   renderGroupTabs({ searching });
-  const inGroupTab = (group) => {
-    if (hideUngroupedWorkspaces && groupOfWorkspace(state.workspaceGroups, group.path) === "") return false;
-    return searching || workspaceInGroupTab(state.workspaceGroups, groupTab, group.path);
-  };
+  const inGroupTab = (group) => searching || workspaceInGroupTab(state.workspaceGroups, groupTab, group.path);
   const visiblePaths = [];
   const sessionGroups = groupSessions(filtered, state.workspaces, sortCtx);
   // 搜索态：已载入会话里没有、但工作区名/路径命中的工作区也要出现（只带组头，数字取服务端口径）。
@@ -439,11 +435,7 @@ export function renderDrawer() {
   } else if (!filtered.length && !activeGroups.length && !inactiveTotal) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = needle
-      ? t("drawer.emptyNoMatch")
-      : hideUngroupedWorkspaces
-        ? t("drawer.ungroupedHidden")
-        : t("drawer.emptyNoSessions");
+    empty.textContent = needle ? t("drawer.emptyNoMatch") : t("drawer.emptyNoSessions");
     list.append(empty);
   }
   const renderGroup = (group, host) => {

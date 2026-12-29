@@ -255,10 +255,9 @@ export function moveWorkspaceGroup(groups, id, delta) {
  * `workspaces` 参数保留兼容（不再参与 tab 生成）。
  * @returns {Array<{id:string, kind:"all"|"group"}>}
  */
-export function workspaceGroupTabs(groups, _workspaces = [], options = {}) {
+export function workspaceGroupTabs(groups, _workspaces = []) {
   const base = normalizeWorkspaceGroups(groups);
-  const tabs = [];
-  if (!options?.hideUngrouped) tabs.push({ id: ALL_GROUP_TAB, kind: "all" });
+  const tabs = [{ id: ALL_GROUP_TAB, kind: "all" }];
   for (const g of base) tabs.push({ id: g.id, kind: "group" });
   return tabs;
 }
@@ -278,12 +277,7 @@ export function resolveGroupTab(groups, tabId) {
   return base.some((g) => g.id === tabId) ? tabId : ALL_GROUP_TAB;
 }
 
-/**
- * 实际应选中的分组 tab：开启「隐藏未分组」后未分组 tab 不可选，回落到第一个自定义组（没有自定义组时仍保留默认值）。
- */
-export function effectiveGroupTab(groups, tabId, options = {}) {
-  const resolved = resolveGroupTab(groups, tabId);
-  if (!options?.hideUngrouped || resolved !== ALL_GROUP_TAB) return resolved;
-  const first = normalizeWorkspaceGroups(groups)[0];
-  return first ? first.id : ALL_GROUP_TAB;
+/** 实际应选中的分组 tab（当前落点已不存在等坏值统一回落默认，见 resolveGroupTab）。 */
+export function effectiveGroupTab(groups, tabId) {
+  return resolveGroupTab(groups, tabId);
 }

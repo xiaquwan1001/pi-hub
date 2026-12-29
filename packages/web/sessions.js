@@ -54,7 +54,7 @@ import {
 import {
   cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
-  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, toggleHideUngroupedWorkspaces, syncRecentActivityAfterLive,
+  refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
 // 偏好/小件实现的转出（actions/dialogs/app 仍从 sessions.js 取同名导出）。
 export {
@@ -707,7 +707,6 @@ export function bindSessions() {
   $("workspace-group-tabs").addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest(".group-tab-rename-input")) return;
-    if (target.closest(".group-tab-hide")) { event.stopPropagation(); toggleHideUngroupedWorkspaces(); return; }
     const create = target.closest(".group-tab-create");
     if (create) {
       event.stopPropagation();
@@ -783,4 +782,6 @@ export function syncSearchClear() {
   const search = $("session-search");
   const view = drawerSearchState({ open: !($("drawer")?.hidden ?? true), query: search ? search.value : "" });
   if (btn) btn.hidden = !view.clearVisible;
+  const box = search?.closest?.(".search-box") ?? btn?.closest?.(".search-box") ?? null;
+  if (box) box.classList.toggle("has-clear", view.clearVisible);
 }

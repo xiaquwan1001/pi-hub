@@ -6,7 +6,7 @@ import { workspaceGroupTabIndicator } from "./model-indicator.js";
 
 /**
  * 分组切换条（workspace-groups-r1 + web-group-ux-r1 + web-group-ux-r2）：`未分组` + 自定义组（按序）
- * + 「隐藏/显示未分组」功能键 + 末尾「＋ 新建分组」按钮。
+ * + 末尾「＋ 新建分组」按钮。
  * 「未分组」只列未归属任何自定义分组的工作区（已归属分组的不再重复出现在它里面），不画旧的未分组 chip。
  * 选中态自定义组 chip 不渲染 ⋯（管理入口只走右键 / 长按）。
  * 每个 chip 可挂状态指示点（与组头同一把尺子，不自动切 tab）：组内有活跃会话 → 蓝点；
@@ -18,9 +18,8 @@ export function renderGroupTabs({ searching }) {
   host.textContent = "";
   host.hidden = Boolean(searching);
   if (searching) return;
-  const hideUngrouped = Boolean(state.hideUngroupedWorkspaces);
-  const tabs = workspaceGroupTabs(state.workspaceGroups, undefined, { hideUngrouped });
-  const current = effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab, { hideUngrouped });
+  const tabs = workspaceGroupTabs(state.workspaceGroups);
+  const current = effectiveGroupTab(state.workspaceGroups, state.activeWorkspaceGroupTab);
   const indicatorCtx = {
     rows: state.sessions,
     liveSessions: state.liveSessions,
@@ -51,15 +50,6 @@ export function renderGroupTabs({ searching }) {
     }
     host.append(btn);
   }
-  const hideToggle = document.createElement("button");
-  hideToggle.type = "button";
-  hideToggle.className = "group-tab-hide";
-  hideToggle.dataset.groupHideUngrouped = "";
-  hideToggle.setAttribute("aria-pressed", hideUngrouped ? "true" : "false");
-  hideToggle.textContent = t(hideUngrouped ? "drawer.groupShowUngrouped" : "drawer.groupHideUngrouped");
-  hideToggle.title = hideToggle.textContent;
-  hideToggle.setAttribute("aria-label", hideToggle.textContent);
-  host.append(hideToggle);
   const create = document.createElement("button");
   create.type = "button";
   create.className = "group-tab group-tab-create";

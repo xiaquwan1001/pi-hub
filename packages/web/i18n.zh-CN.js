@@ -731,9 +731,6 @@ export const ZH_CN = {
   // ---------- 工作区自定义分组（workspace-groups-r1，X19） ----------
   "drawer.groupAll": "未分组",
   "drawer.groupUngrouped": "未分组",
-  "drawer.groupHideUngrouped": "隐藏未分组",
-  "drawer.groupShowUngrouped": "显示未分组",
-  "drawer.ungroupedHidden": "未分组工作区已隐藏，点「显示未分组」恢复",
   "drawer.groupManage": "管理分组",
   "drawer.groupTabsAria": "工作区分组",
   "drawer.groupActiveHere": "当前会话所在分组",

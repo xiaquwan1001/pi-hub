@@ -76,8 +76,6 @@ export const STORE_KEYS = {
   workspaceGroups: "pihub.workspaceGroups",
   /** 当前选中的分组 tab（F5 后保持；新建分组会自动切到该组，刷新回落由显式刷新重置）。 */
   activeWorkspaceGroupTab: "pihub.activeWorkspaceGroupTab",
-  /** 是否在抽屉隐藏未分组工作区（本地偏好 "1"/"0"）。 */
-  hideUngroupedWorkspaces: "pihub.hideUngroupedWorkspaces",
   /** 排队改序/切 kind 的丢失面警告已确认「不再提示」（queue-reorder-r1 Stage 2）。 */
   queueReorderWarned: "pihub.queueReorderWarned",
   /** 主机证书指纹（T7/L3-2，shell-tls-pin.js）：host → pin 列表 JSON；启动时推给薄壳 `setTlsPins`（无桥忽略）。 */
@@ -231,8 +229,6 @@ export const state = {
   workspaceGroups: [],
   /** 当前抽屉选中的分组 tab（本地偏好持久化：F5 保持，显式刷新复位到 `__all__`）。 */
   activeWorkspaceGroupTab: "__all__",
-  /** 抽屉是否隐藏未分组工作区（本地偏好；默认显示）。 */
-  hideUngroupedWorkspaces: false,
   /**
    * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
    * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
@@ -355,7 +351,7 @@ export function store(key, value) {
       } catch (err) {
         // 历史缓存占满配额时，分组偏好只在内存里生效，F5 就丢。按需腾出可重建的缓存再写。
         if (err?.name !== "QuotaExceededError" ||
-            ![STORE_KEYS.workspaceGroups, STORE_KEYS.activeWorkspaceGroupTab, STORE_KEYS.hideUngroupedWorkspaces].includes(key)) break;
+            ![STORE_KEYS.workspaceGroups, STORE_KEYS.activeWorkspaceGroupTab].includes(key)) break;
         caches ??= Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
           .filter((k) => k?.startsWith(HISTORY_CACHE_PREFIX));
         if (!caches.length) break;

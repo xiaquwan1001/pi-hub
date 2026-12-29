@@ -731,9 +731,6 @@ export const EN = {
   // ---------- workspace groups (workspace-groups-r1, X19) ----------
   "drawer.groupAll": "Ungrouped",
   "drawer.groupUngrouped": "Ungrouped",
-  "drawer.groupHideUngrouped": "Hide ungrouped",
-  "drawer.groupShowUngrouped": "Show ungrouped",
-  "drawer.ungroupedHidden": "Ungrouped workspaces are hidden. Tap \"Show ungrouped\" to restore.",
   "drawer.groupManage": "Manage groups",
   "drawer.groupTabsAria": "Workspace groups",
   "drawer.groupActiveHere": "Active session's group",
