@@ -92,9 +92,10 @@ export async function loadThinking(id) {
     if (levels?.length) renderThinkingOptions(levels, state.level);
   }
   const live = info?.live === true;
+  const revision = state.defaultsRevision;
   const data = live ? await api(endpointPath("session-thinking-get", { id })) : await api(endpointPath("thinking-defaults"));
   if (state.sessionId !== id || request !== thinkingRequest) return;
-  if (!live && data) applyPickerDefaults(data);
+  if (!live && data && revision === state.defaultsRevision) applyPickerDefaults(data);
   state.levels = data?.levels ?? [];
   // 非 live 会话读文件快照里的真实档位（/thinking-defaults 只是默认值）；live 以 /thinking 为准。
   state.level = (live ? data?.level : (info?.state?.thinkingLevel ?? data?.level)) ?? null;

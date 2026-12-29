@@ -4,6 +4,7 @@ import { $, state, store, STORE_KEYS } from "./state.js";
 import { api, connStatusView, renderConnDetail, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
+import { bindSessionDefaults, loadSessionDefaults, renderSessionDefaults } from "./session-defaults.js";
 import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
@@ -247,6 +248,7 @@ export function applyLiveLimit(view) {
 
 /** Q7/P1-2：非 operator 置灰 maxLive 控件（未知/旧 hub 不置灰）。 */
 function applyMaxLiveOperatorGate() {
+  renderSessionDefaults();
   const denied = opsIsOperatorKnown() === false;
   const input = $("settings-maxlive-input");
   const submit = $("settings-maxlive-form")?.querySelector('button[type="submit"]');
@@ -577,6 +579,7 @@ export function openSettings() {
   // W-8：服务端只读信息（/v1/update + /v1/health）只在打开设置时拉一次，chip 点击只做本地重画。
   renderServerInfo();
   refreshLiveSettings({ force: true });
+  loadSessionDefaults();
   probeOpsOperator().then(() => applyMaxLiveOperatorGate());
   openModal("settings");
 }
@@ -701,6 +704,7 @@ export function dismissFirstRun() {
 registerModalCloser("first-run", dismissFirstRun);
 
 export function bindPanels() {
+  bindSessionDefaults();
   bindPiConfigPanel();
   $("btn-ops-panel").addEventListener("click", () => openOpsPanel());
   $("btn-ops-refresh").addEventListener("click", () => loadOpsPanel());

@@ -203,7 +203,7 @@ export class Registry {
    * `readOnly`（peek-mode-r1）：GET 路径（`/events`、`/thinking`…）传 true。活着的指针是
    * `mode:"viewer"`（有人只是打开着）时**不 spawn**，抛既有 `404 not_live` —— 不新错误码。
    * 写路径（prompt/steer/…）不传，照旧 spawn 抢指针（= auto-upgrade），抢不到仍是 409 session_locked。
-   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile?:string|null, readOnly?:boolean}} opts
+   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, thinkingLevel?:string|null, sessionFile?:string|null, readOnly?:boolean}} opts
    */
   async open(opts) {
     const existing = this.get(opts.id);

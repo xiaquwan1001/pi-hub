@@ -168,7 +168,7 @@ export function setHubBaseUrl(url) {
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
   /**
-   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, sessionFile?:string|null, boot?:boolean,
+   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, thinkingLevel?:string|null, sessionFile?:string|null, boot?:boolean,
    *          extensions?:"all"|"none"|null, log?:(...a:any[])=>void}} opts
    */
   constructor(opts) {
@@ -176,6 +176,7 @@ export class LiveSession {
     this.cwd = opts.cwd;
     this.name = opts.name ?? null;
     this.model = opts.model ?? null;
+    this.initialLevel = opts.sessionFile ? null : (opts.thinkingLevel ?? null);
     /** 只影响 spawn 时的 env（`liveSessionEnv`），不进 `snapshot()`：那是会话行的常驻形状。 */
     this.boot = opts.boot === true;
     /**
@@ -309,7 +310,7 @@ export class LiveSession {
     // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
     const extensionPlanNow = extensionPlan({ session: this.extensionsRequested });
     this.extensionsPlan = { mode: extensionPlanNow.mode, hubExtensions: extensionPlanNow.hubExtensions };
-    const args = piArgs({ sessionId: this.id, name: this.name, model: this.model, extensions: this.extensionsRequested });
+    const args = piArgs({ sessionId: this.id, name: this.name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
@@ -358,6 +359,19 @@ export class LiveSession {
     let state = null;
     try {
       state = await this.#initialState();
+      // set_model 可能重置档位；确认模型后再应用，不能用等待 readiness 的 command 写路径。
+      if (this.initialLevel && state.thinkingLevel !== this.initialLevel) {
+        this.sessionFile = resolveSessionFile(this.cwd, state.sessionFile ?? this.sessionFile);
+        await this.#rpc("set_thinking_level", { level: this.initialLevel }, CMD_TIMEOUT_MS);
+        state = await this.command("get_state");
+        // 临时换到不支持该档位的模型时，pi 会调整到可用档位；快照只用回读值。
+        if (state.thinkingLevel !== this.initialLevel) {
+          const { levels } = await this.command("get_available_thinking_levels");
+          if (!levels?.includes(state.thinkingLevel) || levels.includes(this.initialLevel)) {
+            throw new Error(`pi did not activate requested thinking level: ${this.initialLevel}`);
+          }
+        }
+      }
     } catch (err) {
       const detail = this.stderrTail.slice(-3).join(" | ");
       this.#shutdown("start_failed");

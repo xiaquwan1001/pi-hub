@@ -21,10 +21,24 @@ if (spawnLog) fs.appendFileSync(spawnLog, `${process.pid}\n`);
 
 /** 各命令的假响应：形状与 pi 的最小可用子集一致（`LiveSession.start()` 只读这几个字段）。 */
 let model = process.env.FAKE_PI_MODEL_LOG ? { provider: "default", id: "group/model" } : null;
-function respond({ type, provider, modelId }) {
+// 无会话探测按启动参数返回；真正建会话故意忽略启动选择，验证 ready 前的 RPC 纠偏。
+let thinkingLevel = process.env.FAKE_PI_MODEL_LOG ? "medium" : undefined;
+if (model && process.argv.includes("--no-session")) {
+  if (process.argv.includes("--model")) model.provider = process.argv[process.argv.indexOf("--model") + 1].split("/")[0];
+  if (process.argv.includes("--thinking")) thinkingLevel = process.argv[process.argv.indexOf("--thinking") + 1];
+}
+function respond({ type, provider, modelId, level }) {
   if (process.env.FAKE_PI_MODEL_LOG) {
     if (type === "get_available_models") return { models: [model, { provider: "chosen", id: "group/model" }] };
-    fs.appendFileSync(process.env.FAKE_PI_MODEL_LOG, JSON.stringify({ type, model }) + "\n");
+    fs.appendFileSync(process.env.FAKE_PI_MODEL_LOG, JSON.stringify({ type, model, thinkingLevel }) + "\n");
+    if (type === "get_available_thinking_levels") {
+      const levels = ["off", "low", "medium", "high"];
+      if (model.provider === "chosen") levels.push("xhigh");
+      return { levels };
+    }
+    if (type === "set_thinking_level" && !process.env.FAKE_PI_IGNORE_LEVEL) {
+      thinkingLevel = level === "xhigh" && model.provider !== "chosen" ? "high" : level;
+    }
     if (type === "set_model") {
       const requested = { provider, id: modelId };
       if (!process.env.FAKE_PI_IGNORE_MODEL) model = requested;
@@ -33,7 +47,7 @@ function respond({ type, provider, modelId }) {
   }
   // `get_state().sessionFile` 的真实形状：**相对 pi 自己的 cwd**（`cwd/.pi/sessions/x.jsonl`）。
   // 需要覆盖「hub 把它当绝对路径用」的回归时用 `FAKE_PI_SESSION_FILE` 注入一个相对路径。
-  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model, messageCount: 0, isStreaming: false };
+  if (type === "get_state") return { sessionFile: process.env.FAKE_PI_SESSION_FILE || null, sessionName: null, model, thinkingLevel, messageCount: 0, isStreaming: false };
   if (type === "prompt" || type === "follow_up") return { disposition: "steer" };
   return {};
 }

@@ -2645,7 +2645,7 @@
         "cli"
       ],
       "status": "stable",
-      "summary": "建/续会话 {cwd,id?,name?,model?,boot?,clientRequestId?,extensions?}（model=provider/id 只在新会话生效；boot:true 只加 PI_HUB_BOOT=1；extensions 只影响新 spawn：严格 `\"all\"`/`\"none\"`，非法值 400 invalid_session；`\"none\"` = `--no-extensions` 但**仍加载 hub 自带** hub-tree/hub-sudo-gate（不加载 better-custom-provider/用户扩展），`\"all\"` = 同 env 默认 all；缺省保持进程 env PI_HUB_EXTENSIONS 旧口径；响应只增顶层 `extensions:{requested,mode,hubExtensions,controllable}` 回显实际生效值：已 live 复用回该会话实际 mode，attach（桌面持有、不 spawn）诚实回 controllable:false/mode:null；新会话广播 session_added；clientRequestId=新建会话幂等键：同 auth+key 60s 内重复/并发只建一次并返回同一 session，不带 id 时生效，失败不缓存）；会话窄令牌（PI_HUB_TOKEN）放行通用建/续会话（插件 handoff/spawn 传输需要 POST /v1/sessions {cwd,clientRequestId} + prompt）",
+      "summary": "建/续会话 {cwd,id?,name?,model?,thinkingLevel?,boot?,clientRequestId?,extensions?}（model=provider/id 和 thinkingLevel 分别优先于 Hub 默认，只在新会话生效；boot:true 只加 PI_HUB_BOOT=1；extensions 只影响新 spawn：严格 `\"all\"`/`\"none\"`，非法值 400 invalid_session；`\"none\"` = `--no-extensions` 但**仍加载 hub 自带** hub-tree/hub-sudo-gate（不加载 better-custom-provider/用户扩展），`\"all\"` = 同 env 默认 all；缺省保持进程 env PI_HUB_EXTENSIONS 旧口径；响应只增顶层 `extensions:{requested,mode,hubExtensions,controllable}` 回显实际生效值：已 live 复用回该会话实际 mode，attach（桌面持有、不 spawn）诚实回 controllable:false/mode:null；新会话广播 session_added；clientRequestId=新建会话幂等键：同 auth+key 60s 内重复/并发只建一次并返回同一 session，不带 id 时生效，失败不缓存）；会话窄令牌（PI_HUB_TOKEN）放行通用建/续会话（插件 handoff/spawn 传输需要 POST /v1/sessions {cwd,clientRequestId} + prompt）",
       "request": {
         "fields": [
           {
@@ -2664,6 +2664,11 @@
           },
           {
             "name": "model",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "thinkingLevel",
             "type": "string",
             "required": false
           },
@@ -4633,7 +4638,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "未开会话时的默认档位/可选档位（缓存 5 min）",
+      "summary": "新会话生效模型和思考强度、可选档位及 Hub 配置（null 跟随 pi；探测缓存 5 min）",
       "response": {
         "fields": [
           {
@@ -4649,6 +4654,77 @@
           },
           {
             "name": "model",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "defaultModel",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          },
+          {
+            "name": "defaultThinkingLevel",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "thinking-defaults-set",
+      "method": "POST",
+      "path": "/v1/settings/session-defaults",
+      "auth": "device",
+      "operator": true,
+      "sessionToken": false,
+      "clients": [
+        "web"
+      ],
+      "status": "stable",
+      "summary": "设置 Hub 新会话默认模型和思考强度（至少一项；省略不变，null 恢复跟随 pi）",
+      "request": {
+        "fields": [
+          {
+            "name": "defaultModel",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          },
+          {
+            "name": "defaultThinkingLevel",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "level",
+            "type": "string"
+          },
+          {
+            "name": "levels",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "defaultModel",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "defaultThinkingLevel",
             "type": "string",
             "nullable": true
           }

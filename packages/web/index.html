@@ -568,6 +568,18 @@
             <div id="locale-chips" class="chip-row" role="radiogroup" data-i18n-attr="aria-label:settings.language"></div>
           </div>
         </details>
+        <details id="settings-session-defaults" class="settings-section" open hidden>
+          <summary class="settings-label" data-i18n="settings.sessionDefaults"></summary>
+          <div class="settings-section-body">
+            <p class="hint small" data-i18n="settings.defaultsHint"></p>
+            <label for="settings-default-model" data-i18n="settings.defaultModel"></label>
+            <select id="settings-default-model" disabled></select>
+            <label for="settings-default-level" data-i18n="settings.defaultThinkingLevel"></label>
+            <select id="settings-default-level" disabled></select>
+            <p class="hint small" id="settings-default-effective"></p>
+            <p class="hint small" id="settings-default-status" role="status"></p>
+          </div>
+        </details>
         <details class="settings-section" open>
           <summary class="settings-label" data-i18n="settings.origin"></summary>
           <div class="settings-section-body">
