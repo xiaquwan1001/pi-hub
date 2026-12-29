@@ -348,17 +348,14 @@ function cacheRemove(file) {
 /**
  * 读一个会话文件的可搜段（带 LRU 缓存）：键 `(file, mtimeMs, size)` + 口径版本 `schemaVersion`；
  * 读取用 `fs.promises.readFile`（不阻塞事件循环线程）。缓存条目超 64 MB / 256 条时淘汰最久未用的。
- * @param {{file:string, updatedAtMs?:number, updatedAt?:string, size?:number}} fileEntry
+ * @param {{file:string, mtimeMs?:number, updatedAtMs?:number, updatedAt?:string, size?:number}} fileEntry
  * @returns {Promise<any[]>}
  */
 async function loadSearchSegments(fileEntry) {
   const file = fileEntry.file;
   const parsedIso = Date.parse(fileEntry.updatedAt ?? "");
-  const mtimeMs = Number.isFinite(fileEntry.updatedAtMs)
-    ? fileEntry.updatedAtMs
-    : Number.isFinite(parsedIso)
-      ? parsedIso
-      : 0;
+  const fileTime = fileEntry.mtimeMs ?? fileEntry.updatedAtMs;
+  const mtimeMs = Number.isFinite(fileTime) ? fileTime : Number.isFinite(parsedIso) ? parsedIso : 0;
   const size = Number.isFinite(fileEntry.size) ? fileEntry.size : -1;
   const cached = searchCache.get(file);
   if (cached && cached.v === SESSION_SEARCH.schemaVersion && cached.mtimeMs === mtimeMs && cached.size === size) {
@@ -409,7 +406,7 @@ export function resetSessionSearchCache() {
  * `loadSegments` 可注入（纯单测用；默认走带 LRU 缓存的 `fs.promises.readFile`）。
  * @param {object} input
  * @param {any[]} input.rows `mergedSessions` 输出的候选行（本函数会再滤掉 `cwdExists:false`/`empty:true`）
- * @param {Map<string, any>|Record<string, any>} input.filesById sessionId → 扫描条目（含 `file/size/updatedAtMs`）
+ * @param {Map<string, any>|Record<string, any>} input.filesById sessionId → 扫描条目（含 `file/size/mtimeMs`）
  * @param {string} input.needle 小写搜索词
  * @param {string[]} [input.scope]
  * @param {number} [input.limit]

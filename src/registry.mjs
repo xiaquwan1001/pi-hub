@@ -71,7 +71,7 @@ export class Registry {
       const key = `${live}|${snap.status ?? ""}|${Boolean(snap.isStreaming)}|${Boolean(snap.isCompacting)}|${session.hasBackgroundWork === true}|${snap.cwd ?? fallbackCwd}`;
       if (reason === null && key === lastKey) return;
       lastKey = key;
-      // live 帧的 `updatedAt` 只给内容时间（文件 mtime / 内容钟 / 会话创建时间）——
+      // live 帧的 `updatedAt` 只给内容时间（磁盘内容时间 / 内容钟 / 会话创建时间）——
       // 不能用 `snap.lastActivity`（只读 RPC / lease 会刷新它）或当前时间：那会把刚读过的会话推成未读。
       const contentMs = contentUpdatedAtMs(snap.sessionFile ?? session.sessionFile, session.lastContentAt);
       const updatedAt =
