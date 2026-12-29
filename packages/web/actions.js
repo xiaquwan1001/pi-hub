@@ -644,7 +644,6 @@ export async function resetSessionView() {
 
 /**
  * 重命名指定会话（缺省 = 当前会话）。非当前会话只刷新抽屉，不动顶栏标题。
- * 服务端 `POST /v1/sessions/:id/name` 走 `requireLive()`：非 live 会话会 spawn 一个 pi 子进程（秒级 + 占锁）。
  */
 export async function renameSession(id = state.sessionId) {
   if (!id) return;
@@ -652,11 +651,15 @@ export async function renameSession(id = state.sessionId) {
   const name = await promptDialog({ message: t("actions.renamePrompt"), value: row?.name ?? "" });
   if (!name) return;
   try {
-    await api(endpointPath("session-name", { id }), { method: "POST", body: { name } });
+    const renamed = await api(endpointPath("session-name", { id }), { method: "POST", body: { name } });
+    // 改名不改变排序，较早分页中的行不一定在刷新返回的首页里。
+    const target = state.sessions.find((s) => s.id === id);
+    if (target) target.name = renamed.name;
     if (id === state.sessionId) {
-      if (state.session) state.session.name = name;
+      if (state.session) state.session.name = renamed.name;
       renderSessionTopbar();
     }
+    renderDrawer();
     await loadSessions().catch(() => {});
   } catch (err) {
     showError(t("actions.renameFailed", { message: err.message }));

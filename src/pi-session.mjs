@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
+import { sessionNameAt } from "./session-names.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
@@ -168,13 +169,14 @@ export function setHubBaseUrl(url) {
 /** 把一个 pi RPC 子进程包装成「一写」会话：命令相关 + 事件规整 + 环形缓冲。 */
 export class LiveSession {
   /**
-   * @param {{id:string, cwd:string, name?:string|null, model?:string|null, thinkingLevel?:string|null, sessionFile?:string|null, boot?:boolean,
+   * @param {{id:string, cwd:string, name?:string|null, explicitName?:boolean, model?:string|null, thinkingLevel?:string|null, sessionFile?:string|null, boot?:boolean,
    *          extensions?:"all"|"none"|null, log?:(...a:any[])=>void}} opts
    */
   constructor(opts) {
     this.id = opts.id;
     this.cwd = opts.cwd;
     this.name = opts.name ?? null;
+    this.explicitName = opts.explicitName === true;
     this.model = opts.model ?? null;
     this.initialLevel = opts.sessionFile ? null : (opts.thinkingLevel ?? null);
     /** 只影响 spawn 时的 env（`liveSessionEnv`），不进 `snapshot()`：那是会话行的常驻形状。 */
@@ -310,7 +312,9 @@ export class LiveSession {
     // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
     const extensionPlanNow = extensionPlan({ session: this.extensionsRequested });
     this.extensionsPlan = { mode: extensionPlanNow.mode, hubExtensions: extensionPlanNow.hubExtensions };
-    const args = piArgs({ sessionId: this.id, name: this.name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
+    // Pi 的 --name 是追加 session_info，不是显示提示。普通续跑不能拿索引或重启快照里的旧名覆盖原生标题。
+    const name = !this.sessionFile || this.explicitName ? this.name : null;
+    const args = piArgs({ sessionId: this.id, name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
@@ -372,6 +376,17 @@ export class LiveSession {
           }
         }
       }
+      // 只在 Pi 真正打开原文件、且断点后没有原生改名时同步。使用原生 RPC，走写保护和当前树叶。
+      const file = resolveSessionFile(this.cwd, state.sessionFile);
+      if (file && file === this.sessionFile && !this.explicitName) {
+        const point = sessionNameAt(file);
+        if (point?.pending && point.id === this.id && point.name !== state.sessionName) {
+          this.syncingName = point.name;
+          await this.command("set_session_name", { name: point.name });
+          this.syncingName = null;
+          state.sessionName = point.name;
+        }
+      }
     } catch (err) {
       const detail = this.stderrTail.slice(-3).join(" | ");
       this.#shutdown("start_failed");
@@ -389,7 +404,7 @@ export class LiveSession {
       ...this.state,
       status: "idle",
       sessionFile: resolveSessionFile(this.cwd, state.sessionFile ?? null),
-      sessionName: state.sessionName ?? this.name,
+      sessionName: state.sessionName ?? name,
       model: state.model ?? null,
       thinkingLevel: state.thinkingLevel ?? null,
       messageCount: state.messageCount ?? 0,
@@ -506,6 +521,8 @@ export class LiveSession {
         if (out.emit.type === "session_renamed") {
           this.name = out.emit.name ?? null;
           this.state.sessionName = this.name;
+          // 这是已对外生效的离线改名落盘，不再向其他已打开的会话广播一条无 id 的改名事件。
+          if (this.syncingName && this.syncingName === this.name) return;
         }
         if (out.emit.type === "thinking_level" && typeof out.emit.level === "string") {
           this.state.thinkingLevel = out.emit.level;

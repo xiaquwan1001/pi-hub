@@ -37,6 +37,7 @@ import {
   setInactive as setSessionInactiveState,
   writeInactiveState as writeSessionInactiveState,
 } from "./session-inactive.mjs";
+import { forgetSessionName, nameCheckpoint, saveSessionName } from "./session-names.mjs";
 import { agentActions, subagentChildIndex, subagentSummary, STEERABLE_RUN_STATES, DEFAULT_AGENT_LIMIT, MAX_AGENT_LIMIT } from "./subagent-runs.mjs";
 import { listModels, rpcOnce } from "./rpc-once.mjs";
 import { extensionPaths, extensionsMode, isSessionExtensions, piArgs } from "./pi-args.mjs";
@@ -3783,6 +3784,7 @@ export function createHubServer({
             id,
             cwd: entry?.cwd ?? cwd,
             name: typeof body.name === "string" ? body.name : (entry?.name ?? null),
+            explicitName: typeof body.name === "string",
             ...(resumeId ? { model: null } : newSessionSelection(body)),
             sessionFile: entry?.file ?? null,
             boot: wantBoot,
@@ -4233,10 +4235,30 @@ export function createHubServer({
         // POST /v1/sessions/:id/name  {name}
         if (method === "POST" && leaf === "name") {
           const body = await readJsonBody(req);
-          if (typeof body.name !== "string") throw new HttpError(400, "name is required", "invalid_session_name");
-          const session = await requireLive(registry, sessionId);
-          await session.command("set_session_name", { name: body.name });
-          return json(res, 200, { name: body.name });
+          const name = typeof body.name === "string" ? body.name.replace(/[\r\n]+/g, " ").trim() : "";
+          if (!name) throw new HttpError(400, "name is required", "invalid_session_name");
+          assertWritableSession(sessionId);
+          const live = registry.get(sessionId);
+          if (live) {
+            if (live.readiness) await live.readiness;
+            const point = live.sessionFile && fs.existsSync(live.sessionFile)
+              ? nameCheckpoint(sessionId, live.sessionFile, name) : null;
+            await live.command("set_session_name", { name });
+            invalidateHistoryTreeCache(live);
+            live.name = name;
+            if (point) saveSessionName(point);
+          } else {
+            // 纯元数据操作，不能走 requireLive：即使已满槽也不能触发回收、attach 或 spawn。
+            invalidateSessionScan();
+            const entry = findSession(sessionId);
+            if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
+            if (ownerLockHeld(entry.file) || peekHolder(null, entry)) {
+              throw new HttpError(409, `session ${sessionId} is held by another process`, "session_locked");
+            }
+            saveSessionName(nameCheckpoint(sessionId, entry.file, name));
+          }
+          invalidateSessionScan();
+          return json(res, 200, { name });
         }
 
         // GET /v1/sessions/:id/state  (非 live 读会话文件/索引，绝不 spawn)
@@ -4305,6 +4327,7 @@ export function createHubServer({
             invalidateSessionScan();
             // 真删除成功 ⇒ 清掉会话不活跃标记（会话已不存在，别留幽灵标记）。
             writeSessionInactive(sessionId, false);
+            forgetSessionName(sessionId);
             // 广播放在 return 之前、失效之后：其它客户端的抽屉据此摘行（file:false 也发 ——
             // 磁盘上本来就没有这条，客户端一样该把死行去掉）。
             broadcastSessionDeleted(sessionId);
