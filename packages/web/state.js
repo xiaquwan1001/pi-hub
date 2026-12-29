@@ -45,6 +45,8 @@ export const STORE_KEYS = {
   commands: "pihub.commands",
   /** 桌面侧栏是否收起："1" 收起，其他/缺省展开（窄屏不看这个键，抽屉语义不变）。 */
   sidebarCollapsed: "pihub.sidebarCollapsed",
+  /** 桌面宽屏侧栏展开宽度（px 字符串；缺省走 CSS 264px；窄屏/折叠/薄壳不读）。 */
+  sidebarWidth: "pihub.sidebarWidth",
   /** 抽屉里已折叠的工作区分组（JSON 数组，按 cwd 记）。 */
   collapsedGroups: "pihub.collapsedGroups",
   /** 上次自动检查更新的时间戳（24 h 一次，别每次刷新都去问 GitHub）。 */

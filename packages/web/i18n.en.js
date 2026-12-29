@@ -27,6 +27,7 @@ export const EN = {
   "app.oneTimeCodeFailed": "One-time code login failed: {message}",
   // ---------- drawer ----------
   "drawer.toggle": "Sessions / Collapse sidebar",
+  "drawer.resize": "Drag to resize sidebar (double-click to reset)",
   "drawer.newSession": "New session",
   "drawer.newSessionIn": "New session in {group}",
   "drawer.more": "More",

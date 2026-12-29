@@ -28,6 +28,7 @@ export const ZH_CN = {
   "app.oneTimeCodeFailed": "一次性码登录失败：{message}",
   // ---------- drawer（会话抽屉 / 分组 / 行 / 排序提示） ----------
   "drawer.toggle": "会话列表 / 收起侧栏",
+  "drawer.resize": "拖拽调整侧栏宽度（双击恢复默认）",
   "drawer.newSession": "新建会话",
   "drawer.newSessionIn": "在 {group} 新建会话",
   "drawer.more": "更多",
