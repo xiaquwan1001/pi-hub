@@ -14,14 +14,15 @@
  *      `PI_CODING_AGENT_SESSION_DIR` / `PI_SUBAGENT_RUNS_DIR`），绝不读真实会话库/run 根、不联网。
  *
  * 判据（全在真 HTTP 端点上打）：
- *   - 202 `{accepted:true, runId, channel:"prompt"}`；报文逐字节等于拼接结果（含 `--child`、含连续空格）；
- *   - 六个失败码各一条：404 `unknown_run`（别人的 run / 非 UUID）/ 400 `invalid_session` /
+ *   - 202 `{accepted:true, runId, channel:"prompt"}`；只发一次，报文逐字节保真（可选 `--child`、空白、多行、多字节）；
+ *   - 七个失败码：404 `unknown_run`（别人的 run / 非 UUID）/ 400 `invalid_session` /
  *     400 `invalid_text`（空 / 纯空白 / 超 128 KiB）/ 409 `not_alive`（state 终态、alive=false 两种）/
- *     409 `server_no_steer`（父会话非 live）+ 409 `steer_rejected`（`disposition !== "handled"`）；
+ *     409 `not_steerable`（祖先 run）/ 409 `server_no_steer`（非 live、attach 或无通道）/
+ *     409 `steer_rejected`（`disposition !== "handled"` 或 pi 报错）；
  *   - `caps:["subagent-steer"]` 只在命令表里有 `subagents-steer` 时出现（`--scenario no-steer` 子进程反证）；
  *   - 作用域：runId 必须在这个 `session` 的 `agents[]` 里（别的会话的 run ⇒ 404）。
  *
- * `--selftest`：在 `src/` 临时副本逐个注入 MUTANTS（含终态动作、作用域、命令名、能力位、归属）；
+ * `--selftest`：在 `src/` 临时副本逐个注入 MUTANTS（含终态动作、作用域、命令名、能力位、归属、拼参）；
  * 每个坏样本都应命中对应的失败断言。
  *
  * 用法：node test/subagent-steer.mjs [--selftest]
@@ -400,27 +401,44 @@ if (SCENARIO === "main") {
     JSON.stringify(sent),
   );
 
-  // 单行保真：连续空格/制表符不得被压（斜杠命令自己会折空白，那是它的已知局限，hub 不许提前动文本）。
-  const spacedBefore = prompts().length;
-  await steer(RUN_HOT, { session: PARENT, text: "a b  c" });
-  const spaced = prompts().slice(spacedBefore);
-  check(
-    "单行保真：`text` 里的连续空格原样透传（逐字节）",
-    spaced.length === 1 && spaced[0] === `/subagents-steer ${RUN_HOT} a b  c`,
-    JSON.stringify(spaced),
-  );
-
-  // childId 透传：位置固定为 runId 之后、text 之前。
-  const childBefore = prompts().length;
-  await steer(RUN_HOT, { session: PARENT, text: "继续", childId: "step:0" });
-  const childSent = prompts().slice(childBefore);
-  check(
-    "childId ⇒ `--child <id>` 夹在 runId 与 text 之间",
-    childSent.length === 1 && childSent[0] === `/subagents-steer ${RUN_HOT} --child step:0 继续`,
-    JSON.stringify(childSent),
-  );
+  // 期望报文独立于编码器：路由只 trim 首尾，正文内部的空白、多字节字符均原样发给 pi。
+  const multiline = "第一行  保留\t空格\r\n第二行\n\n🧭 café";
+  const atLimit = "🧭".repeat(128 * 1024 / 4); // UTF-8 恰好 128 KiB
+  for (const { name, body, expected } of [
+    {
+      name: "单行保真：`text` 里的连续空格原样透传（逐字节）",
+      body: { text: "a b  c" },
+      expected: `/subagents-steer ${RUN_HOT} a b  c`,
+    },
+    {
+      name: "childId ⇒ `--child <id>` 夹在 runId 与 text 之间",
+      body: { text: "继续", childId: "step:0" },
+      expected: `/subagents-steer ${RUN_HOT} --child step:0 继续`,
+    },
+    {
+      name: "空白 childId ⇒ 省略参数，多行多字节正文保真",
+      body: { text: `  ${multiline}\n`, childId: " \t " },
+      expected: `/subagents-steer ${RUN_HOT} ${multiline}`,
+    },
+    {
+      name: "childId 首尾去空白，多行多字节正文保真",
+      body: { text: `\t${multiline}  `, childId: " step:2 " },
+      expected: `/subagents-steer ${RUN_HOT} --child step:2 ${multiline}`,
+    },
+    {
+      name: "多字节正文恰好 128 KiB ⇒ 202 且原样发送一次",
+      body: { text: atLimit },
+      expected: `/subagents-steer ${RUN_HOT} ${atLimit}`,
+    },
+  ]) {
+    const count = prompts().length;
+    const res = await steer(RUN_HOT, { session: PARENT, ...body });
+    const messages = prompts().slice(count);
+    check(name, res.status === 202 && messages.length === 1 && messages[0] === expected, `${res.status} / ${messages.length} 条`);
+  }
 
   // ---------- 失败码 ----------
+  const deniedBefore = prompts().length;
   const foreign = await steer(RUN_FOREIGN, { session: PARENT, text: "x" });
   check(
     "作用域：别的会话的 run ⇒ 404 unknown_run（含别的会话的 live run 也不行）",
@@ -457,6 +475,8 @@ if (SCENARIO === "main") {
     hugeText.status === 400 && hugeText.body?.error?.code === "invalid_text",
     `${hugeText.status} ${JSON.stringify(hugeText.body)}`,
   );
+  const overLimit = await steer(RUN_HOT, { session: PARENT, text: `${atLimit}x` });
+  check("多字节正文超出 1 字节 ⇒ 400 invalid_text", overLimit.status === 400 && overLimit.body?.error?.code === "invalid_text");
   const doneRun = await steer(RUN_DONE, { session: PARENT, text: "x" });
   check(
     "终态 run（state=complete，marker 还在 ⇒ alive:true）⇒ 409 not_alive",
@@ -469,6 +489,7 @@ if (SCENARIO === "main") {
     noMark.status === 409 && noMark.body?.error?.code === "not_alive",
     `${noMark.status} ${JSON.stringify(noMark.body)}`,
   );
+  check("越权、无效参数、终态或不活跃的 run 均不发送", prompts().length === deniedBefore);
   const rejectedBefore = prompts().length;
   fs.writeFileSync(path.join(CTRL, "disposition.txt"), "steer");
   const rejected = await steer(RUN_HOT, { session: PARENT, text: STEER_SECRET });
@@ -505,6 +526,7 @@ if (SCENARIO === "main") {
   fs.writeFileSync(path.join(CTRL, "disposition.txt"), "handled");
 
   // pi 抛错（err.message 可能带参数原文/秘密）同样脱敏且只落元数据。
+  const thrownBefore = prompts().length;
   fs.writeFileSync(path.join(CTRL, "prompt-error.txt"), `steer exploded ${STEER_SECRET}`);
   let thrown = null;
   try {
@@ -512,6 +534,7 @@ if (SCENARIO === "main") {
   } finally {
     fs.rmSync(path.join(CTRL, "prompt-error.txt"), { force: true });
   }
+  check("pi 报错时仅发送一次，不重试", prompts().length === thrownBefore + 1);
   const thrownAudit = readAudits().at(-1);
   check(
     "pi 报错 ⇒ 409 steer_rejected 且不回显 err.message（脱敏固定文案）",
@@ -611,13 +634,37 @@ if (IS_HANDOFF) {
   );
 }
 
-// ---------- 父会话非 live ⇒ 409 server_no_steer（两个场景都测） ----------
+// ---------- 父会话无写权 ⇒ 409 server_no_steer ----------
+const idleBefore = prompts().length;
 const idle = await steer(RUN_IDLE, { session: PARENT_IDLE, text: "x" });
 check(
   "父会话非 live ⇒ 409 server_no_steer（不 spawn 会话、不扔进别人的命令表）",
   idle.status === 409 && idle.body?.error?.code === "server_no_steer",
   `${idle.status} ${JSON.stringify(idle.body)}`,
 );
+check("父会话非 live 时不拉起、不发送", !hub.registry.get(PARENT_IDLE) && prompts().length === idleBefore);
+
+if (SCENARIO === "main") {
+  // 只切换假父会话的写权标志，保留可用的扩展命令和 prompt 记录器，不接触真实桌面信箱。
+  const parent = hub.registry.get(PARENT);
+  const previousMode = parent.mode;
+  parent.mode = "attached";
+  try {
+    const list = await subagents(`session=${PARENT}&agents=1`);
+    const hot = list.body?.agents?.find((row) => row.runId === RUN_HOT);
+    check(
+      "attach：caps 仍有通道，但自有活 run 无写权",
+      list.body?.caps?.includes("subagent-steer") && actionsOf(hot)?.length === 0 && hot.actionsReason === "server_no_steer",
+    );
+    const attached = await steer(RUN_HOT, { session: PARENT, text: "x" });
+    check(
+      "attach：409 server_no_steer 且不发送",
+      attached.status === 409 && attached.body?.error?.code === "server_no_steer" && prompts().length === idleBefore,
+    );
+  } finally {
+    parent.mode = previousMode;
+  }
+}
 
 if (IS_NO_STEER) {
   // 命令表里没有 subagents-steer：live 父会话也得 409（与 caps 同一判据）。
@@ -690,6 +737,10 @@ if (IS_EXT_NONE) {
     rejectedNone.status === 409 && rejectedNone.body?.error?.code === "server_no_steer",
     `${rejectedNone.status} ${JSON.stringify(rejectedNone.body)}`,
   );
+}
+
+if (IS_NO_STEER || IS_NON_EXTENSION || IS_EXT_NONE) {
+  check(`${SCENARIO}：禁扩展、命令缺失或同名非扩展均不发送`, prompts().length === 0);
 }
 
 // ---------- 清理 + no-steer 反证 ----------
@@ -767,6 +818,13 @@ const MUTANTS = [
     expect: "202",
   },
   {
+    name: "编码漏掉 --child，错误引导整个 run",
+    file: "plugin-boundary/subagent-steer-compat.mjs",
+    find: "${runId}${childArg} ${text}",
+    replace: "${runId} ${text}",
+    expect: "childId ⇒ `--child <id>` 夹在 runId 与 text 之间",
+  },
+  {
     name: "删掉 steerable 归属闸（祖先 run 也放行 ⇒ 旧 202 泄漏）",
     file: "server.mjs",
     find:
@@ -812,7 +870,7 @@ for (const [index, mutant] of MUTANTS.entries()) {
     }
     fs.writeFileSync(file, real.replace(mutant.find, mutant.replace));
     const run = runSelf({ scenario: "main", src: copySrc });
-    const caught = run.status !== 0 && run.out.includes(mutant.expect);
+    const caught = run.status === 1 && run.out.split("\n").some((line) => line.trimStart().startsWith(`FAIL ${mutant.expect}`));
     if (caught) {
       const failed = run.out.split("\n").filter((line) => line.startsWith("FAIL ")).length;
       console.log(`[selftest] OK ${mutant.name} → 红（${failed} 条失败，含「${mutant.expect}」）`);
