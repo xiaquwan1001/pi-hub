@@ -395,7 +395,7 @@ for (const runId of [RUN_HEALTHY, RUN_CORRUPT, RUN_NOPID, RUN_DONE1, RUN_DONE2])
   fs.cpSync(path.join(RUNS, runId), path.join(RUNS_NO_MARKERS, runId), { recursive: true });
 }
 
-const { subagentSummary, runsRoot, clearSubagentCaches } = await import("../src/subagent-runs.mjs");
+const { subagentSummary, subagentChildIndex, runsRoot, clearSubagentCaches } = await import("../src/subagent-runs.mjs");
 
 // ---------- 双读对拍：基线旧核心解码参考实现 vs 新边界模块（同夹具逐字段等价） ----------
 // 旧实现按 HEAD 基线（批次 A 后、批次 B 前）原样保留在这里作为参考；新实现走
@@ -771,6 +771,84 @@ for (const [name, file, root] of dualSummaryCases) {
     JSON.stringify(dualShape(current)) === JSON.stringify(dualShape(legacy)),
     `new=${JSON.stringify(dualShape(current))} legacy=${JSON.stringify(dualShape(legacy))}`,
   );
+}
+
+// S1：用 986df32 上核对过的同一组完整输出锁定读侧兼容性（只剔除实时生成的 scannedAt）。
+{
+  const root = path.join(tmp, "runs-compat");
+  const session = uuid(301);
+  const file = writeSession(session, []);
+  const childRoot = file.replace(/\.jsonl$/, "");
+  const wrapper = uuid("abc1");
+  const wrapped = uuid(312);
+  const old = uuid(313);
+  const corrupt = uuid(314);
+  const bait = uuid(315); // 有同归属的真实目录，但只出现在非目标回执/非文本块里
+  const receipt = (content, over = {}) => ({ type: "message", message: { role: "toolResult", toolName: "subagent", content, ...over } });
+  const records = [
+    receipt(bait, { toolName: "other" }), receipt(bait, { role: "user" }), { ...receipt(bait), type: "custom" },
+    receipt(null), receipt({ text: bait }), receipt(`Async workflow [${wrapper.toUpperCase()}]\nMission: ${uuid(399)}`),
+    receipt([null, { type: "image", text: bait }, { type: "text", text: `${old} ${old}` }, { type: "text", text: corrupt }]),
+  ];
+  fs.appendFileSync(file, `\n{broken\n${records.map((r) => JSON.stringify(r)).join("\n")}\n{"partial":"${bait}`);
+  writeRun(root, bait, status(bait, { sessionId: file }));
+  writeRun(root, wrapper, workflowStatus(wrapper, session, { steps: [{ runId: wrapped }] }));
+  writeRun(root, corrupt, null);
+  marker(root, corrupt);
+
+  const child = (dir, id) => {
+    const childFile = path.join(dir, "session.jsonl");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(childFile, JSON.stringify({ type: "session", id, cwd: PROJECT, name: "child\n name" }));
+    return { childSessionId: id, file: childFile, cwd: PROJECT, name: "child name" };
+  };
+  const outside = child(`${childRoot}-outside`, uuid(320)); // 相似前缀、真实头行，不能接纳
+  const first = child(path.join(childRoot, wrapped), uuid(321));
+  const second = child(path.join(childRoot, old), uuid(322));
+  const startedAt = new Date(NOW).toISOString();
+  const lastActivityAt = new Date(NOW + 1234).toISOString();
+  writeRun(root, wrapped, status(wrapped, {
+    sessionId: path.relative(childRoot, file), cwd: childRoot, state: "failed", label: "ignored", agent: "ignored",
+    startedAt, lastUpdate: "bad", lastActivityAt, toolCount: undefined, turnCount: " 0 ",
+    steps: [
+      null, "bad",
+      { label: " step\n A ", agent: " worker ", toolCount: " 007 ", error: " step\n failed ", sessionFile: path.relative(childRoot, outside.file) },
+      { label: "ignored", sessionFile: path.relative(childRoot, first.file) },
+    ],
+  }));
+  writeRun(root, old, status(old, {
+    lifecycleArtifactVersion: 2, sessionId: file, cwd: "relative", state: "complete", title: " old\n title ", agent: "reader",
+    lastUpdate: 0, lastActivityAt, toolCount: "bad", turnCount: undefined,
+    steps: [{ toolCount: 6, turnCount: 8, sessionFile: path.relative(path.join(root, old), second.file) }],
+  }));
+
+  const summary = { session, total: 3, active: 1, states: { complete: 1, failed: 1, unknown: 1 }, degraded: { unversioned: 1 } };
+  const agents = [
+    {
+      runId: corrupt, stepCount: 0, label: null, agent: null, state: "unknown", toolCount: null, turnCount: null,
+      durationMs: null, startedAt: null, lastActivityAt: null, failureReason: null, alive: true,
+      steerable: false, ownerSessionId: null, childSessionId: null,
+    },
+    {
+      runId: wrapped, stepCount: 4, label: "step A", agent: "worker", state: "failed", toolCount: 7, turnCount: 0,
+      durationMs: 1234, startedAt, lastActivityAt, failureReason: "step failed", alive: false,
+      steerable: true, ownerSessionId: session, childSessionId: first.childSessionId,
+    },
+    {
+      runId: old, stepCount: 1, label: "old title", agent: "reader", state: "complete", toolCount: null, turnCount: null,
+      durationMs: 0, startedAt, lastActivityAt: new Date(0).toISOString(), failureReason: null, alive: false,
+      steerable: true, ownerSessionId: session, childSessionId: second.childSessionId,
+    },
+  ];
+  legacyEq("S1 回执过滤、容器展开、坏/旧版本摘要", summary, subagentSummary(file, { root }));
+  const { scannedAt, ...panel } = subagentSummary(file, { root, agents: true });
+  legacyEq("S1 面板全部字段与排序", { ...summary, agents, truncated: false, source: "index" }, panel);
+  check("S1 scannedAt 仍为 ISO 时间", Number.isFinite(Date.parse(scannedAt)) && new Date(scannedAt).toISOString() === scannedAt);
+  const small = subagentSummary(file, { root, agents: true, limit: 1 });
+  check("S1 limit=1 只返回无子会话的首条", small.truncated && small.agents.length === 1 && small.agents[0].runId === corrupt);
+  legacyEq("S1 截断后完整子会话索引（绝对 cwd / 状态目录兜底 / 相对越界拒绝）", [
+    { runId: corrupt, resolved: null }, { runId: wrapped, resolved: first }, { runId: old, resolved: second },
+  ], subagentChildIndex(file, { root }));
 }
 
 clearSubagentCaches(); // 双读对拍暖过缓存：恢复冷态，后面的 fs 计数断言才可比

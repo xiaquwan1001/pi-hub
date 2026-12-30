@@ -1,9 +1,9 @@
 /**
  * 子代理插件私有落盘格式的只读兼容解码（hub↔插件边界）。
  *
- * 这里只放「插件私有格式知识」的纯读函数（`status.json`/`.active-runs` 布局、版本门、pid/bootId
- * 判死、state 值域、workflow 容器展开、失败原因字段候选、sessionId 路径解析、steps[].sessionFile
- * 候选提取、steer 命令名）。**策略与血缘留在核心 `src/subagent-runs.mjs`**：
+ * 这里只放「插件私有格式知识」的纯读函数（工具回执候选、`status.json`/`.active-runs` 布局、版本门、
+ * pid/bootId 判死、state 值域、workflow 容器展开、面板字段、sessionId 路径解析、steps[].sessionFile
+ * 候选和基准目录、steer 命令名）。**策略与血缘留在核心 `src/subagent-runs.mjs`**：
  *   - sessionRoot 前缀越界拒绝、归属/血缘（sessions-index/handoff-lineage 依赖）；
  *   - 快照缓存 TTL、limit、subagentSummary/agentEntry 形状、subagentChildIndex。
  *
@@ -33,6 +33,36 @@ const FAILURE_STATES = new Set(["failed", "error", "rejected"]);
 const UUID_BODY = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 export const UUID_ANY = new RegExp(UUID_BODY, "gi");
 export const UUID_NAME = new RegExp(`^${UUID_BODY}$`, "i");
+
+/**
+ * 父会话 JSONL 里的 subagent 工具回执 → 去重的 runId 候选（按首次出现顺序）。
+ * 启动回执、状态清单和 steer/resume 回执都在正文中带 UUID，也可能夹杂 mission、请求等 ID。
+ * 只提取候选，不确认 run 存在或归属；这些仍由核心复核。
+ * @param {string} jsonl
+ * @returns {string[]}
+ */
+export function receiptRunIdCandidates(jsonl) {
+  if (typeof jsonl !== "string") return [];
+  const ids = new Set();
+  const pattern = new RegExp(UUID_ANY.source, "gi");
+  for (const line of jsonl.split("\n")) {
+    if (!line.trim()) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      continue; // 半行丢弃
+    }
+    if (rec?.type !== "message") continue;
+    const message = rec.message;
+    if (message?.role !== "toolResult" || message.toolName !== "subagent") continue;
+    const body = Array.isArray(message.content)
+      ? message.content.map((block) => (block?.type === "text" ? block.text : "")).join("\n")
+      : String(message.content ?? "");
+    for (const found of body.match(pattern) ?? []) ids.add(found.toLowerCase());
+  }
+  return [...ids];
+}
 
 /** 子代理 steer 命令名（插件注册的斜杠命令；hub 只把它当通道前提与报文前缀）。 */
 export const SUBAGENTS_STEER_COMMAND = "subagents-steer";
@@ -172,7 +202,7 @@ export function workflowChildRunIds(status, containerRunId) {
 
 /**
  * `steps[].sessionFile` 原始候选（按 step 顺序，只返回非空字符串原值）。
- * 只做提取：解析基准、越界前缀拒绝、头行校验都由核心策略决定。
+ * 仅提取原值；在线读取的基准目录见 stepSessionFileBase，越界拒绝、头行校验仍归核心。
  * @param {any} status
  * @returns {string[]}
  */
@@ -184,6 +214,12 @@ export function stepSessionFileCandidates(status) {
     if (typeof raw === "string" && raw) out.push(raw);
   }
   return out;
+}
+
+/** 在线读取的相对 sessionFile 只认绝对 cwd，否则以状态文件所在目录为基准（不是授权根）。 */
+export function stepSessionFileBase(status, statusFile) {
+  const cwd = status?.cwd;
+  return typeof cwd === "string" && path.isAbsolute(cwd) ? cwd : path.dirname(statusFile);
 }
 
 /** 单行文本：压空白、截 200 字符。 */
@@ -219,6 +255,40 @@ export function failureReasonOf(status, state) {
     if (text) return text;
   }
   return null;
+}
+
+function numberOrNull(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+/** 时间戳字段：真源是 ms 数字（`startedAt`/`lastUpdate`）；也容忍 ISO 字符串，读不出来 → null。 */
+export function msOrNull(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * 面板字段解码：步骤数计整个数组，标签/代理取第一个对象 step；计数缺失保留 null。
+ * 只提供解码后的读数；state 由核心传入，时长、时间展示格式与响应字段仍由核心决定。
+ */
+export function agentPanelFields(status, state) {
+  const step = firstStep(status);
+  return {
+    stepCount: Array.isArray(status?.steps) ? status.steps.length : 0,
+    label: oneLine(step?.label ?? status?.label ?? status?.title ?? null),
+    agent: oneLine(step?.agent ?? status?.agent ?? null),
+    toolCount: numberOrNull(status?.toolCount ?? step?.toolCount),
+    turnCount: numberOrNull(status?.turnCount),
+    startedAtMs: msOrNull(status?.startedAt),
+    lastActivityAtMs: msOrNull(status?.lastUpdate) ?? msOrNull(status?.lastActivityAt),
+    failureReason: failureReasonOf(status, state),
+  };
 }
 
 /** 重启后复核单条：`verdict` 闭合四值 `still_alive|terminal|interrupted|unknown`。 */

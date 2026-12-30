@@ -6,20 +6,22 @@ import {
   ACTIVE_DIR,
   STATUS_FILE,
   TERMINAL_STATES,
-  UUID_ANY,
   UUID_NAME,
+  agentPanelFields,
   currentBoot,
-  failureReasonOf,
   firstStep,
   isVersioned,
   isWorkflowContainer,
+  msOrNull,
   oneLine,
   provablyDead,
+  receiptRunIdCandidates,
   recheckVerdict,
   resetBootCache,
   runState,
   runsRoot,
   sessionIdFromStatus as decodeSessionIdFromStatus,
+  stepSessionFileBase,
   stepSessionFileCandidates,
   workflowChildRunIds,
 } from "./plugin-boundary/index.mjs";
@@ -109,27 +111,7 @@ function sessionRunIds(file) {
   } catch {
     return [];
   }
-  const ids = new Set();
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      continue; // 半行丢弃
-    }
-    if (rec?.type !== "message") continue;
-    const message = rec.message;
-    if (message?.role !== "toolResult" || message.toolName !== "subagent") continue;
-    // 三种真实回执都提到 runId：启动回执 `Async workflow [<id>]`、状态清单 `- <id> running`、
-    // 还有 steer/resume 回执。放宽到「整段里的 UUID」，归属由 status.json 复核（mission id、
-    // steer 请求 id 都没有 run 目录，会被复核这一步滤掉）。
-    const body = Array.isArray(message.content)
-      ? message.content.map((block) => (block?.type === "text" ? block.text : "")).join("\n")
-      : String(message.content ?? "");
-    for (const found of body.match(new RegExp(UUID_ANY.source, "gi")) ?? []) ids.add(found.toLowerCase());
-  }
-  const runIds = [...ids];
+  const runIds = receiptRunIdCandidates(text);
   sessionCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, runIds });
   return runIds;
 }
@@ -258,8 +240,7 @@ export function childSessionOf(parentFile, runId, opts = {}) {
   // 允许子会话文件落在当前会话或任一祖先会话的 sessionRoot 内（显式 fork 后仍能打开旧 run 的子会话）；
   // 仍强制 path.resolve 后的前缀匹配 + UUID runId，越界一律视同没有子会话（不读父目录之外的文件）。
   const roots = sessionAncestry(parentFile).roots;
-  // 相对 `sessionFile`（真机样本里没出现过）按 status.json 的 cwd 拼；拼不出就按 status.json 所在目录。
-  const base = typeof status?.cwd === "string" && path.isAbsolute(status.cwd) ? status.cwd : path.dirname(statusFile);
+  const base = stepSessionFileBase(status, statusFile);
   for (const raw of candidates) {
     const file = path.resolve(base, raw);
     if (!roots.some((prefix) => file.startsWith(prefix))) continue; // 越出当前/祖先 sessionRoot：视同没有子会话
@@ -579,50 +560,26 @@ function buildSummary(sessionFile, root) {
   };
 }
 
-function numberOrNull(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
-  return null;
-}
-
-/** 时间戳字段：真源是 ms 数字（`startedAt`/`lastUpdate`）；也容忍 ISO 字符串，读不出来 → null。 */
-function msOrNull(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
 function isoOrNull(ms) {
   return ms === null ? null : new Date(ms).toISOString();
 }
 
-/**
- * V2 面板的一行。字段口径：`label`/`agent` 取第一个 step（真机 `steps[0]` 是最外层执行体），
- * `toolCount`/`turnCount` 缺失 → null（不许填 0 冒充「调用过 0 次」）；
- * `durationMs` = `lastUpdate`（无则 `lastActivityAt`）− `startedAt`，缺失 → null。
- * 状态与徽标同一套 `runState()` 判据，`unknown` 原样给出（客户端显示「状态未知」）。
- */
+/** V2 面板行：保留徽标状态、归属和对外形状，不直接透传插件字段。 */
 function agentEntry(runId, status, state, alive, ownership = {}) {
-  const step = firstStep(status);
-  const startedAt = msOrNull(status?.startedAt);
-  const lastAt = msOrNull(status?.lastUpdate) ?? msOrNull(status?.lastActivityAt);
-  const durationMs = startedAt !== null && lastAt !== null ? Math.max(0, lastAt - startedAt) : null;
+  const fields = agentPanelFields(status, state);
+  const { startedAtMs, lastActivityAtMs } = fields;
   return {
     runId,
-    // 只增字段：`steps.length`（一个 run 可能多 step：执行体 + 复核体），缺 status.json ⇒ 0
-    stepCount: Array.isArray(status?.steps) ? status.steps.length : 0,
-    label: oneLine(step?.label ?? status?.label ?? status?.title ?? null),
-    agent: oneLine(step?.agent ?? status?.agent ?? null),
+    stepCount: fields.stepCount,
+    label: fields.label,
+    agent: fields.agent,
     state,
-    toolCount: numberOrNull(status?.toolCount ?? step?.toolCount),
-    turnCount: numberOrNull(status?.turnCount),
-    durationMs,
-    startedAt: isoOrNull(startedAt),
-    lastActivityAt: isoOrNull(lastAt),
-    failureReason: failureReasonOf(status, state),
+    toolCount: fields.toolCount,
+    turnCount: fields.turnCount,
+    durationMs: startedAtMs !== null && lastActivityAtMs !== null ? Math.max(0, lastActivityAtMs - startedAtMs) : null,
+    startedAt: isoOrNull(startedAtMs),
+    lastActivityAt: isoOrNull(lastActivityAtMs),
+    failureReason: fields.failureReason,
     alive,
     // 只增字段：`steerable` = 当前会话对这条 run 有直接归属（能否投子代理 steer 命令的归属前置；
     // 仍受 alive/state 与 caps 约束）；`ownerSessionId` = 落盘可确认的归属会话 id（看不出是 null）。
