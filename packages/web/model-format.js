@@ -102,31 +102,26 @@ export function sessionTitle(session, firstUserText = "") {
   return "pi hub";
 }
 
-// 复制用的标题不解析来源，按完整字素截取；UTF-8 字节上限含省略号，不含「title: 」。
-const SESSION_INDEX_TITLE_BYTES = 18;
+// 复制摘要按 12 个汉字宽截取：ASCII 占一格，其他完整字素占两格，省略号另计。
+const SESSION_INDEX_TITLE_WIDTH = 12 * 2;
 
 function sessionIndexTitle(raw) {
   const title = String(raw ?? "").replace(/\s+/g, " ").trim();
-  const utf8 = new TextEncoder();
-  if (utf8.encode(title).length <= SESSION_INDEX_TITLE_BYTES) return title;
-
-  let remaining = SESSION_INDEX_TITLE_BYTES - utf8.encode("…").length;
-  let prefix = "";
-  for (const { segment } of new Intl.Segmenter().segment(title)) {
-    remaining -= utf8.encode(segment).length;
-    if (remaining < 0) break;
-    prefix += segment;
+  let remaining = SESSION_INDEX_TITLE_WIDTH;
+  for (const { segment, index } of new Intl.Segmenter().segment(title)) {
+    remaining -= /^[\x00-\x7f]$/.test(segment) ? 1 : 2;
+    if (remaining < 0) return `${title.slice(0, index).trimEnd()}…`;
   }
-  return `${prefix.trimEnd()}…`;
+  return title;
 }
 
-/** 顶栏与会话行共用：完整恢复命令 + 可选标题摘要。 */
+/** 顶栏与会话行共用：可选标题摘要 + 完整恢复命令。 */
 export function sessionResumeInfoText(info = {}) {
   const id = String(info?.id ?? info?.sessionId ?? "").trim();
   if (!id) return "";
   const command = `pi --session ${id}`;
   const title = sessionIndexTitle(info?.title);
-  return title ? `${command}\ntitle: ${title}` : command;
+  return title ? `title: ${title}\n${command}` : command;
 }
 
 /**

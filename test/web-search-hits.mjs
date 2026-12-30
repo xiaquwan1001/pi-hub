@@ -67,14 +67,20 @@ check(
   const id = "e01122aa-78a5-4079-b545-112233445566";
   const index = sessionResumeInfoText({ id, title: "整合工作区和搜索体验" });
   const defaults = mod.DEFAULT_SEARCH_SCOPES;
-  const inputs = [id, "  " + id.toUpperCase(), "pi --session " + id, index, index.replace("\n", ""), index.replace("\n", "\r\n")];
-  check("整段恢复索引仅提交 UUID（含单行输入框折叠换行）；换词恢复原范围", inputs.every((raw) => {
+  const legacy = "pi --session " + id + "\ntitle: 旧标题";
+  const nested = "title: pi --session 8b…\npi --session " + id;
+  const inputs = [id, "  " + id.toUpperCase(), "pi --session " + id];
+  for (const copy of [index, legacy, nested]) {
+    for (const separator of ["\n", "\r\n", "", " "]) inputs.push(copy.replace("\n", separator));
+  }
+  check("新旧索引仅提交命令中的 UUID（含单行输入框折叠换行）；换词恢复原范围", inputs.every((raw) => {
     const input = mod.advancedSearchInput(raw, defaults);
     const result = new URLSearchParams(mod.sessionsSearchQuery({ q: input.query, scopes: input.scopes }));
     return result.get("q")?.toLowerCase() === id && result.get("scope") === "id" &&
       mod.advancedSearchInput("正文", input.scopes, input.previousScopes).scopes === defaults;
   }));
-  const ordinary = ["see " + id, "pi --session abc", id + "x", "pi --session " + id + " --extra", id + " " + id];
+  const ordinary = ["see " + id, "pi --session abc", id + "x", "pi --session " + id + " --extra", id + " " + id,
+    "title: " + id, index + " --extra", "see " + index, index + "\ntitle: 重复"];
   check("普通正文、错误格式和多 ID 不被截取，非默认范围仍可查 UUID 引用",
     ordinary.every((raw) => mod.advancedSearchInput(raw, defaults).query === raw &&
       mod.advancedSearchInput(raw, defaults).scopes === defaults) &&

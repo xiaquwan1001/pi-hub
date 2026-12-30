@@ -548,7 +548,7 @@ check("运行态：非 live + inactive ⇒ inactive", sessionRuntimeStatus({ row
 check("运行态视图 dot class：未运行=off/生成中=running/空闲=idle", sessionRuntimeView({ row: { live: false } }).dotClass === "dot off" && sessionRuntimeView({ streaming: true }).dotClass === "dot running" && sessionRuntimeView({ row: { live: true, status: "idle" } }).dotClass === "dot idle");
 check("运行态文案：未运行/生成中/空闲/待唤醒走 i18n 键表", sessionRuntimeView({ row: { live: false } }).text === "未运行" && sessionRuntimeView({ streaming: true }).text === "生成中" && sessionRuntimeView({ row: { live: true, status: "idle" } }).text === "空闲" && sessionRuntimeView({ row: { live: true, status: "idle", liveness: "parked" } }).text === "待唤醒");
 
-// ---------- 复制会话索引：完整恢复命令 + 可选单行标题（含省略号最多 18 个 UTF-8 字节） ----------
+// ---------- 复制会话索引：可选单行标题（12 个汉字宽）+ 完整恢复命令 ----------
 const resumeText = sessionResumeInfoText({
   id: "3aa59bb2-f989-423d-9969-fd66996988ac",
   title: "你负责接手 pi --session previous",
@@ -559,17 +559,19 @@ const resumeText = sessionResumeInfoText({
   updatedAt: "2026-12-22T20:00:00.000Z",
 });
 check(
-  "resume 只含完整命令和标题前缀，省略号计入字节上限",
-  resumeText === "pi --session 3aa59bb2-f989-423d-9969-fd66996988ac\ntitle: 你负责接手…",
+  "resume 标题在前，完整命令独占第二行，不附带其他字段",
+  resumeText === "title: 你负责接手 pi --session…\npi --session 3aa59bb2-f989-423d-9969-fd66996988ac",
   JSON.stringify(resumeText),
 );
 const resumeWithTitle = (title) => sessionResumeInfoText({ id: "s-1", title });
 check("resume 无 id 不生成索引", sessionResumeInfoText({ title: "a" }) === "");
 check("resume 缺失或空白标题只留命令", resumeWithTitle() === "pi --session s-1" && resumeWithTitle(" \n\t ") === "pi --session s-1");
-check("resume 标题压平空白后再计字节", resumeWithTitle("  a\n\t b  ") === "pi --session s-1\ntitle: a b");
-check("resume 恰好 18 字节不截断", resumeWithTitle("一二三四五六") === "pi --session s-1\ntitle: 一二三四五六");
-check("resume ASCII 超长只留 15 字节加省略号", resumeWithTitle("abcdefghijklmnopqrs") === "pi --session s-1\ntitle: abcdefghijklmno…");
-check("resume 不拆分组合 emoji", resumeWithTitle("一二三👩‍💻继续") === "pi --session s-1\ntitle: 一二三…");
+check("resume 标题空白压成一行", resumeWithTitle("  a\n\t b  ") === "title: a b\npi --session s-1");
+const twelveHan = "一二三四五六七八九十甲乙";
+check("resume 恰好 12 个汉字不截断", resumeWithTitle(twelveHan) === `title: ${twelveHan}\npi --session s-1`);
+check("resume 超长标题保留 12 个汉字再加省略号", resumeWithTitle(twelveHan + "丙") === `title: ${twelveHan}…\npi --session s-1`);
+check("resume 纯 ASCII 保留 24 个字符", resumeWithTitle("abcdefghijklmnopqrstuvwxyz") === "title: abcdefghijklmnopqrstuvwx…\npi --session s-1");
+check("resume 不拆分组合 emoji 和扩展汉字", resumeWithTitle("一二三四五六七八九十𠀀👩‍💻继续") === "title: 一二三四五六七八九十𠀀👩‍💻…\npi --session s-1");
 
 // ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
 const STATS = {
