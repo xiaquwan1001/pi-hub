@@ -73,10 +73,16 @@ if (selftest) {
     sessionNone: '    return { mode: "none", extensions: hubExtensions, hubExtensions: loadsHubExtensions(hubExtensions) };',
     envNone: '  if (mode === "none") return { mode, extensions: [], hubExtensions: false };',
     argsLoop: '  for (const ext of plan.extensions) args.push("-e", ext);',
+    pattern: '    const normalized = toPosix(hostNormalizePath(pattern));',
+    exact: '  return hostNormalizePath(stripped);',
   };
   let bad = 0;
   try {
-    bad += runCase("baseline", "A/d,C/d,D/d,D/p", null);
+    bad += runCase("baseline", "A/d,C/d,D/d,D/p,J/d,K/d,L/d,M/d,N/d", null);
+    bad += runCase("J-normalizes-dot-slash", "J/d", "J/d/default factories", (copy) =>
+      edit(copy, anchor.pattern, "    const normalized = toPosix(path.normalize(pattern));"));
+    bad += runCase("N-loses-exact-dot-slash", "N/d", "N/d/default factories", (copy) =>
+      edit(copy, anchor.exact, "  return hostNormalizePath(pattern);"));
     bad += runCase("D-auto-ignores-filter", "D/d", "D/d/default factories", (copy) =>
       edit(copy, anchor.allow, "    return true;"));
     bad += runCase("B-loses-P", "B/d", "B/d/default factories", (copy) =>
@@ -143,8 +149,16 @@ const layouts = {
   A: [{}, "U1B"], B: [{}, "PU1T"], C: [{ packages: [source] }, "PU1T"],
   D: [{ packages: [{ source, extensions: [] }] }, baseline ? "PU1T" : "U1B"],
   E: [{ extensions: [P] }, "PU1T"], F: [{}, "PU1T"], G: [{}, "PU1T"],
+  // 普通模式保留 ./ 前缀（宿主 normalizePath/minimatch）：不命中入口即排除；+/- 精确模式剥 ./。
+  J: [{ packages: [{ source, extensions: ["./index.ts"] }] }, "U1B"],
+  K: [{ packages: [{ source, extensions: ["index.ts"] }] }, "PU1T"],
+  L: [{ packages: [{ source, extensions: ["!./index.ts"] }] }, "PU1T"],
+  M: [{ packages: [{ source, extensions: ["!*.ts", "+./index.ts"] }] }, "PU1T"],
+  N: [{ packages: [{ source, extensions: ["+index.ts", "-./index.ts"] }] }, "U1B"],
   "C+": [{ packages: [source] }, "PU1T"],
 };
+const focusedModes = ["d", "a", "b", "p", "r"];
+const layoutModes = { J: focusedModes, K: focusedModes, L: focusedModes, M: focusedModes, N: focusedModes };
 const modes = {
   d: [], a: ["off", "all"], b: [U, "all"], p: [P], r: [[P, P, H, H].join(":")], u: [U],
   f: ["off"], n: ["none"], z: [""], s: [undefined, "none"], t: [P, "none"], v: ["off", "none"],
@@ -259,15 +273,18 @@ try {
   console.log(`pi ${version.stdout.trim()} ${process.version} ${baseline ? "baseline" : "candidate"}`);
   const implementation = await import(pathToFileURL(srcFile).href);
   H = implementation.HUB_TREE_EXTENSION;
-  for (const layout of Object.keys(layouts)) {
-    for (const mode of layout === "C+" ? ["d"] : Object.keys(modes)) {
-      if (only && !only.has(`${layout}/${mode}`)) continue;
-      const first = check(implementation, layout, mode, false);
-      assert.equal(check(implementation, layout, mode, true), first);
-      console.log(`${layout}/${mode} ${first}`);
-    }
+  const planned = Object.keys(layouts).flatMap((layout) => {
+    const list = layoutModes[layout] ?? (layout === "C+" ? ["d"] : Object.keys(modes));
+    return list.map((mode) => `${layout}/${mode}`);
+  });
+  for (const key of planned) {
+    if (only && !only.has(key)) continue;
+    const [layout, mode] = key.split("/");
+    const first = check(implementation, layout, mode, false);
+    assert.equal(check(implementation, layout, mode, true), first);
+    console.log(`${key} ${first}`);
   }
-  assert.equal(ok + rejected, only ? only.size * 2 : 170);
+  assert.equal(ok + rejected, (only ? planned.filter((key) => only.has(key)).length : planned.length) * 2);
   console.log(`PI-ARGS-CLI: OK starts=${ok + rejected} rc0=${ok} expected-rc1=${rejected}`);
 } finally {
   remove(tmp);
