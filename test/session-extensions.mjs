@@ -68,7 +68,7 @@ if (SELFTEST) {
   };
   const edit = (copy, rel, find, replace) => {
     const target = path.join(copy, rel);
-    const original = fs.readFileSync(target, "utf8");
+    const original = fs.readFileSync(target, "utf8").replace(/\r\n/g, "\n");
     if (!original.includes(find)) throw new Error(`selftest 锚点不存在：${rel}`);
     fs.writeFileSync(target, original.replace(find, replace));
   };
