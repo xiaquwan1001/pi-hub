@@ -227,24 +227,43 @@ function applyPatterns(allFiles, patterns, baseDir) {
   return new Set(result);
 }
 
+/**
+ * 宿主 utils/paths.normalizePath 的离线等价：只做 `~` 展开与 `file://` 转换，
+ * **不**做 `path.normalize`——`./index.ts` 保持 `./` 前缀，minimatch 不匹配 `index.ts`。
+ */
+function hostNormalizePath(input) {
+  let normalized = input;
+  const home = os.homedir();
+  if (normalized === "~") return home;
+  if (normalized.startsWith("~/")) return path.join(home, normalized.slice(2));
+  if (/^file:\/\//.test(normalized)) return fileURLToPath(normalized);
+  return normalized;
+}
+
+/** 宿主普通模式匹配：保留 `./` 前缀，只测试相对路径、文件名与绝对路径。 */
 function matchesAnyPattern(filePath, patterns, baseDir) {
   const rel = toPosix(path.relative(baseDir, filePath));
   const name = path.basename(filePath);
   const filePosix = toPosix(filePath);
   return patterns.some((pattern) => {
-    const normalized = toPosix(path.normalize(pattern));
+    const normalized = toPosix(hostNormalizePath(pattern));
     const re = globToRegExp(normalized);
     return re.test(rel) || re.test(name) || re.test(filePosix);
   });
 }
 
+/** 宿主精确模式规则：先剥掉一个前导 `./`（normalizeExactPattern），再按普通规则规范化。 */
+function normalizeExactPattern(pattern) {
+  const stripped = pattern.startsWith("./") || pattern.startsWith(".\\") ? pattern.slice(2) : pattern;
+  return hostNormalizePath(stripped);
+}
+
 function matchesAnyExactPattern(filePath, patterns, baseDir) {
   const rel = toPosix(path.relative(baseDir, filePath));
-  const name = path.basename(filePath);
   const filePosix = toPosix(filePath);
   return patterns.some((pattern) => {
-    const normalized = toPosix(path.normalize(pattern));
-    return normalized === rel || normalized === name || normalized === filePosix;
+    const normalized = toPosix(normalizeExactPattern(pattern));
+    return normalized === rel || normalized === filePosix;
   });
 }
 

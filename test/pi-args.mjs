@@ -57,11 +57,17 @@ try {
   }
 
   // 宿主有效配置：登记/过滤/未登记与异常配置的自动补充口径。
+  // 普通模式按宿主 normalizePath 保留 ./ 前缀：minimatch("index.ts", "./index.ts") 为 false；
+  // +/- 精确模式另有 normalizeExactPattern（剥一个前导 ./），不跟随普通模式。
   for (const [label, config, expectedPaths] of [
-    ["D 模式排除 !./index.ts", { packages: [{ source, extensions: ["!./index.ts"] }] }, [HUB_TREE]],
-    ["D 强制排除 -./index.ts", { packages: [{ source, extensions: ["-./index.ts"] }] }, [HUB_TREE]],
+    ["普通模式 ./ 正模式不匹配 ⇒ 排除", { packages: [{ source, extensions: ["./index.ts"] }] }, [HUB_TREE]],
+    ["普通模式裸文件名正模式命中 ⇒ 允许", { packages: [{ source, extensions: ["index.ts"] }] }, [P, HUB_TREE]],
+    ["D 模式排除 !index.ts", { packages: [{ source, extensions: ["!index.ts"] }] }, [HUB_TREE]],
+    ["普通模式 !./index.ts 不匹配 ⇒ 不排除", { packages: [{ source, extensions: ["!./index.ts"] }] }, [P, HUB_TREE]],
+    ["D 强制排除 -./index.ts 仍命中", { packages: [{ source, extensions: ["-./index.ts"] }] }, [HUB_TREE]],
+    ["强制包含 +./index.ts 仍命中", { packages: [{ source, extensions: ["!*.ts", "+./index.ts"] }] }, [P, HUB_TREE]],
+    ["强制排除压过强制包含（均带 ./）", { packages: [{ source, extensions: ["+index.ts", "-./index.ts"] }] }, [HUB_TREE]],
     ["C 登记未过滤（字符串）", { packages: [source] }, [P, HUB_TREE]],
-    ["C 登记正模式包含入口", { packages: [{ source, extensions: ["./index.ts"] }] }, [P, HUB_TREE]],
     ["E 显式路径登记", { extensions: [P] }, [P, HUB_TREE]],
     ["B 未登记仍兼容补充", {}, [P, HUB_TREE]],
     ["配置损坏退回兼容", "{not-json", [P, HUB_TREE]],
