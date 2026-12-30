@@ -119,26 +119,27 @@ function turnOf(items, item) {
   return { items: list.slice(start, end), key: turnKeyOf(list, item) };
 }
 
-/**
- * B-1（用户 2026-12-14 15:51 截图）：每轮 meta/usage 行只挂一处 —— **该轮最后一条「正文非空」
- * 且已落定（不是 streaming）的 assistant**。中间消息（思考+工具那一批，正文为空）不挂：否则一个
- * 「过程 · 思考 + N 个工具」组下面会跟一串没有任何正文的孤立 usage 行。
- * 口径 = 安卓 `buildDisplayItems` 的 `turnTails`（只有该轮末条汇报带 usage）。
- * 子代理只读旁路同理：`items` 由调用方传（父会话传 `state.items`，旁路传自带的 items）。
- * @param {Array<any>} items
- * @param {any} item
- * @returns {boolean} 这一条是不是「本轮该挂 meta 行」的那条
- */
-export function isTurnMetaItem(items, item) {
-  const turn = turnOf(items ?? [item], item);
-  let last = null;
-  for (const it of turn.items) {
-    if (it?.role !== "assistant") continue;
-    const hasText = (it.blocks ?? []).some((b) => b.kind === "text" && String(b.text ?? "").trim());
-    if (hasText) last = it;
+/** 本轮小字只挂最后一条已落定的正文，纯思考/工具不挂。end 是下一轮 user 的位置。 */
+export function turnMetaItem(items, end = items.length) {
+  for (let i = end - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.role === "user") break;
+    if (it.role !== "assistant") continue;
+    if ((it.blocks ?? []).some(b => b.kind === "text" && String(b.text ?? "").trim())) {
+      return it.streaming ? null : it;
+    }
   }
-  // 末条汇报还在 streaming ⇒ 先不挂（落定后再挂）；不是末条汇报 ⇒ 永不挂
-  return Boolean(last) && last === item && !last.streaming;
+  return null;
+}
+
+/** 只比较之前各轮实际展示的答复；跳过缺模型记录的轮次，绝不用当前选择回填历史。 */
+export function previousTurnModel(items, item) {
+  for (let i = items.indexOf(item) - 1; i >= 0; i--) {
+    if (items[i].role !== "user") continue;
+    const model = turnMetaItem(items, i)?.model;
+    if (typeof model === "string" && model.trim()) return model;
+  }
+  return "";
 }
 
 /**
@@ -159,6 +160,7 @@ export function isTurnMetaItem(items, item) {
  *   `items` = 渲染项数组（父会话传 `state.items`，子代理只读页传自己那批）；
  *   `foldKeyPrefix` = 折叠记忆键前缀（旁路渲染与父会话隔开）；
  *   `turnRunning` = 会话级「本轮还在跑」（`state.streaming`；子代理只读页传 `alive`）。
+ * @returns {Array<any>} 本轮完整切片，供轮末小字复用。
  */
 export function placeTurnProcess(item, hooks) {
   const { createBlockEl, patchBlock, setDetailsOpen, foldedAll = false, items = null } = hooks ?? {};
@@ -295,4 +297,5 @@ export function placeTurnProcess(item, hooks) {
     const body = groups.get(key).refs.body;
     for (const el of [...body.children]) if (!kept.get(body)?.has(el)) el.remove();
   }
+  return turn.items;
 }

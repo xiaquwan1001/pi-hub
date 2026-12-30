@@ -276,8 +276,10 @@ function expectedFromAuditTable(total, active) {
         ["缓存命中", "99.3%"],
       ]),
     JSON.stringify(statsRows));
-  check("用量弹层：非 live（contextUsage=null）用累计 tokens 代替上下文行",
-    statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 }).some(([label, value]) => label === "上下文" && value === "1.2k"));
+  const offline = statsUsageRows({ contextUsage: null, tokens: { total: 1234 }, cost: 0.4 });
+  check("用量弹层：非 live（contextUsage=null）只列累计 tokens，不拿它代替上下文",
+    offline.some(([label, value]) => label === "累计 tokens" && value === "1.2k") && !offline.some(([label]) => label === "上下文"),
+    JSON.stringify(offline));
 
   // 坏样本：旧的错误字段名（inputTokens/outputTokens）什么都渲染不出来
   // 判据从「有字就行」改成「真的有命中/上下文两段」：否则新口径下的 `耗时` 段会让 legacy 样本也能非空（恒真）

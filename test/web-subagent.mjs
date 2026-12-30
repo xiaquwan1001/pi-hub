@@ -1162,7 +1162,7 @@ async function parityAssertions(webDir) {
   check(
     "口径位：readOnly + running(alive) + foldedAll:false + child:<id>: 折叠前缀 + 不套父会话窗口/模型",
     optOn.readOnly === true && optOn.running === true && optOn.foldedAll === false &&
-      optOn.foldKeyPrefix === "child:c1:" && optOn.contextWindow === null && optOn.sessionModel === "",
+      optOn.foldKeyPrefix === "child:c1:" && optOn.contextWindow === null && !("sessionModel" in optOn),
     JSON.stringify(optOn),
   );
   check(

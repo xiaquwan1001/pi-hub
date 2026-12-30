@@ -669,7 +669,38 @@ const SCENARIO_E_TWO_TURNS = `(async () => {
   messages.renderMessages({ keepScroll: true });
   const groups = [...document.querySelectorAll("#messages .process-group")];
   const names = groups.map((g) => [...g.querySelectorAll(".tool-card .tool-name")].map((n) => n.textContent.trim()));
-  return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? "") };
+  // 真实历史 → 翻页 → 同轮多条 live 定稿。先到的进度正文不能留下第二个模型标记。
+  const { prependHistoryItems } = await import(modUrl("scroll-prepend.js"));
+  const user = { role: "user", text: "问" };
+  const reply = { role: "assistant", provider: "p", model: "m", text: "答", durationMs: 1000 };
+  const readMeta = () => [...document.querySelectorAll("#messages .turn-usage:not([hidden])")].map(el => el.textContent);
+  const savedSession = state.session;
+  const html = document.documentElement.classList;
+  const wasShell = html.contains("pihub-shell");
+  const boundaries = [];
+  try {
+    for (const shell of [false, true]) {
+      html.toggle("pihub-shell", shell);
+      state.session = { ...savedSession, model: "p/m" };
+      state.items = mb.historyToItems([user, reply, user, { ...reply, provider: "q", text: "", thinking: "..." }, { ...reply, provider: "q" }, user]);
+      messages.renderMessages({ keepScroll: true });
+      const initial = readMeta();
+      const first = state.items[1].el;
+      prependHistoryItems({ older: [user, reply] });
+      const paged = readMeta();
+      for (const messageIndex of [0, 1]) {
+        const item = messages.ensureAssistant({ turnIndex: 10, messageIndex });
+        messages.finalizeMessage(item, { ...reply, text: messageIndex ? "最终答复" : "进度" });
+        item.streaming = false;
+        messages.flushPatch(item);
+      }
+      boundaries.push({ initial, paged, live: readMeta(), sameNode: first === state.items[3].el });
+    }
+  } finally {
+    html.toggle("pihub-shell", wasShell);
+    state.session = savedSession;
+  }
+  return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? ""), boundaries };
 })()`;
 
 /**
@@ -7372,6 +7403,17 @@ function scenarioChecks(obs) {
     eSetup?.usageVisible === 1,
     err(eSetup) || `可见 .turn-usage=${eSetup?.usageVisible}`,
   );
+  const boundaries = eTwoTurns?.boundaries;
+  add(
+    "场景 E（模型分界）：网页与薄壳首轮及切换才显示，翻页去重保留节点，实时同轮多次定稿只挂末条",
+    boundaries?.length === 2 && boundaries.every(({ initial, paged, live, sameNode }, i) => {
+      const duration = i ? "耗时 1.0s" : "1.0s";
+      const row = provider => (i ? "模型 " : "") + provider + "/m · " + duration;
+      const expected = [row("p"), duration, row("q"), row("p")];
+      return sameNode && initial.join("|") === [row("p"), row("q")].join("|") &&
+        paged.join("|") === expected.slice(0, 3).join("|") && live.join("|") === expected.join("|");
+    }), err(eTwoTurns) || JSON.stringify(boundaries),
+  );
   const views = eSetup?.usageViews;
   add(
     "场景 E（用量）：四次调用合计可切单次，后台刷新不串到累计，顶栏不把累计当上下文",
@@ -8235,9 +8277,9 @@ const SINGLE_MSG_N_BUG_ROOT = SELFTEST
   : null;
 const PER_MSG_META_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
-    "process-group.js",
-    "export function isTurnMetaItem(items, item) {\n  const turn = turnOf(items ?? [item], item);",
-    "export function isTurnMetaItem(items, item) {\n  return true;\n  const turn = turnOf(items ?? [item], item);",
+    "messages.js",
+    "    if (it === tail) {",
+    "    if (true) {",
   )
   : null;
 

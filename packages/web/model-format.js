@@ -260,8 +260,7 @@ export function turnUsageText(usage, { durationMs = null, contextWindow = null, 
 
 /**
  * 每轮用量行首的模型名：**只在模型变了时出现**（R4 用户口径：同一个模型别每轮重复一遍）。
- * `previousModel` = 上一条已渲染轮次的模型（app.js 按 state.items 的顺序取），
- * 相同或有空值就省略这个字段，而不是画一个占位。
+ * 首条有记录的答复显示模型；与上一条已知模型相同或当前缺失时省略。
  */
 export function turnModelLabel(model, previousModel) {
   const cur = String(model ?? "").trim();

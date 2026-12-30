@@ -6,7 +6,7 @@
 
 import { $, state } from "./state.js";
 import { historyToItems } from "./model.js";
-import { renderItemsInto, syncTurnActions } from "./messages.js";
+import { patchTurnMeta, renderItemsInto, syncTurnActions } from "./messages.js";
 import { refreshRunFoldRow } from "./run-fold.js";
 import { forgetReadAnchor } from "./scroll-anchor.js";
 import { drawProgress, progress, progressInvalidate } from "./progress-view.js";
@@ -28,12 +28,15 @@ export function prependHistoryItems({ box = $("messages"), older, keepLive = tru
   const dropped = keepLive === false ? state.items.filter((it) => it.live) : [];
   for (const it of dropped) it.el?.remove();
   const kept = dropped.length ? state.items.filter((it) => !it.live) : state.items;
-  // 先入 state.items：patchItem 里的 isTurnMetaItem / previousTurnModel 按 state.items 算位置。
+  // 先入 state.items：patchItem 里的 turnMetaItem / previousTurnModel 按 state.items 算位置。
   state.items = items.concat(kept);
   const holder = document.createDocumentFragment();
   renderItemsInto(holder, items);
   box.querySelectorAll(".empty, .welcome").forEach((el) => el.remove());
   box.prepend(holder);
+  // 只有旧页第一条已标模型的答复可能与新页末尾重复。保留原节点和阅读锚。
+  const first = kept.find(it => typeof it.model === "string" && it.model.trim() && it.refs?.meta && !it.refs.meta.hidden);
+  if (first) patchTurnMeta(first);
   rebuildSessionIndex({ items: state.items, byKey: state.byKey, cardByCallId: state.cardByCallId, progress });
   syncTurnActions();
   refreshRunFoldRow();

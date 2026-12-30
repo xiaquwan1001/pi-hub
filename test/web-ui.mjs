@@ -411,10 +411,10 @@ check(
   !app.includes("metaParts")
     && !/metaLine\s*=\s*\[[^\]]*stopReason/.test(app)
     && !/refs\.meta\.textContent\s*=[^;]*stopReason/.test(app)
-    && app.includes("turnModelLabel(item.model, previousTurnModel(item))")
+    && app.includes("turnModelLabel(item.model, previousTurnModel(items, item))")
     && app.includes("turnUsageText(item.usage"),
 );
-check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join；薄壳作用域补「模型 <name>」+「耗时」前缀）", /const metaLine = \[[^\]]+\][\s\S]{0,220}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine") && app.includes("turnModelLabel(item.model, previousTurnModel(item))") && app.includes('t("modelFormat.rowModel")') && app.includes("durationPrefix: shellMeta"));
+check("meta 行按「模型（空则不出现） · 用量」拼（filter(Boolean).join；薄壳作用域补「模型 <name>」+「耗时」前缀）", /const metaLine = \[[^\]]+\][\s\S]{0,220}filter\(Boolean\)\.join\(" · "\)/.test(app) && app.includes("refs.meta.textContent = metaLine") && app.includes("shellMeta && modelName") && app.includes('t("modelFormat.rowModel")') && app.includes("durationPrefix: shellMeta"));
 // R5（user-todo-20261222）：消息意外终止/错误收尾条（textContent 纯文本、空正文也显示、i18n 片段齐全）。
 check(
   "R5 终止条：buildItemEl 建 .msg-termination 且 patchItem 用 textContent 渲染（禁 innerHTML）",
@@ -442,7 +442,8 @@ check("常驻 #usage-bar 已删除（HTML + 三个子节点）", !html.includes(
 check("常驻用量条 CSS 已删除", !/\.usage-bar\s*\{/.test(css) && !/#usage-narrow\s*\{/.test(css));
 check("app.js 不再有 renderUsage()", !app.includes("function renderUsage(") && !/\brenderUsage\(\)/.test(app));
 check("每条 assistant 的每轮行已内联进 .msg-meta（没有单独的 .turn-usage 子节点）", !app.includes('className = "turn-usage"') && app.includes('refs.meta.classList.toggle("turn-usage", Boolean(metaLine))') && /\.meta\.turn-usage\s*\{[^}]*tabular-nums/.test(css));
-check("上一轮模型取「前面最近一条带模型的渲染项」，首轮用会话默认模型", /function previousTurnModel\(item\)[\s\S]{0,600}state\.session\?\.model/.test(app));
+check("模型分界：只比较本列表已完成答复，不拿当前选项当首轮基准；翻页修正原页首",
+  /function previousTurnModel\(items, item\)[^}]*turnMetaItem\(items, i\)/.test(app) && !app.includes("renderOverride.sessionModel") && app.includes("if (first) patchTurnMeta(first)"));
 check("本轮用量走 model.js 的 turnUsageText（真实字段名）", app.includes("turnUsageText(item.usage") && !app.includes("u.inputTokens") && !app.includes("u.outputTokens"));
 check("用量统计入口在直达条（act-usage）+ 弹层", /id="act-usage"/.test(html) && html.includes('id="usage-stats"') && html.includes('id="usage-stats-grid"'));
 check("弹层字段来自 statsUsageRows(state.stats)", app.includes("statsUsageRows(state.stats)"));

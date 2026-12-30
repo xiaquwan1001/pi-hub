@@ -1207,6 +1207,7 @@ body.creating-session .group-new {
    整行是 `.meta` 的一个文本节点；`.meta.turn-usage` 只在带用量时出现。
    `tabular-nums` 是关键：流式期间速率/命中率每 80ms 重算，等宽数字才不会左右抽动。 */
 .meta.turn-usage {
+  overflow-wrap: anywhere;
   opacity: 0.9;
   font-variant-numeric: tabular-nums;
 }

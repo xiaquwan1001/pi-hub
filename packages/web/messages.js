@@ -19,7 +19,7 @@ import { AUTO_READ_STORE_KEY, shouldAutoRead } from "./model-speech.js";
 // web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
 import { blockFoldKey, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
 // 一轮过程组（process-group.js）/ 附件卡片（attachments.js）/ 滚动锚（scroll-anchor.js）/ 收起本轮（run-fold.js）。
-import { isTurnMetaItem, placeTurnProcess } from "./process-group.js";
+import { placeTurnProcess, previousTurnModel, turnMetaItem } from "./process-group.js";
 import { syncUserAttachments } from "./attachments.js";
 import { beginAnchorBatch, beginAnchorWrite, bindReadAnchor, endAnchorBatch } from "./scroll-anchor.js";
 import { bindRunFold, refreshRunFoldRow } from "./run-fold.js";
@@ -601,36 +601,16 @@ export function patchItem(item) {
   item.thinking = ordered.filter((b) => b.kind === "thinking").map((b) => b.text).join("\n");
   // 依序摆位：只挪位置、不整段重画（重画会丢工具卡/思考块的折叠状态与滚动位置）。
   // 分组是**轮级**的（process-group.js#placeTurnProcess）：一轮所有思考/工具块进同一个组，正文与 usage 行在组外。
-  placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: foldedAllNow(), foldKeyPrefix: renderOverride?.foldKeyPrefix ?? "", items: renderOverride?.items ?? state.items, turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming) });
+  const turnItems = placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: foldedAllNow(), foldKeyPrefix: renderOverride?.foldKeyPrefix ?? "", items: renderOverride?.items ?? state.items, turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming) });
   // R5：意外终止/错误收尾条（textContent 纯文本，禁止 innerHTML —— errorMessage 是上游原文，XSS 阴控）。
   patchTermination(item);
-  // R4：模型（变化时）和用量行；终止原因另走 patchTermination。
-  const shellMeta = shellUiActive();
-  const usageText = turnUsageText(item.usage, {
-    durationMs: item.durationMs,
-    durationPrefix: shellMeta,
-    // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
-    contextWindow: renderOverride ? renderOverride.contextWindow : usageContextWindow(item.model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow),
-    stopReason: item.stopReason,
-  });
-  const modelName = String(item.model ?? "").trim();
-  const modelLabel = shellMeta
-    ? (modelName ? `${t("modelFormat.rowModel")} ${modelName}` : "")
-    : turnModelLabel(item.model, previousTurnModel(item));
-  const metaLine = [modelLabel, usageText].filter(Boolean).join(" · ");
-  // B-1：每轮只让「最后一条有正文且已落定」的 assistant 挂 meta/usage 行；中间消息（正文空的
-  // 思考+工具那一批）不挂，否则组下面会跟一串孤立 usage 行。注：`.meta{display:flex}` 的权重高于
-  // UA 的 `[hidden]{display:none}`，所以既置 hidden 也显式 display:none，别留空行高度。
-  const showMeta = isTurnMetaItem(renderOverride?.items ?? state.items, item);
-  refs.meta.hidden = !showMeta;
-  refs.meta.style.display = showMeta ? "" : "none";
-  if (showMeta) {
-    refs.meta.textContent = metaLine;
-    // `turn-usage` 标记：这一行带本轮用量（CSS 用它上 `tabular-nums`，流式时数字不会左右抽动）
-    refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
-  } else {
-    refs.meta.textContent = "";
-    refs.meta.classList.remove("turn-usage");
+  // live 同一轮可能先有带正文的进度消息，最终答复出现时摘掉旧行，不等整页重画。
+  const tail = turnMetaItem(turnItems);
+  for (const it of turnItems) {
+    if (!it.refs?.meta) continue;
+    if (it === tail) {
+      if (it === item || it.refs.meta.hidden) patchTurnMeta(it);
+    } else if (!it.refs.meta.hidden) setTurnMeta(it, "");
   }
   // B-25：生成中一行（generatingLabel 恒定给单一 ui.generating；不再按首个输出/token 数分支）
   const gen = refs.gen;
@@ -644,12 +624,11 @@ export function patchItem(item) {
 
 /**
  * 旁路渲染时的「本轮口径覆盖」：只在 `renderItemsInto(box, items, opts)` 期间有效。
- * 为什么需要：每轮 meta 行的上下文窗口/模型兜底默认只认父会话（`state.stats` / `state.session`），
- * 子代理页会显示**父会话**的模型名与窗口分母；这里给这批渲染显式带上自己的口径。
+ * 旁路只比较自己的答复，且不能套用父会话的上下文窗口。
  * 只读旁路的另外四个口径位（dispatch-r15 W-SUB）：`readOnly`（用户图钉只留复制）、
  * `running`（在跑 ⇒ 末轮过程组自动展开）、`foldKeyPrefix`（折叠记忆键前缀，与父会话隔开）、
  * `foldedAll`（只读页恒 false：**不**读父会话的「收起全部过程」）。
- * @type {{items:Array<any>, contextWindow:number|null, sessionModel:any, readOnly:boolean,
+ * @type {{items:Array<any>, contextWindow:number|null, readOnly:boolean,
  *        running:boolean, foldKeyPrefix:string, foldedAll:boolean}|null}
  */
 let renderOverride = null;
@@ -659,17 +638,29 @@ function foldedAllNow() {
   return renderOverride ? Boolean(renderOverride.foldedAll) : processFoldedNow();
 }
 
-/** 上一条已渲染轮次的模型（模型名只在变时出现，见 model.js#turnModelLabel）：
- * 先找它前面最近一条带模型的渲染项，本轮是第一条时用会话默认模型做基准。
- */
-function previousTurnModel(item) {
-  const items = renderOverride?.items ?? state.items ?? [];
-  const idx = items.indexOf(item);
-  for (let i = (idx === -1 ? items.length : idx) - 1; i >= 0; i -= 1) {
-    if (items[i]?.model) return items[i].model;
-  }
-  const sessionModel = renderOverride ? renderOverride.sessionModel : state.session?.model;
-  return typeof sessionModel === "string" ? sessionModel : (sessionModel?.id ?? "");
+/** 只重算这条已定稿答复的小字；翻到更早的历史时也用它修正原页首的模型标记。 */
+export function patchTurnMeta(item) {
+  const items = renderOverride?.items ?? state.items;
+  const shellMeta = shellUiActive();
+  const usageText = turnUsageText(item.usage, {
+    durationMs: item.durationMs,
+    durationPrefix: shellMeta,
+    // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
+    contextWindow: renderOverride ? renderOverride.contextWindow : usageContextWindow(item.model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow),
+    stopReason: item.stopReason,
+  });
+  const modelName = turnModelLabel(item.model, previousTurnModel(items, item));
+  const modelLabel = shellMeta && modelName ? `${t("modelFormat.rowModel")} ${modelName}` : modelName;
+  const metaLine = [modelLabel, usageText].filter(Boolean).join(" · ");
+  setTurnMeta(item, metaLine);
+}
+
+function setTurnMeta({ refs }, metaLine) {
+  // .meta 的 display:flex 会覆盖 UA 的 [hidden]，空行也要显式隐藏。
+  refs.meta.hidden = !metaLine;
+  refs.meta.style.display = metaLine ? "" : "none";
+  refs.meta.textContent = metaLine;
+  refs.meta.classList.toggle("turn-usage", Boolean(metaLine));
 }
 
 /**
@@ -678,11 +669,8 @@ function previousTurnModel(item) {
  * 同一套背景/气泡/工具卡样式，父会话的 `#messages` 与渲染顺序一点不动。
  * @param {HTMLElement} box 目标容器（调用方负责先清空）
  * @param {Array<any>} items `blocksToItems` / `historyToItems` 的产物
- * @param {{contextWindow?:number|null, sessionModel?:any}} [opts]
- *   本轮口径覆盖：子代理页传自己的（不知道窗口就传 `null`，兜底模型传空串 —— 只是不拿父会话
- *   的模型名当基准，子代理自己每轮的 `item.model` 照常显示）。
- *   **不传（undefined）= 父会话口径**（`state.stats` / `state.session`），主聊天行为一字不变；
- *   传 `{}` 才是「自带口径但不给值」（子代理页就是这么用的：窗口未知 + 模型空串）。
+ * @param {{contextWindow?:number|null, readOnly?:boolean, running?:boolean, foldKeyPrefix?:string, foldedAll?:boolean}} [opts]
+ *   不传为主会话；传入时使用旁路自己的消息列表与窗口，未知窗口只报 tokens。
  */
 export function renderItemsInto(box, items, opts) {
   const outer = renderOverride;
@@ -690,7 +678,6 @@ export function renderItemsInto(box, items, opts) {
     ? {
         items,
         contextWindow: opts.contextWindow ?? null,
-        sessionModel: opts.sessionModel ?? "",
         // dispatch-r15 W-SUB：只读旁路的四个口径位
         readOnly: opts.readOnly === true,
         running: opts.running === true,

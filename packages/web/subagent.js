@@ -67,7 +67,6 @@ export function subagentRenderOpts(input) {
   const { alive, childSessionId } = input && typeof input === "object" ? input : {};
   return {
     contextWindow: null,
-    sessionModel: "",
     readOnly: true,
     running: alive === true,
     foldedAll: false,
@@ -246,7 +245,7 @@ function renderBody(box, items, token) {
     return;
   }
   // 本轮口径用自己的（子代理的窗口/默认模型不归父会话管）：不知道窗口就只报 tokens（不报 %）。
-  // 兜底模型给空串 ⇒ 不会把**父会话**的模型名套上去；子代理自己的每轮 model 该显示还显示。
+  // 模型分界只比较这批子代理消息。
   // dispatch-r15 W-SUB：只读图钉 / 在跑自动展开 / 独立折叠键空间 / 不读父会话 foldedAll 都在 opts 里。
   renderItemsInto(box, items, subagentRenderOpts({ alive: token?.alive === true, childSessionId: token?.childSessionId }));
   box.scrollTop = atBottom ? box.scrollHeight : keep;

@@ -982,6 +982,22 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     turnModelLabel("ustc-dsf", "") === "ustc-dsf" && turnModelLabel("", "ustc-dsf") === "" && turnModelLabel(undefined, undefined) === "");
   check("statsUsageRows：contextUsage=null 时不编上下文行", statsUsageRows({ contextUsage: null, cost: 1 }).every(([k]) => !k.startsWith("上下文")));
 }
+{
+  // R4：同一轮的工具调用不能抢走模型分界；没有模型的答复也不能拿当前选项回填。
+  const { buildTurns } = await import("../packages/web/selection-model.js");
+  const { previousTurnModel, turnMetaItem } = await import("../packages/web/process-group.js");
+  const ask = () => ({ role: "user", text: "q" });
+  const reply = (provider, text = "a") => ({ role: "assistant", provider, model: provider ? "m" : null, text, thinking: "..." });
+  const items = historyToItems([
+    ask(), reply("p", ""), reply("p"), ask(), reply("p"),
+    ask(), reply("q", ""), ask(), reply("q"), reply(null),
+    ask(), reply("q", ""), reply("q"), ask(), reply("p"),
+  ]);
+  const tails = buildTurns(items).map(turn => turnMetaItem(turn.items)).filter(Boolean);
+  const labels = tails.map(it => turnModelLabel(it.model, previousTurnModel(items, it)));
+  check("按轮比较正文答复：首条、换供应商、切回标记；纯工具轮和无模型轮不改变基准",
+    JSON.stringify(labels) === JSON.stringify(["p/m", "", "", "q/m", "p/m"]), JSON.stringify(labels));
+}
 
 // 顶栏来自 /stats；轮次和单次明细只取所选 user 到下一 user 之前的有效调用。
 {
