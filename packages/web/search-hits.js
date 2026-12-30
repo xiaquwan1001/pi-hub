@@ -6,7 +6,7 @@
 import { SHARED } from "./protocol.generated.js";
 
 /** 服务端契约允许的 scope 白名单（顺序即规范序，与契约 summary 一致）。 */
-export const SEARCH_SCOPES = Object.freeze(["title", "text", "thinking", "tool"]);
+export const SEARCH_SCOPES = SHARED.sessionSearch.scopes;
 
 /** 默认 scope：标题 + 正文（thinking/tool 默认关）。 */
 export const DEFAULT_SEARCH_SCOPES = Object.freeze(["title", "text"]);
@@ -68,6 +68,22 @@ export function toggleSearchScope(scopes, scope, checked) {
   const next = want ? [...current, token] : current.filter((item) => item !== token);
   if (!next.length) return current;
   return normalizeSearchScopes(next);
+}
+
+// type=search 粘贴会删掉换行，title: 可能紧跟 UUID。只识别完整索引，不从普通正文中截取 ID。
+const SESSION_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const RESUME_INDEX = /^pi +--session +([^\s]{36})(?:[ \r\n]*title: *[^\r\n]*)?$/i;
+
+/** 默认范围下输入 UUID 临时只查 ID；恢复命令明确指定 ID。换词时恢复原范围。 */
+export function advancedSearchInput(raw, scopes, previousScopes = null) {
+  const original = previousScopes ?? scopes;
+  const text = raw.trim();
+  const command = RESUME_INDEX.exec(text);
+  const id = command?.[1] ?? text;
+  if (SESSION_UUID.test(id) && (command || original.join() === DEFAULT_SEARCH_SCOPES.join())) {
+    return { query: id, scopes: ["id"], previousScopes: original };
+  }
+  return { query: raw, scopes: original, previousScopes: null };
 }
 
 /**
@@ -218,7 +234,7 @@ export function mergeSearchHits(existing, incoming) {
 }
 
 /**
- * 命中行的跳转锚点：取第一个带非空 entryId 的片段；标题命中（blockType=title）无 entryId ⇒ null。
+ * 命中行的跳转锚点：取第一个带非空 entryId 的片段；会话 ID 或标题命中无 entryId ⇒ null。
  * @param {any} hit
  * @returns {string|null}
  */

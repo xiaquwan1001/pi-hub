@@ -1,5 +1,10 @@
 # 变更记录（pi-hub-protocol）
 
+## v1.24.0 — 2026-12-30（按会话 ID 搜索）
+
+- `GET /v1/sessions/search` 增加可选范围 `id`，匹配会话 ID 子串，复用无消息锚点的片段结构。默认仍为 `title,text`，旧列表查询不变，协议代仍为 1。
+- `shared.sessionSearch.scopes` 固定范围及顺序，生成 Web、安卓常量并同步命中夹具和协议锁。
+
 ## v1.23.0 — 2026-12-29（A1 重放反馈 + A3 敏感输入能力；protocolVersion 仍 1）
 
 > 全部 additive，`protocolVersion` 仍 **1**；契约计数不变（**95 端点 / 40 事件 / 150 错误码**）；Web 与 Android 生成物和两份协议锁同步 `packageVersion` 1.23.0。

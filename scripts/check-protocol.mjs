@@ -2893,7 +2893,7 @@ const serverConn = protocolMod?.CONNECTION ?? null;
   } else {
     const keys = new Set([...Object.keys(serverSearch), ...Object.keys(declaredSearch)]);
     for (const key of keys) {
-      if (serverSearch[key] !== declaredSearch[key]) {
+      if (JSON.stringify(serverSearch[key]) !== JSON.stringify(declaredSearch[key])) {
         fails.push(
           `shared.sessionSearch.${key} 契约与 src/session-search.mjs SESSION_SEARCH 不一致（契约 ${JSON.stringify(declaredSearch[key])}，源码 ${JSON.stringify(serverSearch[key])}）`,
         );

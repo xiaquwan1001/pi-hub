@@ -3,12 +3,12 @@
  *
  * 唯一真源与边界（`docs/PROTOCOL.md`「会话正文搜索」小节）：
  *   - 匹配 = 大小写不敏感子串（整串，不拆词/正则/模糊）；`q` trim 后 2..200 字、禁控制字符/换行；
- *   - `scope` 白名单 `{title,text,thinking,tool}`（逗号分隔，默认 `title,text`；空/重复/未知 token 非法）；
- *     `title` 复用会话行既有口径（name + 剥附件尾注的 preview + cwd），`thinking`/`tool` 默认关；
+ *   - `scope` 白名单 `{title,text,id,thinking,tool}`（逗号分隔，默认 `title,text`；空/重复/未知 token 非法）；
+ *     `id` 只查会话 ID，`title` 复用会话行既有口径（name + 剥附件尾注的 preview + cwd），`thinking`/`tool` 默认关；
  *   - 正文口径复用 `sessions-index.parseSearchSegments`（活动路径、`【pi:…】` 系统通知不算正文、附件尾注剥离）；
  *     空会话 / `cwdExists:false` 不算命中；不搜 subagent 嵌套目录（扫描根只来自 `scanSessions`）；
  *   - 三层去重（会话级由调用方 `mergedSessions` 完成；这里做 entryId 级与同会话重复文本级，命中数累加）；
- *   - 排序：bestRole 优先（user > assistant > toolResult > title）→ updatedAt 倒序 → sessionId 升序；
+ *   - 排序：bestRole 优先（id > user > assistant > toolResult > title）→ updatedAt 倒序 → sessionId 升序；
  *   - 游标 = base64url(`{u,i}`)（updatedAtMs + sessionId，按 updatedAt 倒序/id 升序严格续翻）；
  *   - 每请求预算（文件数/字节数）触顶 ⇒ `truncated:true` + `nextCursor`，`total` 是本次窗口的命中会话数（下界）；
  *     单文件 > `maxFileBytes` 跳过并记入 `budget.skippedLarge`（诚实计数，不静默消失）；
@@ -22,6 +22,7 @@ import { parseSearchSegments, sessionQueryFields } from "./sessions-index.mjs";
 
 /** 协议 `shared.sessionSearch` 的服务端副本（改动必须同步契约/生成物，由 check-protocol 对齐）。 */
 export const SESSION_SEARCH = Object.freeze({
+  scopes: Object.freeze(["title", "text", "id", "thinking", "tool"]),
   minQuery: 2,
   maxQuery: 200,
   limit: 20,
@@ -37,14 +38,19 @@ export const SESSION_SEARCH = Object.freeze({
 });
 
 /** 可搜范围白名单（顺序即规范序，供单飞 key 与 scope 归一稳定）。 */
-export const SEARCH_SCOPE_TOKENS = Object.freeze(["title", "text", "thinking", "tool"]);
+export const SEARCH_SCOPE_TOKENS = SESSION_SEARCH.scopes;
 const DEFAULT_SCOPE = Object.freeze(["title", "text"]);
 
-/** 命中角色优先级（一级排序键）：user > assistant > toolResult > title。 */
-const ROLE_RANK = Object.freeze({ user: 0, assistant: 1, toolResult: 2, title: 3 });
+/** 命中角色优先级（一级排序键）：id > user > assistant > toolResult > title。 */
+const ROLE_RANK = Object.freeze({ id: 0, user: 1, assistant: 2, toolResult: 3, title: 4 });
 
-/** scope token → 可搜正文段类型（title 不走正文段，单独判）。 */
+/** scope token → 可搜正文段类型（id/title 不走正文段，单独判）。 */
 const SEGMENT_SCOPE = Object.freeze({ text: "text", thinking: "thinking", toolCall: "tool", toolResult: "tool" });
+
+/** 元数据搜索无需构建正文文件表，也不消耗正文预算。 */
+export function searchNeedsBody(scope) {
+  return Object.values(SEGMENT_SCOPE).some((token) => scope.includes(token));
+}
 
 /** 正文段 LRU 上限（仅内存；与 sessions-index 的 historyCache 32 份分账，互不挤出）。 */
 export const SEARCH_CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -185,10 +191,15 @@ export function buildSnippet(text, needle) {
   return { snippet, matchStart, matchLen };
 }
 
+function metadataMatch(role, text, needle) {
+  const snippet = buildSnippet(text, needle);
+  return snippet && { entryId: null, role, blockType: role, turnIndex: null, messageIndex: null, ...snippet };
+}
+
 /**
  * 单会话命中收集（纯函数）：一层会话内去重（同 entryId 一条 snippet、同文本只留最早一条），
  * `hitCount` 累加所有实际文本匹配次数；`bestRole` 取最高优先级命中角色；`matches` 最多 `maxSnippets` 条，
- * 有正文命中时优先给正文片段，否则退回 title 片段（`blockType:"title"`）。
+ * ID 命中只返回 ID 片段；否则优先给正文片段，最后退回 title 片段。
  * @param {any} row 会话列表行（`mergedSessions` 输出形状）
  * @param {Array<{entryId:string|null,role:string,blockType:string,turnIndex:number,messageIndex:number,text:string}>} segments
  * @param {string} needle 小写搜索词
@@ -198,6 +209,12 @@ export function buildSnippet(text, needle) {
  */
 export function collectSessionHit(row, segments, needle, scope, maxSnippets = SESSION_SEARCH.maxSnippets) {
   const scopeSet = new Set(Array.isArray(scope) ? scope : DEFAULT_SCOPE);
+  if (scopeSet.has("id")) {
+    const match = metadataMatch("id", row.id, needle);
+    if (match) {
+      return { hitCount: countOccurrences(row.id.toLowerCase(), needle), bestRole: "id", matches: [match], snippetOverflow: false };
+    }
+  }
   let titleOccurrences = 0;
   let bodyOccurrences = 0;
   let bestRole = null;
@@ -217,19 +234,7 @@ export function collectSessionHit(row, segments, needle, scope, maxSnippets = SE
       if (!occ) continue;
       titleOccurrences += occ;
       noteRole("title");
-      if (!titleMatch) {
-        const snip = buildSnippet(field, needle);
-        if (snip) {
-          titleMatch = {
-            entryId: null,
-            role: "title",
-            blockType: "title",
-            turnIndex: null,
-            messageIndex: null,
-            ...snip,
-          };
-        }
-      }
+      titleMatch ??= metadataMatch("title", field, needle);
     }
   }
   const seenEntries = new Set();
@@ -432,7 +437,7 @@ export async function searchSessions({
     maxSnippets: positiveInt(budget.maxSnippets, SESSION_SEARCH.maxSnippets),
   };
   const scopeList = Array.isArray(scope) ? scope : DEFAULT_SCOPE;
-  const needBody = scopeList.some((t) => t !== "title");
+  const needBody = searchNeedsBody(scopeList);
   const sorted = sortedEligibleRows(rows);
   const start = cursor ? findStartAfterCursor(sorted, cursor) : 0;
   const files = filesById instanceof Map ? filesById : new Map(Object.entries(filesById ?? {}));

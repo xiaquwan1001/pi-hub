@@ -307,6 +307,7 @@ function webSource() {
   lines.push(`    tierDays: Object.freeze([${shared.workspace.tierDays.join(", ")}]),`);
   lines.push("  }),");
   lines.push("  sessionSearch: Object.freeze({");
+  lines.push(`    scopes: Object.freeze(${JSON.stringify(shared.sessionSearch.scopes)}),`);
   for (const key of [
     "minQuery",
     "maxQuery",
@@ -396,6 +397,7 @@ function kotlinSource() {
   lines.push(`        const val WORKSPACE_TIER_WARM_DAYS: Int = ${shared.workspace.tierDays[0]}`);
   lines.push(`        const val WORKSPACE_TIER_COLD_DAYS: Int = ${shared.workspace.tierDays[1]}`);
   const ss = shared.sessionSearch;
+  lines.push(`        val SESSION_SEARCH_SCOPES: List<String> = listOf(${ss.scopes.map((scope) => q(scope)).join(", ")})`);
   lines.push(`        const val SESSION_SEARCH_MIN_QUERY: Int = ${ss.minQuery}`);
   lines.push(`        const val SESSION_SEARCH_MAX_QUERY: Int = ${ss.maxQuery}`);
   lines.push(`        const val SESSION_SEARCH_LIMIT: Int = ${ss.limit}`);

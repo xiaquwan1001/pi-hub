@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 f4e30981fe9a256901eff4eacd8fadd35176ebaacd5778704fc9d4dd002dd79e）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 e42b34f1aeb80f9b2353bd9c036fd82512ca626932f41e4176f93924a171d47b）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -42,6 +42,7 @@ export const SHARED = Object.freeze({
     tierDays: Object.freeze([7, 30]),
   }),
   sessionSearch: Object.freeze({
+    scopes: Object.freeze(["title","text","id","thinking","tool"]),
     minQuery: 2,
     maxQuery: 200,
     limit: 20,

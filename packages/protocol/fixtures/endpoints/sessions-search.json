@@ -1,14 +1,37 @@
 {
-  "why": "GET /v1/sessions/search 成功响应（只增端点）：一条正文命中（user 文本 + 片段/高亮偏移）+ 一条 title 命中（entryId/turnIndex/messageIndex 为 null）+ 预算诚实计数；nextCursor 是 base64url({u,i}) 不透明游标",
+  "why": "GET /v1/sessions/search 成功响应（只增端点）：一条会话 ID 命中 + 一条正文命中（user 文本 + 片段/高亮偏移）+ 一条 title 命中（entryId/turnIndex/messageIndex 为 null）+ 预算诚实计数；nextCursor 是 base64url({u,i}) 不透明游标",
   "request": {
-    "q": "deepneedle",
+    "q": "e01122aa",
     "limit": "20",
     "cursor": "eyJ1IjoxODAwMDAwMDAwMDAwLCJpIjoiNmYwZDViMmMtMWE0NC00ZjdlLTlhNTEtOWFkNmYwYzFiMmQzIn0",
-    "scope": "title,text",
+    "scope": "title,text,id",
     "cwd": "/home/u/proj"
   },
   "response": {
     "hits": [
+      {
+        "sessionId": "e01122aa-78a5-4079-b545-112233445566",
+        "name": "验收用例",
+        "cwd": "/home/u/proj",
+        "cwdExists": true,
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "live": false,
+        "lastStatus": "done",
+        "hitCount": 1,
+        "bestRole": "id",
+        "matches": [
+          {
+            "entryId": null,
+            "role": "id",
+            "blockType": "id",
+            "turnIndex": null,
+            "messageIndex": null,
+            "snippet": "e01122aa-78a5-4079-b545-112233445566",
+            "matchStart": 0,
+            "matchLen": 8
+          }
+        ]
+      },
       {
         "sessionId": "6f0d5b2c-1a44-4f7e-9a51-9ad6f0c1b2d3",
         "name": "协议三期",
@@ -26,16 +49,16 @@
             "blockType": "text",
             "turnIndex": 3,
             "messageIndex": 0,
-            "snippet": "…前文很长的一段用户正文，里面刚好包含 deepneedle 这个词，后面还有一点尾巴…",
-            "matchStart": 24,
-            "matchLen": 10
+            "snippet": "…前文很长的一段用户正文，里面刚好包含 e01122aa 这个词，后面还有一点尾巴…",
+            "matchStart": 20,
+            "matchLen": 8
           }
         ]
       },
       {
         "sessionId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
         "name": null,
-        "cwd": "/home/u/other",
+        "cwd": "/home/u/proj",
         "cwdExists": true,
         "updatedAt": "2026-12-16T08:00:00.000Z",
         "live": false,
@@ -49,14 +72,14 @@
             "blockType": "title",
             "turnIndex": null,
             "messageIndex": null,
-            "snippet": "…deepneedle 标题…",
+            "snippet": "…e01122aa 标题…",
             "matchStart": 1,
-            "matchLen": 10
+            "matchLen": 8
           }
         ]
       }
     ],
-    "total": 2,
+    "total": 3,
     "truncated": true,
     "nextCursor": "eyJ1IjoxODAwMDAwMDAwMDAwLCJpIjoiNmYwZDViMmMtMWE0NC00ZjdlLTlhNTEtOWFkNmYwYzFiMmQzIn0",
     "budget": {

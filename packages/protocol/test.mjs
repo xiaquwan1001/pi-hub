@@ -498,6 +498,7 @@ ok(
     shared?.search?.backfill?.zeroStreak === 2 &&
     shared?.search?.backfill?.pageSize === 100 &&
     shared?.search?.backfill?.debounceMs === 250 &&
+    shared?.sessionSearch?.scopes?.join(",") === "title,text,id,thinking,tool" &&
     shared?.sessionSearch?.minQuery === 2 &&
     shared?.sessionSearch?.maxQuery === 200 &&
     shared?.sessionSearch?.limit === 20 &&
@@ -529,6 +530,7 @@ mustSharedFail("shared.image.quality 越界", (d) => { d.shared.image.quality = 
 mustSharedFail("shared.attachments.maxBytes 缺失", (d) => { delete d.shared.attachments.maxBytes; }, "shared.attachments.maxBytes");
 mustSharedFail("shared.attachments.maxImages 大于 max", (d) => { d.shared.attachments.maxImages = 9; }, "maxImages 不得大于 max");
 mustSharedFail("shared.search.backfill.debounceMs 负数", (d) => { d.shared.search.backfill.debounceMs = -1; }, "debounceMs");
+mustSharedFail("shared.sessionSearch.scopes 重复", (d) => { d.shared.sessionSearch.scopes.push("id"); }, "shared.sessionSearch.scopes");
 mustSharedFail("shared.sessionSearch.minQuery 越界", (d) => { d.shared.sessionSearch.minQuery = 0; }, "shared.sessionSearch.minQuery");
 mustSharedFail("shared.sessionSearch.maxQuery 小于 minQuery", (d) => { d.shared.sessionSearch.maxQuery = 1; }, "maxQuery 不得小于 minQuery");
 mustSharedFail("shared.sessionSearch.limitMax 小于 limit", (d) => { d.shared.sessionSearch.limitMax = 10; }, "limitMax 不得小于 limit");

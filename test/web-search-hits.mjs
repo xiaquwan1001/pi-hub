@@ -16,6 +16,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { SHARED } from "../packages/web/protocol.generated.js";
+import { sessionResumeInfoText } from "../packages/web/model-format.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB = path.resolve(HERE, "..");
@@ -42,8 +43,8 @@ check(
     mod.SEARCH_ADVANCED_DEBOUNCE_MS >= 250,
 );
 check(
-  "scope 白名单规范序 = title,text,thinking,tool；默认 = title,text",
-  JSON.stringify(mod.SEARCH_SCOPES) === JSON.stringify(["title", "text", "thinking", "tool"]) &&
+  "scope 白名单规范序 = title,text,id,thinking,tool；默认 = title,text",
+  mod.SEARCH_SCOPES === SHARED.sessionSearch.scopes && mod.SEARCH_SCOPES.join() === "title,text,id,thinking,tool" &&
     JSON.stringify(mod.DEFAULT_SEARCH_SCOPES) === JSON.stringify(["title", "text"]),
 );
 check(
@@ -62,6 +63,26 @@ check(
 );
 
 // ---------- 搜索词 / 查询串 ----------
+{
+  const id = "e01122aa-78a5-4079-b545-112233445566";
+  const index = sessionResumeInfoText({ id, title: "整合工作区和搜索体验" });
+  const defaults = mod.DEFAULT_SEARCH_SCOPES;
+  const inputs = [id, "  " + id.toUpperCase(), "pi --session " + id, index, index.replace("\n", ""), index.replace("\n", "\r\n")];
+  check("整段恢复索引仅提交 UUID（含单行输入框折叠换行）；换词恢复原范围", inputs.every((raw) => {
+    const input = mod.advancedSearchInput(raw, defaults);
+    const result = new URLSearchParams(mod.sessionsSearchQuery({ q: input.query, scopes: input.scopes }));
+    return result.get("q")?.toLowerCase() === id && result.get("scope") === "id" &&
+      mod.advancedSearchInput("正文", input.scopes, input.previousScopes).scopes === defaults;
+  }));
+  const ordinary = ["see " + id, "pi --session abc", id + "x", "pi --session " + id + " --extra", id + " " + id];
+  check("普通正文、错误格式和多 ID 不被截取，非默认范围仍可查 UUID 引用",
+    ordinary.every((raw) => mod.advancedSearchInput(raw, defaults).query === raw &&
+      mod.advancedSearchInput(raw, defaults).scopes === defaults) &&
+    mod.advancedSearchInput(id, ["text"]).scopes.join() === "text");
+  check("勾选 ID 可查片段；与标题组合按规范序编码",
+    mod.advancedSearchInput("22aa", ["id"]).scopes.join() === "id" &&
+    mod.searchScopeParam(["id", "title", "id"]) === "title,id");
+}
 check(
   "checkSearchQuery：空/too-short/合法/control/too-long",
   mod.checkSearchQuery("   ").problem === "empty" &&
@@ -258,12 +279,17 @@ check(
     drawer.includes("appendHighlightedText(cwd, groupName, needle)"),
 );
 check(
+  "DOM 接线：输入先识别会话索引，再同步范围并调度搜索",
+  /advancedSearchInput\(value, view.scopes, view.previousScopes\)[\s\S]{0,120}syncScopeInputs\(\);\s*scheduleSearch\(\);/.test(advanced),
+);
+check(
   "HTML：搜索区有「高级」入口，弹层含输入框/scope 表单（默认 title+text 勾选）",
   html.includes('id="btn-search-advanced"') &&
     html.includes('id="search-advanced-modal"') &&
     html.includes('role="dialog" aria-modal="true" aria-labelledby="search-advanced-title" hidden') &&
     html.includes('data-scope="title" checked') &&
     html.includes('data-scope="text" checked') &&
+    html.includes('data-scope="id" />') &&
     html.includes('data-scope="thinking" />') &&
     html.includes('data-scope="tool" />'),
 );
@@ -276,6 +302,7 @@ const requiredKeys = [
   "searchAdvanced.scopeLegend",
   "searchAdvanced.scope.title",
   "searchAdvanced.scope.text",
+  "searchAdvanced.scope.id",
   "searchAdvanced.scope.thinking",
   "searchAdvanced.scope.tool",
   "searchAdvanced.loadMore",

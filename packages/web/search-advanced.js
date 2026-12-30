@@ -16,6 +16,7 @@ import {
   SEARCH_ADVANCED_LIMIT,
   SEARCH_QUERY_MAX,
   SEARCH_QUERY_MIN,
+  advancedSearchInput,
   checkSearchQuery,
   mergeSearchHits,
   normalizeSearchResponse,
@@ -35,6 +36,7 @@ const view = {
   query: "",
   lastQuery: "",
   scopes: [...DEFAULT_SEARCH_SCOPES],
+  previousScopes: null,
   hits: [],
   total: 0,
   truncated: false,
@@ -56,12 +58,6 @@ function scopeInputs() {
   const host = $("search-advanced-scopes");
   if (!host) return [];
   return [...host.querySelectorAll('input[type="checkbox"][data-scope]')];
-}
-
-function readScopesFromInputs() {
-  return scopeInputs()
-    .filter((input) => input.checked)
-    .map((input) => input.dataset.scope);
 }
 
 function syncScopeInputs() {
@@ -301,6 +297,7 @@ function onScopeChange(event) {
   if (!target || target.type !== "checkbox" || !target.dataset?.scope) return;
   const next = toggleSearchScope(view.scopes, target.dataset.scope, Boolean(target.checked));
   view.scopes = next;
+  view.previousScopes = null;
   syncScopeInputs();
   scheduleSearch();
 }
@@ -320,7 +317,10 @@ export function bindSearchAdvanced() {
   });
   const input = $("search-advanced-input");
   input?.addEventListener("input", (event) => {
-    view.query = event.target.value;
+    const value = event.target.value;
+    Object.assign(view, advancedSearchInput(value, view.scopes, view.previousScopes));
+    if (view.query !== value) event.target.value = view.query;
+    syncScopeInputs();
     scheduleSearch();
   });
   $("search-advanced-scopes")?.addEventListener("change", onScopeChange);

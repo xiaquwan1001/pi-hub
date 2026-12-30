@@ -20,7 +20,7 @@ import {
   readToken,
 } from "./config.mjs";
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
-import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchSessions } from "./session-search.mjs";
+import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchNeedsBody, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
@@ -3494,7 +3494,7 @@ export function createHubServer({
         }
         const scope = parseSearchScope(url.searchParams.get("scope"));
         if (!scope) {
-          throw new HttpError(400, "scope must be comma-separated tokens from title,text,thinking,tool", "invalid_q");
+          throw new HttpError(400, `scope must be comma-separated tokens from ${SESSION_SEARCH.scopes.join(",")}`, "invalid_q");
         }
         const limitParam = url.searchParams.get("limit");
         let limit = SESSION_SEARCH.limit;
@@ -3527,8 +3527,10 @@ export function createHubServer({
               liveLiveness: (snap, obj) => livenessFor(snap, obj),
             });
             const filesById = new Map();
-            for (const entry of listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
-              if (!filesById.has(entry.id)) filesById.set(entry.id, entry);
+            if (searchNeedsBody(scope)) {
+              for (const entry of listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
+                if (!filesById.has(entry.id)) filesById.set(entry.id, entry);
+              }
             }
             return searchSessions({ rows: page.sessions, filesById, needle, scope, limit, cursor });
           });

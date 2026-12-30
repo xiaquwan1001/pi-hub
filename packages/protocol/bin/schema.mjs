@@ -109,6 +109,7 @@ const SHARED_SECTION_KEYS = Object.freeze({
   search: Object.freeze(["backfill"]),
   workspace: Object.freeze(["tierDays"]),
   sessionSearch: Object.freeze([
+    "scopes",
     "minQuery",
     "maxQuery",
     "limit",
@@ -198,6 +199,11 @@ export function validateSharedConstants(doc) {
   }
   const sessionSearch = section("sessionSearch");
   if (sessionSearch) {
+    const { scopes } = sessionSearch;
+    if (!Array.isArray(scopes) || !scopes.length || new Set(scopes).size !== scopes.length ||
+        !scopes.every((s) => typeof s === "string" && /^[a-z]+$/.test(s))) {
+      problems.push("契约 shared.sessionSearch.scopes 必须是非空、无重复的小写 token 列表");
+    }
     for (const key of [
       ["minQuery", 1],
       ["maxQuery", 1],

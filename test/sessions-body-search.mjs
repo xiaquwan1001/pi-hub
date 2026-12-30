@@ -52,6 +52,8 @@ console.log("--- pure unit ---");
   check("normalizeSearchQuery：trim+小写、2..200 码点、禁控制字符/换行", normalizeSearchQuery("  DeEp ") === "deep" && normalizeSearchQuery("a") === null && normalizeSearchQuery(" a ") === null && normalizeSearchQuery("a\nb") === null && normalizeSearchQuery("a\u0000b") === null && normalizeSearchQuery("a".repeat(200)) !== null && normalizeSearchQuery("a".repeat(201)) === null, String(normalizeSearchQuery("  DeEp ")));
   check("normalizeSearchQuery：中文两字合法", normalizeSearchQuery(" 搜索 ") === "搜索");
   check("parseSearchScope：缺省 title,text；合法白名单归一排序；空/重复/未知非法", JSON.stringify(parseSearchScope(null)) === JSON.stringify(["title", "text"]) && JSON.stringify(parseSearchScope("text,title")) === JSON.stringify(["title", "text"]) && parseSearchScope("") === null && parseSearchScope(" , ") === null && parseSearchScope("text,text") === null && parseSearchScope("text,bogus") === null && parseSearchScope("title,") === null);
+  check("parseSearchScope：id 可单独、组合，拒绝重复", parseSearchScope("id")?.join() === "id" &&
+    parseSearchScope("tool,id,title")?.join() === "title,id,tool" && parseSearchScope("id,id") === null);
   const encoded = encodeSearchCursor({ u: 123, i: "abc" });
   check("search cursor 编解码往返；坏游标 null", JSON.stringify(decodeSearchCursor(encoded)) === JSON.stringify({ u: 123, i: "abc" }) && decodeSearchCursor("not-base64-json") === null && decodeSearchCursor(Buffer.from("{}").toString("base64url")) === null && decodeSearchCursor(Buffer.from(JSON.stringify({ u: "x", i: "y" })).toString("base64url")) === null);
   check("常量与契约默认口径：64MB/256 LRU、2..200、limit 20/50、片段 40/140/3、200 文件/32MB/64MB/30 每分钟", SESSION_SEARCH.minQuery === 2 && SESSION_SEARCH.maxQuery === 200 && SESSION_SEARCH.limit === 20 && SESSION_SEARCH.limitMax === 50 && SESSION_SEARCH.snippetRadius === 40 && SESSION_SEARCH.snippetMax === 140 && SESSION_SEARCH.maxSnippets === 3 && SESSION_SEARCH.maxFilesPerRequest === 200 && SESSION_SEARCH.maxBytesPerRequest === 32 * 1024 * 1024 && SESSION_SEARCH.maxFileBytes === 64 * 1024 * 1024 && SESSION_SEARCH.ratePerMinute === 30 && SEARCH_CACHE_MAX_BYTES === 64 * 1024 * 1024);
@@ -91,6 +93,15 @@ console.log("--- pure unit ---");
   check("searchSessions：limit 截断返回 truncated + nextCursor，total=本页命中数", p3.hits.length === 2 && p3.truncated === true && p3.total === 2 && p3.nextCursor !== null, JSON.stringify({ n: p3.hits.length, t: p3.truncated, total: p3.total }));
   const pTitle = await searchSessions({ rows: fakeRows, filesById: fakeFiles, needle: "token", scope: ["title"], limit: 20, loadSegments: async () => { throw new Error("title-only 不该读正文"); } });
   check("searchSessions：scope=title 不读文件（filesScanned=0、不调 loader）", pTitle.budget.filesScanned === 0 && pTitle.budget.bytesRead === 0);
+
+  const byId = await searchSessions({
+    rows: [mkRow("bb-11", 1), mkRow("aa-22", 2)], needle: "bb", scope: ["id", "text"],
+    filesById: { "bb-11": { file: "first" }, "aa-22": { file: "second" } },
+    loadSegments: async () => [{ entryId: "e1", role: "user", blockType: "text", text: "bb" }],
+  });
+  check("混合范围：ID 优先于正文引用，同一会话不重复、不产生跳转锚点",
+    byId.hits.map((h) => h.bestRole).join() === "id,user" && byId.hits[0].matches.length === 1 &&
+    byId.hits[0].matches[0].entryId === null);
 
   // 全局单飞：同 key 复用同一 Promise；不同 key 429；完成后解除
   let calls = 0;
@@ -141,6 +152,11 @@ const add = (key, def) => {
   meta(def.id, def.mtimeMs);
 };
 
+const lookupId = "e01122aa-78a5-4079-b545-112233445566";
+add(lookupId, {
+  id: lookupId, name: "Lookup fixture", cwd: path.join(WORK, "ws1"), mtimeMs: BASE + 2,
+  records: [msg("id1", "user", [{ type: "text", text: "ordinary message" }])],
+});
 add("s-title-only", {
   id: "s-title-only",
   name: "Alpha Project",
@@ -348,6 +364,31 @@ const hitIds = (body) => (body.hits ?? []).map((h) => h.sessionId);
 const qs = (params) => new URLSearchParams(params).toString();
 
 try {
+  // ID 来自会话行，而非消息 entryId、正文或首条摘要。
+  {
+    const result = await search(qs({ q: "AA-78A5", scope: "id" }));
+    const hit = result.body.hits?.[0];
+    const match = hit?.matches?.[0];
+    check("scope=id：大小写不敏感子串、高亮原 ID、不伪造消息锚点", result.status === 200 &&
+      result.body.total === 1 && hit?.sessionId === lookupId && hit.bestRole === "id" && hit.hitCount === 1 &&
+      match?.role === "id" && match.blockType === "id" && match.snippet === lookupId &&
+      match.matchStart === 6 && match.matchLen === 7 && match.entryId === null &&
+      match.turnIndex === null && match.messageIndex === null, JSON.stringify(hit));
+    const large = await search(qs({ q: "s-large", scope: "id,title" }));
+    check("id,title 可命中超大文件，不计入正文扫描或跳过预算", hitIds(large.body).join() === "s-large" &&
+      Object.values(large.body.budget).every((n) => n === 0));
+    for (const q of ["s-empty", "s-stale", "s-nested", "id1", "deepneedle"]) {
+      const absent = await search(qs({ q, scope: "id" }));
+      check("ID 搜索排除无效、嵌套会话与非会话 ID：" + q, absent.status === 200 && absent.body.total === 0);
+    }
+    const other = await search(qs({ q: lookupId, scope: "id", cwd: path.join(WORK, "ws2") }));
+    const normal = await search(qs({ q: lookupId }));
+    const list = await get("/v1/sessions?" + qs({ q: lookupId }));
+    check("ID 搜索尊重 cwd；默认范围和列表搜索不扩大", other.body.total === 0 && normal.body.total === 0 && list.body.sessions.length === 0);
+    const first = await search(qs({ q: "sort-user-", scope: "id", limit: 2 }));
+    const second = await search(qs({ q: "sort-user-", scope: "id", limit: 2, cursor: first.body.nextCursor }));
+    check("ID 分页同时间按 ID 续翻不重不漏", [first.body, second.body].flatMap(hitIds).join() === "sort-user-new,sort-user-a,sort-user-b");
+  }
   // ---------- 1) 阳性：正文深段、user/assistant、scope=thinking/tool/title ----------
   console.log("--- positive ---");
   {
@@ -631,6 +672,9 @@ console.log("PROBE-OK " + kind);
       });
     }
     invalidateSessionScan();
+    const exact = await search(qs({ q: lookupId, scope: "id" }));
+    check("完整 ID 直达 200 文件窗口之外的旧会话，正文预算为零", hitIds(exact.body).join() === lookupId &&
+      exact.body.truncated === false && exact.body.nextCursor === null && exact.body.budget.filesScanned === 0);
     const page1 = await search(qs({ q: "budgetneedle" }), { auth: "primary" });
     check("预算：200 文件触顶 ⇒ truncated:true + nextCursor；budget.filesScanned=200", page1.status === 200 && page1.body.truncated === true && typeof page1.body.nextCursor === "string" && page1.body.budget.filesScanned === 200 && page1.body.hits.length === 0, JSON.stringify({ budget: page1.body.budget, truncated: page1.body.truncated, hits: page1.body.hits.length }));
     check("预算：truncated 时 total 是下界（0 ≤ 真实命中数 1，不得谎报全量）", page1.body.total === 0, `total=${page1.body.total}`);

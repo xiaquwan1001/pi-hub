@@ -27,6 +27,7 @@
       ]
     },
     "sessionSearch": {
+      "scopes": ["title", "text", "id", "thinking", "tool"],
       "minQuery": 2,
       "maxQuery": 200,
       "limit": 20,
@@ -2475,7 +2476,7 @@
         "web"
       ],
       "status": "stable",
-      "summary": "会话正文搜索（只增端点，protocolVersion 仍 1；不改 /v1/sessions?q=）：q 大小写不敏感子串（整串，不拆词/正则/模糊），trim 后 2..200 字、禁控制字符/换行（非法 400 invalid_q）；scope 逗号分隔白名单 title,text,thinking,tool，缺省 title,text（空/重复/未知 token 400 invalid_q）：title=会话名+剥附件尾注的首条用户摘要+工作区路径（与 /v1/sessions?q= 同口径，cwdExists:false 不算）；text=user+assistant 正文（默认含；附件尾注剥离、【pi:…】系统通知不算正文）；thinking=assistant thinking；tool=toolResult 文本+toolCall 参数/工具名（后两者默认关，仅 scope 显式含才搜）；只搜活动路径（旁支不算）、不搜 subagent 嵌套目录；空会话不命中；limit 默认 20/上限 50（越界夹到 50，非正整数 400 invalid_limit）；cursor 为 base64url({u,i}) 不透明游标（updatedAt 倒序/id 升序严格续翻，坏游标 400 invalid_before）；cwd 按 POSIX 归一化精确相等过滤；每身份 30 次/分（超限 429 rate_limited + Retry-After），全局单飞 1 个正文搜索（同查询复用，异查询 429）；每请求受 200 文件/32MB 字节预算约束，触顶 truncated:true + nextCursor 且 total 只是本次窗口命中的会话数（下界，客户端不得当全量计数）；单文件 >64MB 跳过并计入 budget.skippedLarge；每会话最多 3 条片段（超出 truncated:true）；排序 bestRole(user>assistant>toolResult>title)→updatedAt 倒序→sessionId 升序；响应片段 matchStart/matchLen 为相对 snippet 的高亮偏移；仅服务端内存 LRU、不落盘不写浏览器存储",
+      "summary": "会话正文搜索（只增端点，protocolVersion 仍 1；不改 /v1/sessions?q=）：q 大小写不敏感子串（整串，不拆词/正则/模糊），trim 后 2..200 字、禁控制字符/换行（非法 400 invalid_q）；scope 逗号分隔白名单 title,text,id,thinking,tool，缺省 title,text（空/重复/未知 token 400 invalid_q）：id=会话 ID 子串（不区分大小写；同会话优先只返回 ID 片段，role/blockType=id，entryId/turnIndex/messageIndex=null；只查 id 或 id,title 不扫正文）；title=会话名+剥附件尾注的首条用户摘要+工作区路径（与 /v1/sessions?q= 同口径，cwdExists:false 不算）；text=user+assistant 正文（默认含；附件尾注剥离、【pi:…】系统通知不算正文）；thinking=assistant thinking；tool=toolResult 文本+toolCall 参数/工具名（后两者默认关，仅 scope 显式含才搜）；只搜活动路径（旁支不算）、不搜 subagent 嵌套目录；空会话不命中；limit 默认 20/上限 50（越界夹到 50，非正整数 400 invalid_limit）；cursor 为 base64url({u,i}) 不透明游标（updatedAt 倒序/id 升序严格续翻，坏游标 400 invalid_before）；cwd 按 POSIX 归一化精确相等过滤；每身份 30 次/分（超限 429 rate_limited + Retry-After），全局单飞 1 个正文搜索（同查询复用，异查询 429）；每请求受 200 文件/32MB 字节预算约束，触顶 truncated:true + nextCursor 且 total 只是本次窗口命中的会话数（下界，客户端不得当全量计数）；单文件 >64MB 跳过并计入 budget.skippedLarge；每会话最多 3 条片段（超出 truncated:true）；窗口内排序 bestRole(id>user>assistant>toolResult>title)→updatedAt 倒序→sessionId 升序；响应片段 matchStart/matchLen 为相对 snippet 的高亮偏移；仅服务端内存 LRU、不落盘不写浏览器存储",
       "request": {
         "fields": [
           {

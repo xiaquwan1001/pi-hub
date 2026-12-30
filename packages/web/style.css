@@ -6315,6 +6315,13 @@ html.pihub-shell .msg textarea {
   outline: none;
 }
 
+/* 旧 WebView 会按未截断的 cwd 撑宽按钮里的 flex 行，让日期滚出面板。 */
+.advanced-search-hit-top,
+.advanced-search-hit-snippets {
+  width: 100%;
+  min-width: 0;
+}
+
 .advanced-search-hit-top {
   display: flex;
   align-items: baseline;
