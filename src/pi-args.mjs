@@ -24,7 +24,7 @@ export const HUB_TREE_EXTENSION = fileURLToPath(new URL("../extensions/hub-tree.
  *   该自动补充服从宿主有效配置：`settings.json` 里同包被 `extensions` 过滤器排除时不再补回；
  *   未登记包暂留原兼容补充，已登记且允许的包保持既有补充与顺序（D29 / P2）。
  *   用户在生效配置中明确指定的路径（`PI_HUB_EXTENSIONS` 显式模式）不受此过滤影响。
- * - `explicit`（`PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义），
+ * - `explicit`（`PI_HUB_EXTENSIONS` 用平台路径分隔符串接，POSIX `:` / Windows `;`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义），
  *   末尾仍追加 hub 自带的会话树扩展（`/tree <entryId>` 的 `/hub-rewind` 通道）。
  * - `none`（`PI_HUB_EXTENSIONS=off` / `none` / 空串）：只传 `--no-extensions`，不加载任何扩展（旧行为一行回退）。
  *
@@ -82,7 +82,7 @@ export function extensionPlan({ session = null, cwd = null, env = process.env } 
   if (mode === "none") return { mode, extensions: [], hubExtensions: false };
   if (mode === "explicit") {
     const configured = String(env.PI_HUB_EXTENSIONS ?? "")
-      .split(":")
+      .split(path.delimiter)
       .map((s) => s.trim())
       .filter(Boolean);
     const extensions = appendHub(configured);

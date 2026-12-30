@@ -44,7 +44,7 @@ try {
     ["a", "off", "all", [HUB_TREE]],
     ["b", U, "all", [HUB_TREE]],
     ["p", P, undefined, [P, HUB_TREE]],
-    ["r", [P, P, HUB_TREE, HUB_TREE].join(":"), undefined, [P, P, HUB_TREE, HUB_TREE]],
+    ["r", [P, P, HUB_TREE, HUB_TREE].join(path.delimiter), undefined, [P, P, HUB_TREE, HUB_TREE]],
   ]) {
     if (env === undefined) delete process.env.PI_HUB_EXTENSIONS;
     else process.env.PI_HUB_EXTENSIONS = env;
@@ -163,7 +163,7 @@ try {
   }
 
   // ---------- 显式路径：白名单语义不变 ----------
-  process.env.PI_HUB_EXTENSIONS = "/tmp/a.ts:/tmp/b.ts";
+  process.env.PI_HUB_EXTENSIONS = ["/tmp/a.ts", "/tmp/b.ts"].join(path.delimiter);
   {
     const args = piArgs({});
     check("显式路径 mode = explicit", extensionsMode() === "explicit", extensionsMode());
@@ -183,7 +183,7 @@ try {
       args.join(" "),
     );
     // 显式列表里已经写了 hub-tree 时不重复追加（同一条 -e 两次只会让 pi 重复加载）
-    process.env.PI_HUB_EXTENSIONS = `/only/one.ts:${HUB_TREE}`;
+    process.env.PI_HUB_EXTENSIONS = ["/only/one.ts", HUB_TREE].join(path.delimiter);
     check(
       "显式列表已含 hub 会话树扩展 ⇒ 不重复追加",
       JSON.stringify(piArgs({})) === JSON.stringify(["--mode", "rpc", "--no-extensions", "-e", "/only/one.ts", "-e", HUB_TREE]),

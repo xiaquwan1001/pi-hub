@@ -286,7 +286,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_TRUST_FORWARDED_FOR` | off | 反代后面置 `1`：对端在 `PI_HUB_PROXY_CIDRS` 内时用 `x-forwarded-for` **最右一跳**当限速/审计 IP |
 | `PI_HUB_MAX_LIVE` / `PI_HUB_IDLE_MS` | `0`（不限） / `600000` | 存活会话上限的部署种子（每个 pi 子进程 RSS ~200–300 MB；`settings.maxLive` 优先）/ 空闲多久杀子进程（会话文件保留） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
-| `PI_HUB_EXTENSIONS` | 空 = 允许 pi 发现的全部扩展 | `off`/`none` = `--no-extensions`；冒号分隔路径 = 显式 `-e` 白名单（真源 `src/pi-args.mjs`） |
+| `PI_HUB_EXTENSIONS` | 空 = 允许 pi 发现的全部扩展 | `off`/`none` = `--no-extensions`；平台路径分隔符串接路径（POSIX `:` / Windows `;`） = 显式 `-e` 白名单（真源 `src/pi-args.mjs`） |
 | `PI_HUB_ATTACH` | on | `off` = 关掉 attach 模式（退回「两个写者」，只排障用） |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径；默认只验设备 token 的 `sha256`） |
 | `PI_HUB_ALLOW_SELF_UPDATE` / `PI_HUB_RESUME_AFTER_RESTART` | 关 / 关（T5 冻结） | `1` = 显式打开自更新 / 重启后续接（对应 `settings.*` 优先） |
@@ -320,7 +320,7 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 ## 插件 / attach / 单写者（各一段，细节见 docs）
 
 - **插件加载**：hub 拉 `pi --mode rpc` 的默认口径是**允许加载插件**（不传 `--no-extensions`），手机上触发的会话因此能用扩展注册的 slash
-  命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，冒号分隔路径 = 显式 `-e` 白名单；默认模式仍会把
+  命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，平台路径分隔符串接路径 = 显式 `-e` 白名单；默认模式仍会把
   `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）；该**自动补充**服从宿主生效的 `settings.json#packages`
   过滤器（同包被 `extensions` 排除时不补回，未登记包暂留兼容补充，已登记且允许的保持既有顺序）。过滤器按宿主语义匹配：普通模式保留 `./` 前缀
   （`./index.ts` 不匹配入口 `index.ts`，与宿主 `normalizePath`/`minimatch` 一致），`+`/`-` 精确模式先剥一个前导 `./`（宿主 `normalizeExactPattern`）。
