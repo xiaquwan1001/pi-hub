@@ -77,8 +77,41 @@ try {
     const plan = extensionPlan({});
     check(label, plan.mode === "all" && JSON.stringify(plan.extensions) === JSON.stringify(expectedPaths), JSON.stringify(plan.extensions));
   }
+  // 项目级 .pi/settings.json：piArgs 只有拿到 spawn cwd 才能复制宿主的项目包过滤。
+  const project = path.join(agent, "project");
+  const projectSettings = path.join(project, ".pi", "settings.json");
+  fs.mkdirSync(path.dirname(projectSettings), { recursive: true });
   configure({ packages: [{ source, extensions: [] }] });
-  process.env.PI_HUB_EXTENSIONS = "off";
+  fs.writeFileSync(projectSettings, JSON.stringify({ packages: [{ source, extensions: ["index.ts"] }] }));
+  check(
+    "项目级 packages 允许项覆盖全局排除项（cwd 传入）",
+    JSON.stringify(extensionPlan({ cwd: project }).extensions) === JSON.stringify([P, HUB_TREE]),
+    JSON.stringify(extensionPlan({ cwd: project }).extensions),
+  );
+  fs.writeFileSync(projectSettings, JSON.stringify({ packages: [{ source, extensions: [] }] }));
+  configure({ packages: [source] });
+  check(
+    "项目级 packages 排除项覆盖全局允许项（cwd 传入）",
+    JSON.stringify(extensionPlan({ cwd: project }).extensions) === JSON.stringify([HUB_TREE]),
+    JSON.stringify(extensionPlan({ cwd: project }).extensions),
+  );
+  fs.writeFileSync(projectSettings, JSON.stringify({ packages: [{ source, autoload: false, extensions: ["!index.ts"] }] }));
+  configure({ packages: [source] });
+  check(
+    "项目 autoload:false 过滤 delta 排除全局已登记入口",
+    JSON.stringify(extensionPlan({ cwd: project }).extensions) === JSON.stringify([HUB_TREE]),
+    JSON.stringify(extensionPlan({ cwd: project }).extensions),
+  );
+  fs.writeFileSync(projectSettings, JSON.stringify({ packages: [{ source, autoload: false, extensions: ["+index.ts"] }] }));
+  configure({ packages: [{ source, extensions: [] }] });
+  check(
+    "项目 autoload:false delta 可按宿主规则强制打开全局排除入口",
+    JSON.stringify(extensionPlan({ cwd: project }).extensions) === JSON.stringify([P, HUB_TREE]),
+    JSON.stringify(extensionPlan({ cwd: project }).extensions),
+  );
+  fs.rmSync(project, { recursive: true, force: true });
+  configure({ packages: [{ source, extensions: [] }] });
+
   check("会话 all 优先于全局关闭，但仍服从包排除",
     JSON.stringify(extensionPlan({ session: "all" }).extensions) === JSON.stringify([HUB_TREE]));
   check("会话 none 优先于全局，保留 hub 扩展且不带被排除 P",

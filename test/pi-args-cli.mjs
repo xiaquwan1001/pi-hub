@@ -65,9 +65,9 @@ if (selftest) {
     return ok ? 0 : 1;
   };
   const anchor = {
-    candidates: '    ].filter((p) => existsFile(p) && (p === HUB_TREE_EXTENSION || autoPackageAllowed(p)));',
-    allow: '    return packageFilterAllows(extensionPath, packageRoot, filter);',
-    register: '    if (filter === undefined) return true;',
+    candidates: '    ].filter((p) => existsFile(p) && (p === HUB_TREE_EXTENSION || autoPackageAllowed(p, cwd)));',
+    allow: '  return filter === undefined ? true : packageFilterAllows(extensionPath, packageRoot, filter);',
+    register: '  return filter === undefined ? true : packageFilterAllows(extensionPath, packageRoot, filter);',
     explicit: '    const extensions = appendHub(configured);',
     sessionAll: '  if (session === "all") {',
     sessionNone: '    return { mode: "none", extensions: hubExtensions, hubExtensions: loadsHubExtensions(hubExtensions) };',
@@ -219,8 +219,8 @@ function check(implementation, layout, mode, force, fault) {
   const [kind, paths, symbol] = expected(layout, mode);
   const factories = symbol.slice(0, -2).replace(".", ""), h = Number(symbol.at(-2)), outcome = symbol.at(-1);
   const label = `${layout}/${mode}/${force ? "target" : "default"}`;
-  const plan = implementation.extensionPlan({ session });
-  const args = implementation.piArgs({ extensions: session, sessionId: session ? sid : null, noSession: !session, model: force ? target : null });
+  const plan = implementation.extensionPlan({ session, cwd: work });
+  const args = implementation.piArgs({ cwd: work, extensions: session, sessionId: session ? sid : null, noSession: !session, model: force ? target : null });
   if (fault === "duplicate") put(join(agent, "extensions/extra.ts"), extension("P", false));
   const r = run([...args, ...offline], { NODE_V8_COVERAGE: coverage, ...(global === undefined ? {} : { PI_HUB_EXTENSIONS: global }) });
   const messages = r.stdout.trim().split("\n").filter(Boolean).map((s) => JSON.parse(s));
