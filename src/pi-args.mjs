@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_DIR, PI_BIN } from "./config.mjs";
@@ -20,6 +21,9 @@ export const HUB_TREE_EXTENSION = fileURLToPath(new URL("../extensions/hub-tree.
  * 三种模式（`extensionsMode()`）：
  * - `all`（默认）：不加 `--no-extensions`；`extensionPaths()` 命中的显式 `-e` 仍作为补充列表
  *   （`better-custom-provider` 注册本机自定义 provider，缺了 `--model custom.*` 会报 Model not found）。
+ *   该自动补充服从宿主有效配置：`settings.json` 里同包被 `extensions` 过滤器排除时不再补回；
+ *   未登记包暂留原兼容补充，已登记且允许的包保持既有补充与顺序（D29 / P2）。
+ *   用户在生效配置中明确指定的路径（`PI_HUB_EXTENSIONS` 显式模式）不受此过滤影响。
  * - `explicit`（`PI_HUB_EXTENSIONS=/path/a.ts:/path/b.ts`）：`--no-extensions` + 每个路径一个 `-e`（旧白名单语义），
  *   末尾仍追加 hub 自带的会话树扩展（`/tree <entryId>` 的 `/hub-rewind` 通道）。
  * - `none`（`PI_HUB_EXTENSIONS=off` / `none` / 空串）：只传 `--no-extensions`，不加载任何扩展（旧行为一行回退）。
@@ -59,7 +63,7 @@ export function extensionPlan({ session = null, env = process.env } = {}) {
     [
       path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
       HUB_TREE_EXTENSION,
-    ].filter(existsFile);
+    ].filter((p) => existsFile(p) && (p === HUB_TREE_EXTENSION || autoPackageAllowed(p)));
 
   if (session === "none") {
     return { mode: "none", extensions: hubExtensions, hubExtensions: loadsHubExtensions(hubExtensions) };
@@ -101,6 +105,179 @@ export function extensionPaths(env = process.env) {
 function existsFile(p) {
   try {
     return fs.existsSync(p);
+  } catch {
+    return false;
+  }
+}
+
+const AUTO_PACKAGE_NAME = "better-custom-provider";
+
+/**
+ * Hub 自动补充的 npm 包扩展是否被宿主有效配置排除（D29 / P2）。
+ *
+ * 只看宿主生效的全局 `settings.json#packages`：
+ * - 同包未登记 ⇒ 暂留兼容补充（P2「未登记包暂留兼容」）；
+ * - 同包已登记为字符串/对象但未给 `extensions` 过滤 ⇒ 允许，保持既有补充与顺序；
+ * - 同包登记的对象给了 `extensions` 过滤 ⇒ 按宿主资源过滤语义判断该入口是否启用
+ *   （`[]` 关闭全部；普通模式包含、`!` 排除、`+` 强制包含、`-` 强制排除）。
+ * 文件缺失/配置不可读或格式异常时退回原兼容行为，不影响启动。
+ * 项目级 `.pi/settings.json` 目前拿不到 spawn cwd，不在本函数判断范围。
+ */
+function autoPackageAllowed(extensionPath) {
+  const packageRoot = path.dirname(extensionPath);
+  const settings = readHostSettings();
+  const entries = Array.isArray(settings?.packages) ? settings.packages : [];
+  for (const entry of entries) {
+    const source = typeof entry === "string" ? entry : entry?.source;
+    if (typeof source !== "string" || !packageSourceMatches(source, packageRoot)) continue;
+    const filter = typeof entry === "object" && entry !== null ? entry.extensions : undefined;
+    if (filter === undefined) return true;
+    return packageFilterAllows(extensionPath, packageRoot, filter);
+  }
+  return true;
+}
+
+function readHostSettings() {
+  try {
+    const raw = fs.readFileSync(path.join(AGENT_DIR, "settings.json"), "utf8");
+    return JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+}
+
+function packageSourceMatches(source, packageRoot) {
+  const text = source.trim();
+  if (text === `npm:${AUTO_PACKAGE_NAME}`) return true;
+  if (text.startsWith(`npm:${AUTO_PACKAGE_NAME}@`)) return true;
+  const isLocal = text.startsWith("/") || text.startsWith("./") || text.startsWith("../") || text.startsWith("~") || text.startsWith("file:");
+  if (!isLocal) return false;
+  try {
+    let p = text;
+    if (p.startsWith("file://")) p = fileURLToPath(p);
+    else if (p === "~") p = os.homedir();
+    else if (p.startsWith("~/")) p = path.join(os.homedir(), p.slice(2));
+    const resolved = path.resolve(AGENT_DIR, p);
+    return fs.realpathSync(resolved) === fs.realpathSync(packageRoot);
+  } catch {
+    return false;
+  }
+}
+
+function packageFilterAllows(extensionPath, packageRoot, filter) {
+  if (!Array.isArray(filter)) return true;
+  if (filter.length === 0) return false;
+  const allFiles = manifestExtensionFiles(packageRoot);
+  const target = allFiles.find((p) => samePath(p, extensionPath));
+  if (!target) return false;
+  const patterns = filter.filter((p) => typeof p === "string");
+  return applyPatterns(allFiles, patterns, packageRoot).has(target);
+}
+
+/** 宿主 collectManifestFiles("extensions") 的离线等价：manifest 条目经自身模式过滤后的入口列表。 */
+function manifestExtensionFiles(packageRoot) {
+  let manifest = null;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (pkg?.pi && Array.isArray(pkg.pi.extensions) && pkg.pi.extensions.every((e) => typeof e === "string")) {
+      manifest = pkg.pi.extensions;
+    }
+  } catch {
+    manifest = null;
+  }
+  if (manifest && manifest.length > 0) {
+    const entries = manifest.filter((e) => !isOverridePattern(e));
+    const allFiles = entries
+      .map((e) => path.resolve(packageRoot, e))
+      .filter((p) => existsFile(p));
+    const patterns = manifest.filter(isOverridePattern);
+    if (patterns.length === 0) return allFiles;
+    return allFiles.filter((p) => applyPatterns(allFiles, patterns, packageRoot).has(p));
+  }
+  const dir = path.join(packageRoot, "extensions");
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((d) => (d.isFile() || d.isSymbolicLink()) && /\.(ts|js)$/.test(d.name))
+      .map((d) => path.join(dir, d.name));
+  } catch {
+    return [];
+  }
+}
+
+function isOverridePattern(s) {
+  return s.startsWith("!") || s.startsWith("+") || s.startsWith("-");
+}
+
+function applyPatterns(allFiles, patterns, baseDir) {
+  const includes = [], excludes = [], forceIncludes = [], forceExcludes = [];
+  for (const p of patterns) {
+    if (p.startsWith("+")) forceIncludes.push(p.slice(1));
+    else if (p.startsWith("-")) forceExcludes.push(p.slice(1));
+    else if (p.startsWith("!")) excludes.push(p.slice(1));
+    else includes.push(p);
+  }
+  let result = includes.length === 0 ? [...allFiles] : allFiles.filter((f) => matchesAnyPattern(f, includes, baseDir));
+  if (excludes.length > 0) result = result.filter((f) => !matchesAnyPattern(f, excludes, baseDir));
+  if (forceIncludes.length > 0) {
+    for (const f of allFiles) {
+      if (!result.includes(f) && matchesAnyExactPattern(f, forceIncludes, baseDir)) result.push(f);
+    }
+  }
+  if (forceExcludes.length > 0) result = result.filter((f) => !matchesAnyExactPattern(f, forceExcludes, baseDir));
+  return new Set(result);
+}
+
+function matchesAnyPattern(filePath, patterns, baseDir) {
+  const rel = toPosix(path.relative(baseDir, filePath));
+  const name = path.basename(filePath);
+  const filePosix = toPosix(filePath);
+  return patterns.some((pattern) => {
+    const normalized = toPosix(path.normalize(pattern));
+    const re = globToRegExp(normalized);
+    return re.test(rel) || re.test(name) || re.test(filePosix);
+  });
+}
+
+function matchesAnyExactPattern(filePath, patterns, baseDir) {
+  const rel = toPosix(path.relative(baseDir, filePath));
+  const name = path.basename(filePath);
+  const filePosix = toPosix(filePath);
+  return patterns.some((pattern) => {
+    const normalized = toPosix(path.normalize(pattern));
+    return normalized === rel || normalized === name || normalized === filePosix;
+  });
+}
+
+function toPosix(p) {
+  return p.split(path.sep).join("/");
+}
+
+/** 最小 glob→RegExp：`**` 跨目录，`*`/`?` 不跨 `/`，方括号取字符集。 */
+function globToRegExp(pattern) {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") { out += ".*"; i += 1; }
+      else out += "[^/]*";
+    } else if (ch === "?") out += "[^/]";
+    else if (ch === "[") {
+      const end = pattern.indexOf("]", i + 1);
+      if (end === -1) out += "\\[";
+      else {
+        const body = pattern.slice(i + 1, end).replace(/\\/g, "\\\\");
+        out += `[${body.startsWith("!") ? "^" + body.slice(1) : body}]`;
+        i = end;
+      }
+    } else out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`${out}$`);
+}
+
+function samePath(a, b) {
+  if (toPosix(path.resolve(a)) === toPosix(path.resolve(b))) return true;
+  try {
+    return toPosix(fs.realpathSync(a)) === toPosix(fs.realpathSync(b));
   } catch {
     return false;
   }
