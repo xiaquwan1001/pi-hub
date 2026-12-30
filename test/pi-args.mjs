@@ -3,8 +3,9 @@
  * C3 自测：默认 args 不含 --no-extensions；PI_HUB_EXTENSIONS=off/none 回退旧行为
  * （--no-extensions 且无 -e）；显式路径 = --no-extensions + 每个路径一个 -e；
  * all/explicit 模式末尾都追加 hub 自带的会话树扩展（extensions/hub-tree.js），none 不追加。
- * 只读 env，不 spawn pi、不碰磁盘（默认探测路径只做 existsSync）。
+ * 使用临时 agent 根，不 spawn pi。真实宿主对照见 pi-args-cli.mjs。
  */
+import { tempDir } from "./_isolate.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -14,6 +15,8 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 };
 
+const agent = tempDir("agent");
+process.env.PI_CODING_AGENT_DIR = process.env.PI_HUB_AGENT_DIR = agent;
 const saved = process.env.PI_HUB_EXTENSIONS;
 const restore = () => {
   if (saved === undefined) delete process.env.PI_HUB_EXTENSIONS;
@@ -21,8 +24,60 @@ const restore = () => {
 };
 
 try {
-  const { HUB_TREE_EXTENSION, extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
+  const { HUB_TREE_EXTENSION, extensionPlan, extensionsMode, extensionPaths, piArgs } = await import("../src/pi-args.mjs");
   const HUB_TREE = HUB_TREE_EXTENSION;
+
+  // 同一包排除：自动补充与用户明示的路径是相反的预期。会话 all 不继承环境白名单。
+  const pkg = "better-custom-provider";
+  const source = `npm:${pkg}`;
+  const root = path.join(agent, "npm", "node_modules", pkg);
+  const P = path.join(root, "index.ts");
+  const U = path.join(agent, "extensions", "u.ts");
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(P, "// synthetic\n");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: pkg, pi: { extensions: ["./index.ts"] } }));
+  const settings = path.join(agent, "settings.json");
+  const configure = (value) => fs.writeFileSync(settings, typeof value === "string" ? value : JSON.stringify(value));
+  configure({ packages: [{ source, extensions: [] }] });
+  for (const [name, env, session, paths] of [
+    ["d", undefined, undefined, [HUB_TREE]],
+    ["a", "off", "all", [HUB_TREE]],
+    ["b", U, "all", [HUB_TREE]],
+    ["p", P, undefined, [P, HUB_TREE]],
+    ["r", [P, P, HUB_TREE, HUB_TREE].join(":"), undefined, [P, P, HUB_TREE, HUB_TREE]],
+  ]) {
+    if (env === undefined) delete process.env.PI_HUB_EXTENSIONS;
+    else process.env.PI_HUB_EXTENSIONS = env;
+    const explicit = name === "p" || name === "r";
+    const plan = extensionPlan({ session });
+    const args = ["--mode", "rpc", ...(explicit ? ["--no-extensions"] : []), ...paths.flatMap((p) => ["-e", p])];
+    check(`D/${name}：${explicit ? "用户路径保留次序" : "自动不补被排除的 P"}`,
+      plan.mode === (explicit ? "explicit" : "all") && plan.hubExtensions &&
+      JSON.stringify(plan.extensions) === JSON.stringify(paths) && JSON.stringify(piArgs({ extensions: session })) === JSON.stringify(args));
+  }
+
+  // 宿主有效配置：登记/过滤/未登记与异常配置的自动补充口径。
+  for (const [label, config, expectedPaths] of [
+    ["D 模式排除 !./index.ts", { packages: [{ source, extensions: ["!./index.ts"] }] }, [HUB_TREE]],
+    ["D 强制排除 -./index.ts", { packages: [{ source, extensions: ["-./index.ts"] }] }, [HUB_TREE]],
+    ["C 登记未过滤（字符串）", { packages: [source] }, [P, HUB_TREE]],
+    ["C 登记正模式包含入口", { packages: [{ source, extensions: ["./index.ts"] }] }, [P, HUB_TREE]],
+    ["E 显式路径登记", { extensions: [P] }, [P, HUB_TREE]],
+    ["B 未登记仍兼容补充", {}, [P, HUB_TREE]],
+    ["配置损坏退回兼容", "{not-json", [P, HUB_TREE]],
+  ]) {
+    configure(config);
+    delete process.env.PI_HUB_EXTENSIONS;
+    const plan = extensionPlan({});
+    check(label, plan.mode === "all" && JSON.stringify(plan.extensions) === JSON.stringify(expectedPaths), JSON.stringify(plan.extensions));
+  }
+  configure({ packages: [{ source, extensions: [] }] });
+  process.env.PI_HUB_EXTENSIONS = "off";
+  check("会话 all 优先于全局关闭，但仍服从包排除",
+    JSON.stringify(extensionPlan({ session: "all" }).extensions) === JSON.stringify([HUB_TREE]));
+  check("会话 none 优先于全局，保留 hub 扩展且不带被排除 P",
+    JSON.stringify(extensionPlan({ session: "none" }).extensions) === JSON.stringify([HUB_TREE]));
+  fs.unlinkSync(settings);
 
   // ---------- 默认：允许插件发现 ----------
   delete process.env.PI_HUB_EXTENSIONS;
