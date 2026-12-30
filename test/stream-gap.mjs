@@ -9,18 +9,18 @@
  *            `oldestSeq = ring.length ? ring[0].seq : latestSeq + 1`。
  *   触发时：先 `data: {"type":"gap",…}`（无 `id:`、不进 ring），**不回放** ring，
  *          再 `data: {"type":"live","since":latestSeq,…}` 作边界。
- *   不触发时：帧序列必须与改动前逐字节一致（id 帧逐条回放 + `: live` + data `live`）。
+ *   不触发时：按游标回放 id 帧。两条路径随后都发 `: live` + data `live` + `status` + `live_sessions`。
  *
  * 测法：起真实 hub 例（`createHubServer`）+ 假会话直接塞 registry（同 `test/sse-restore.mjs`），
  * 断言的是真实 HTTP 字节流；另对真实 `LiveSession` 断言 `replayWindow()`/`RING_MAX` 口径。
  * 不 spawn pi、不联网。
  */
-import os from "node:os";
-import path from "node:path";
-import fs from "node:fs";
+import { tempDir } from "./_isolate.mjs";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-stream-gap-"));
-process.env.PI_HUB_CONFIG_DIR = path.join(tmp, "config");
+process.env.PI_HUB_CONFIG_DIR = tempDir("config");
+process.env.PI_HUB_UPLOAD_DIR = tempDir("uploads");
+process.env.PI_CODING_AGENT_SESSION_DIR = tempDir("sessions");
+process.env.XDG_RUNTIME_DIR = tempDir("xdg");
 process.env.PI_HUB_MAX_LIVE = "4";
 delete process.env.PI_HUB_NO_AUTH;
 
@@ -101,8 +101,10 @@ const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}`;
 const auth = { authorization: `Bearer ${hub.token}` };
 
-/** 读 SSE 原始文本（到 N 帧或超时），返回按块解析后的 { blocks, raw }。 */
-async function readSse(sessionId, { since = 0, maxMs = 1200, want = 4 } = {}) {
+/** 读取一轮完整握手。before 是 live 边界前的回放 ID 列表或单个 gap。 */
+async function readSse(sessionId, since, before, maxMs = 1200) {
+  const expected = [...before, ": live", "live", "status", "live_sessions"];
+  const want = expected.length;
   const ac = new AbortController();
   const res = await fetch(`${base}/v1/sessions/${encodeURIComponent(sessionId)}/events?since=${since}`, {
     headers: auth,
@@ -111,23 +113,23 @@ async function readSse(sessionId, { since = 0, maxMs = 1200, want = 4 } = {}) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let raw = "";
-  const started = Date.now();
+  // 一次只保留一个未完成的 read；按完整帧计数，避免网络分块吞掉最后的快照。
+  const timer = setTimeout(() => ac.abort(), maxMs);
   try {
-    for (;;) {
-      if (raw.split("\n\n").filter((b) => b.trim()).length >= want) break;
-      if (Date.now() - started > maxMs) break;
-      const { value, done } = await Promise.race([
-        reader.read(),
-        new Promise((r) => setTimeout(() => r({ value: undefined, done: false }), 100)),
-      ]);
+    while (raw.split("\n\n").length - 1 < want) {
+      const { value, done } = await reader.read();
       if (done) break;
-      if (value) raw += decoder.decode(value, { stream: true });
+      raw += decoder.decode(value, { stream: true });
     }
+  } catch (error) {
+    if (!ac.signal.aborted || error.name !== "AbortError") throw error;
   } finally {
+    clearTimeout(timer);
     ac.abort();
   }
   const blocks = raw
     .split("\n\n")
+    .slice(0, -1)
     .filter((b) => b.trim())
     .map((b) => {
       const dataLine = b.split("\n").find((l) => l.startsWith("data: "));
@@ -136,6 +138,11 @@ async function readSse(sessionId, { since = 0, maxMs = 1200, want = 4 } = {}) {
       try { data = dataLine ? JSON.parse(dataLine.slice(6)) : null; } catch { /* 注释块 */ }
       return { block: b, hasId: Boolean(idLine), id: idLine ? Number(idLine.slice(4)) : null, data };
     });
+  const actual = blocks.map((b) => b.hasId ? `id:${b.id}` : b.data?.type ?? b.block);
+  check(`since=${since} 握手帧顺序：${expected.join(" → ")}`, JSON.stringify(actual) === JSON.stringify(expected), actual.join(" → "));
+  const snap = blocks.at(-1);
+  check(`since=${since} live_sessions 是无 id、无 seq 的全量快照`, snap?.data?.type === "live_sessions" && !snap.hasId &&
+    snap.data.seq === undefined && Array.isArray(snap.data.sessions));
   return { raw, blocks };
 }
 
@@ -146,7 +153,7 @@ const fresh = put(new FakeSession({
   id: "11111111-1111-4111-8111-111111111111",
   events: [{ type: "user_message", text: "hi" }],
 }));
-const r0 = await readSse(fresh.id, { since: 0, want: 4 });
+const r0 = await readSse(fresh.id, 0, ["id:1"]);
 check("since=0 不发 gap", !r0.blocks.some((b) => b.data?.type === "gap"), types(r0.blocks).join(","));
 check("since=0 仍回放现有帧（id:1）", r0.blocks.some((b) => b.id === 1 && b.data?.type === "user_message"));
 check("since=0 的 live.since = 0", r0.blocks.find((b) => b.data?.type === "live")?.data?.since === 0);
@@ -161,21 +168,15 @@ const win = (id, epoch) =>
     events: [{ type: "e" }, { type: "f" }, { type: "g" }],
   }));
 const s2 = win("22222222-2222-4222-8222-222222222222", "ep-gap-2");
-const r2 = await readSse(s2.id, { since: 5, want: 5 });
+const r2 = await readSse(s2.id, 5, ["id:6", "id:7"]);
 check("since 在窗口内不发 gap", !r2.blocks.some((b) => b.data?.type === "gap"), types(r2.blocks).join(","));
 check("窗口内 from 5 回放 6、7（逐条 id 帧）",
   JSON.stringify(r2.blocks.filter((b) => b.hasId).map((b) => b.id)) === JSON.stringify([6, 7]),
   JSON.stringify(r2.blocks.filter((b) => b.hasId).map((b) => b.id)));
 check("窗口内的 live.since = 请求游标 5", r2.blocks.find((b) => b.data?.type === "live")?.data?.since === 5);
 
-// 无 gap 路径的帧序列必须与改动前一致：回放帧（带 id）→ `: live` 注释 → data live → status 补帧。
-const seqNoGap = r2.blocks.map((b) => (b.hasId ? `id:${b.id}` : b.data?.type ?? "comment"));
-check("无 gap 时帧序列 = 回放帧 → : live → live → status（与改动前相同）",
-  JSON.stringify(seqNoGap) === JSON.stringify(["id:6", "id:7", "comment", "live", "status"]),
-  seqNoGap.join(" → "));
-
 // ---------- 三、游标早于窗口：gap + 不回放 + live.since = latestSeq ----------
-const r3 = await readSse(s2.id, { since: 3, want: 4 });
+const r3 = await readSse(s2.id, 3, ["gap"]);
 const gap3 = r3.blocks.find((b) => b.data?.type === "gap");
 check("游标早于窗口（3 < oldestSeq-1=4）发 gap", Boolean(gap3), types(r3.blocks).join(","));
 check("gap 帧无 id: 行、无 seq 字段", Boolean(gap3) && !gap3.hasId && gap3.data?.seq === undefined);
@@ -191,14 +192,14 @@ check("gap 在 live 之前", types(r3.blocks).indexOf("gap") === 0 && types(r3.b
   types(r3.blocks).join(","));
 
 // 边界：since = oldestSeq-1（4）不算 gap（5..latest 连续可回放）。
-const r3b = await readSse(s2.id, { since: 4, want: 5 });
+const r3b = await readSse(s2.id, 4, ["id:5", "id:6", "id:7"]);
 check("since = oldestSeq-1 时不算 gap（边界不多报）",
   !r3b.blocks.some((b) => b.data?.type === "gap") &&
     JSON.stringify(r3b.blocks.filter((b) => b.hasId).map((b) => b.id)) === JSON.stringify([5, 6, 7]),
   types(r3b.blocks).join(","));
 
 // ---------- 四、游标超前（模拟重启前的旧客户端）：gap ----------
-const r4 = await readSse(s2.id, { since: 999_999, want: 4 });
+const r4 = await readSse(s2.id, 999_999, ["gap"]);
 const gap4 = r4.blocks.find((b) => b.data?.type === "gap");
 check("since > latestSeq（999999 > 7）发 gap", Boolean(gap4), types(r4.blocks).join(","));
 check("超前 gap 后 live.since = latestSeq（7）", r4.blocks.find((b) => b.data?.type === "live")?.data?.since === 7);
@@ -206,7 +207,7 @@ check("超前 gap 也不回放", !r4.blocks.some((b) => b.hasId));
 
 // ---------- 五、空 ring：oldestSeq = latestSeq + 1，且 since=0 仍不 gap ----------
 const empty = put(new FakeSession({ id: "55555555-5555-4555-8555-555555555555", epoch: "ep-gap-empty" }));
-const r5 = await readSse(empty.id, { since: 0, want: 3 });
+const r5 = await readSse(empty.id, 0, []);
 check("空 ring + since=0 不发 gap", !r5.blocks.some((b) => b.data?.type === "gap"), types(r5.blocks).join(","));
 
 // ---------- 六、真实会话对象：replayWindow()/RING_MAX 与契约同口径 ----------

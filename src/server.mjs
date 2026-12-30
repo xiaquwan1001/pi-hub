@@ -25,7 +25,7 @@ import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachm
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
-import { SUBAGENTS_STEER_COMMAND, createAttachRelayServer, createPluginBoundary, relaySummaryOf } from "./plugin-boundary/index.mjs";
+import { SUBAGENTS_STEER_COMMAND, createAttachRelayServer, createPluginBoundary, encodeSubagentSteer, relaySummaryOf } from "./plugin-boundary/index.mjs";
 import { effectiveLeafIdFromRecords } from "./attached-session.mjs";
 import { aggregateWorkspaces, normalizeWorkspacePath } from "./workspaces.mjs";
 import { AUTO_STATUS, LIVENESS, livenessOf, workingStateOf } from "./auto-status.mjs";
@@ -368,11 +368,6 @@ async function listCommands() {
   return commands;
 }
 
-/**
- * 子代理 steer 命令名（插件注册的斜杠命令，真源在边界 `subagent-runs-compat.mjs`；通道 A）。
- * 报文 = `/<命令名> <runId>[ --child <childId>] <text>`；`--child` 只认 workflow key /
- * child run id / `step:<i>`（插件侧 `resolveAsyncStatusChild` 解析）。
- */
 /** `GET /v1/subagents` 的能力位（与两端 `SUBAGENT_STEER_CAPABILITY` 同字，客户端按它开关 steer 输入框）。 */
 const SUBAGENT_STEER_CAPABILITY = "subagent-steer";
 /** steer 文本上限：与插件的 steer 请求校验同值（128 KiB）。 */
@@ -3741,7 +3736,7 @@ export function createHubServer({
             if (!session || session.mode === "attached") {
               throw new HttpError(409, "hub cannot steer subagents (parent session is not live or is attached)", "server_no_steer");
             }
-            const message = `/${SUBAGENTS_STEER_COMMAND} ${runId}${childId ? ` --child ${childId}` : ""} ${text}`;
+            const message = encodeSubagentSteer({ runId, childId, text });
             // 扩展命令可能 await 一个对话框（插件会先校验 run 状态），沿用 prompt 路由的 5 min 超时。
             const data = await session.command("prompt", { message }, { timeoutMs: 5 * 60 * 1000 }).catch(() => {
               // Q7 阴控：不回显 pi 原始 error 文本（可能带参数原文/秘密），七码冻结不加 session_locked。

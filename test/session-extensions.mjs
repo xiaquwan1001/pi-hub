@@ -10,7 +10,7 @@
  *   - 非法值（含 null / 大小写变体 / 非字符串）⇒ `400 invalid_session`；
  *   - 只影响新 spawn；已 live 复用回实际 mode；attached 诚实回 `controllable:false`（不可控）。
  *
- * `--selftest` 阴控：把坏实现注入 `src/` 副本再跑同一套，必须判红：
+ * `--selftest`：未改副本必须绿；坏实现必须跑完并命中对应断言，导入或启动失败不能算红：
  *   1) none-drops-hub       —— none 把 hub 自带扩展也关掉；
  *   2) server-drops-field   —— 路由不把 extensions 透传给 registry；
  *   3) server-accepts-invalid —— 不校验非法值（照单全收）；
@@ -44,21 +44,27 @@ if (SELFTEST) {
     mutate(copy);
     return copy;
   };
-  const runBad = (name, mutate) => {
+  const runCase = (name, expected, mutate = () => {}) => {
     const copy = copyRepo(name, mutate);
     const res = spawnSync(process.execPath, [SELF], {
-      env: { ...process.env, PI_HUB_EXT_SRC: copy },
+      env: { ...process.env, PI_HUB_EXT_SRC: path.join(copy, "src") },
       encoding: "utf8",
+      timeout: 60_000,
     });
-    const red = res.status !== 0;
-    console.log(`${red ? "PASS" : "FAIL"} selftest:${name}（坏实现必须判红） rc=${res.status}`);
-    if (!red) console.log(`${res.stdout ?? ""}\n${res.stderr ?? ""}`.split("\n").slice(-10).join("\n"));
+    const lines = (res.stdout ?? "").trimEnd().split(/\r?\n/);
+    const failures = lines.filter((line) => line.startsWith("FAIL "));
+    const ok = expected === null
+      ? res.status === 0 && lines.at(-1) === "SESSION-EXTENSIONS: OK" && failures.length === 0
+      : res.status === 1 && lines.at(-1) === `SESSION-EXTENSIONS: ${failures.length} failure(s)` &&
+        failures.some((line) => line.startsWith(`FAIL ${expected}`));
+    console.log(`${ok ? "PASS" : "FAIL"} selftest:${name} rc=${res.status} expected=${expected ?? "OK"}`);
+    if (!ok) console.log(`${res.stdout ?? ""}\n${res.stderr ?? ""}`.split("\n").slice(-10).join("\n"));
     try {
       fs.rmSync(copy, { recursive: true, force: true });
     } catch {
       /* ignore */
     }
-    return red ? 0 : 1;
+    return ok ? 0 : 1;
   };
   const edit = (copy, rel, find, replace) => {
     const target = path.join(copy, rel);
@@ -66,8 +72,8 @@ if (SELFTEST) {
     if (!original.includes(find)) throw new Error(`selftest 锚点不存在：${rel}`);
     fs.writeFileSync(target, original.replace(find, replace));
   };
-  let bad = 0;
-  bad += runBad("none-drops-hub", (copy) =>
+  let bad = runCase("baseline", null);
+  bad += runCase("none-drops-hub", "none：extensionPlan mode=none 且 hubExtensions=true", (copy) =>
     edit(
       copy,
       "src/pi-args.mjs",
@@ -75,10 +81,10 @@ if (SELFTEST) {
       '    return { mode: "none", extensions: [], hubExtensions: false };',
     ),
   );
-  bad += runBad("server-drops-field", (copy) =>
+  bad += runCase("server-drops-field", "POST {extensions:'none'} ⇒ 201，透传 registry", (copy) =>
     edit(copy, "src/server.mjs", "            extensions: sessionExtensions,", "            extensions: undefined,"),
   );
-  bad += runBad("server-accepts-invalid", (copy) =>
+  bad += runCase("server-accepts-invalid", "POST 非法 extensions", (copy) =>
     edit(
       copy,
       "src/server.mjs",
@@ -86,7 +92,7 @@ if (SELFTEST) {
       "  // mutant: accept any value",
     ),
   );
-  bad += runBad("attach-claims-controllable", (copy) =>
+  bad += runCase("attach-claims-controllable", "AttachedSession snapshot：attached 诚实声明不可控", (copy) =>
     edit(
       copy,
       "src/attached-session.mjs",

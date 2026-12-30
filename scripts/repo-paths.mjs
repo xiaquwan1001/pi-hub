@@ -32,3 +32,16 @@ export const WEB_ROOT = process.env.PI_HUB_WEB_REPO
   ? path.resolve(process.env.PI_HUB_WEB_REPO)
   : path.join(SERVER_ROOT, "packages", "web");
 export const ANDROID_ROOT = pick("PI_HUB_ANDROID_REPO", "pi-hub-android", "pi-hub-android", path.join("app", "src", "main"));
+
+/**
+ * A4 承接（与旧 app/ 并行，不切换默认读者）：安卓仓内新验证模块的显式落点。
+ * 锁仍固定在仓根 `protocol.lock.json`；`--protocol-verifier` 只改 KT/夹具路径。
+ */
+export function protocolVerifierPaths(androidRoot = ANDROID_ROOT) {
+  const src = path.join(androidRoot, "protocol-verifier", "src");
+  return {
+    kt: path.join(src, "main", "kotlin", "dev", "pi", "hub", "ProtocolGenerated.kt"),
+    fixtures: path.join(src, "test", "resources", "protocol-fixtures.json"),
+    lock: path.join(androidRoot, "protocol.lock.json"),
+  };
+}

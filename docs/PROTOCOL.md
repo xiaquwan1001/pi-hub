@@ -635,14 +635,14 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 > 字段名/类型/必填/可空，含 `sessions[].inactive` 这类嵌套路径），本表「关键字段」列是散文摘要；
 > 共享夹具逐字段对照 `fields`（`fixtures.test.mjs`），生成物产出 `EVENT_FIELDS`（见下方「字段 schema」）。
 
-每帧 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，环形缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
+会话环形缓冲中的帧带 `id: <seq>` + `data: <json>`（`seq` 每会话单调递增，缓冲 2000 条，重连用 `since` 回放）；每 15 s 一个 `: ping` 注释帧。
 连接建立后、回放完缓冲时写两帧边界：注释 `: live` **和** 无 `id:` 的 `data: {"type":"live","since":N}`。
 注释行只对自解帧的客户端（安卓）可见，**浏览器 `EventSource` 不交付注释**，所以网页端靠 data 边界帧判断
-「它之前的都是回放」；客户端首次订阅（`since=0`）据此丢弃历史回放，只应用边界之后的新事件。
+回放结束位置。网页首次订阅（`since=0`）时缓冲回放、与历史去重并续接未完成消息，不能把回放全部当成新消息。
 边界帧不占 `seq`、不进环形缓冲，老客户端按未知类型忽略（向后兼容）。
 
 > 网页端**不用** `EventSource` 的内置重连：它会把 URL 里的 `since` 原样重发，而服务端
-> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`packages/web/app.js` 自己管游标：
+> `since ?? last-event-id` 里 `since=0` 会赢 ⇒ 每次重连都从头回放（重复渲染）。`packages/web/stream.js` 自己管游标：
 > 断开后关掉连接、按 `since=lastSeq` 重开，并按 `seq` 单调去重。
 
 | `type` | 关键字段 | 说明 |
@@ -746,19 +746,20 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
 > 本节的机检口径是契约顶层 `connection`（`packages/protocol/endpoints.json`）；常量由
 > `scripts/check-protocol.mjs`（服务端 ↔ 契约）与 suite 级 `check-conn.mjs`（三端 ↔ 契约）钉死。
 
-- **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。每帧 `id: <seq>` + `data: <json>`。恢复游标同时接受 `Last-Event-ID` 请求头（契约 `connection.stream.resume.header = "last-event-id"`，E5：`since ?? req.headers["last-event-id"]`）。
+- **传输**：`GET /v1/sessions/:id/events?since=N`，`text/event-stream; charset=utf-8`。可回放帧带 `id: <seq>` + `data: <json>`，边界、快照与心跳不占 `seq`。恢复游标同时接受 `Last-Event-ID` 请求头（契约 `connection.stream.resume.header = "last-event-id"`，E5：`since ?? req.headers["last-event-id"]`）。
 - **全局事件流**：`GET /v1/events`（dispatch-r13 U4）只推全局帧（`live_sessions`/`session_live`/`session_added`/`session_renamed`/`session_deleted`）：连接先 `: live` + data `live`（`epoch:null`、无 `since`、只增 `sessionsDigest` 轻量游标）+ 一帧 `live_sessions` 快照，之后只发增量；**无 `since`、无回放、无 `id:` 行、不占任何会话 seq**；心跳（`: ping` + `heartbeat`）与关闭清理同会话 SSE。契约 `connection.globalStream = {endpointId:"global-events", replay:false, seq:false, boundaryFrame:"live", snapshotFrame:"live_sessions", cursorField:"sessionsDigest"}`。
 - **全局流轻量游标（client-audit 04 E4）**：`live` 边界帧的 `sessionsDigest` = 紧随其后的 `live_sessions` 快照行的摘要 sha256（`src/global-cursor.mjs#sessionsDigest`）；客户端与本地 live 集合摘要比对，不一致就重拉 `/v1/sessions?live=1` 或列表页对账（不引入 replay/seq）。
 - **游标**：`since` = 客户端**最后应用**的 `seq`（不是收到的最后一个）；`seq` 每会话单调、环形缓冲 2000 条。
 - **命名空间**：`live.epoch` 变了（hub 重启 / 会话对象重建）⇒ 游标归零，客户端不得再按旧 seq 去重。
-- **握手顺序**：（可选 `gap`）→ 注释 `: live` → data `live` → 回放帧（仅无 gap 时）→ 实时帧。
-  边界**之前**的帧客户端一律丢弃（网页 `awaitLive`、安卓 `boundarySeen`）。
+- **会话流握手顺序**：窗口内先回放 `seq > since` 的帧（可以为空）；窗口外只发 `gap`，不回放。
+  然后发注释 `: live` → data `live` → `status` 补帧 → `live_sessions` 快照，再续接实时事件。
+  网页首连回放按历史去重；已越过首次边界的会话以非零游标重连时，边界前的回放是断线期间的增量，不能丢弃。
 - **边界**：data `live`（`{type:"live",since,epoch,ts}`，无 `id:`）是权威边界；`: live` 注释帧只是 legacy，
   浏览器 `EventSource` 根本不交付注释 ⇒ **不得**只认注释帧。
 - **gap 帧**：`data: {type:"gap",epoch,since,oldestSeq,latestSeq,ts}`，无 `id:`、不进环形缓冲。触发条件（服务端唯一口径）：
   `since > 0 && (since < oldestSeq - 1 || since > latestSeq)`，`oldestSeq = ring.length ? ring[0].seq : latestSeq + 1`。
   触发时**不回放** ring：先 `gap`，再 `live`（其 `since` = `latestSeq`）；客户端必须把游标置为 `latestSeq`
-  **并全量重拉该会话历史**（复用 `GET /v1/sessions/:id/messages`），再应用边界之后的新帧。`since=0` 永不 gap。
+  **并全量重拉该会话历史**（复用 `GET /v1/sessions/:id/history`），再应用边界之后的新帧。`since=0` 永不 gap。
   老客户端按未知类型忽略 `gap`（本来就丢的那段仍然丢）⇒ 向后兼容。
 - **心跳**：每 15 s 一帧 `: ping` 注释 + 一帧 `{"type":"heartbeat"}` data（注释对 `EventSource` 不可见，
   所以两端都靠 data 帧判死：静默 > 75 s 视为断线）。`PI_HUB_HEARTBEAT_MS` 可覆盖运行时间隔。
@@ -831,11 +832,11 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
   `protocolVersion`**（`protocol-r2` 起；源码常量 `src/protocol.mjs`，由 `scripts/check-protocol.mjs`
   与契约顶层 `protocolVersion` 对齐）。客户端拿它判断「对面这支 hub 支不支持我认的这批字段/事件」，
   不要用 `version`（产品版本号）做协议判断。
-- **能力协商（client-audit 04 E7）**：`GET /v1/health.capabilities: string[]` 返回本构建真实提供的能力清单（契约
+- **能力协商（client-audit 04 E7）**：`GET /v1/health` 的响应字段 `capabilities: string[]` 列出本构建声明的能力（契约
   `connection.negotiation.capabilitiesField = "capabilities"` + `connection.negotiation.capabilities[]`，服务端副本
   `src/protocol.mjs#PROTOCOL_CAPABILITIES`，由 `scripts/check-protocol.mjs` 对齐）：`queue-rewrite`、`bridge-answer`、
   `session-inactive`、`global-sse`、`handoff`、`session-create-idempotency`、`prompt-idempotency`、`error-retry`、`attach-relay`、`attach-rewind`、`masked-ui-input`（A3：ui_request input masked/sensitive 透传 + 掩码传输门 + 向 Pi RPC 声明客户端能力）。
-  客户端可按能力探测而不是只比 `protocolVersion`；新增能力先在契约登记（只增，不递增 `protocolVersion`）。
+  其中 `bridge-answer`、`handoff` 是历史兼容标记，不代表已退场的路由可用。新增能力先在契约登记（只增，不递增 `protocolVersion`）。
 - **只增字段**：响应里新增字段允许随时出现，客户端必须忽略不认识的键；不新增删除/改名的字段。
 - **老服务端降级**：客户端读到缺字段/旧形状时走降级分支，不把缺失当错误（例如 `empty`/`hide_empty`、
   `lineage`、`failureReason` 都是只增项）。

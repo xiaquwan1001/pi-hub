@@ -39,7 +39,7 @@
  *   改坏 lock 或生成物 / 改 server 声明版本 / 删 android lock；
  *   另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
  *
- * 用法：node scripts/check-compat.mjs [--selftest]
+ * 用法：node scripts/check-compat.mjs [--protocol-verifier] [--selftest]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -47,7 +47,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { PROTOCOL_ROOT, WEB_ROOT, ANDROID_ROOT } from "./repo-paths.mjs";
+import { PROTOCOL_ROOT, WEB_ROOT, ANDROID_ROOT, protocolVerifierPaths } from "./repo-paths.mjs";
+import { renderProtocol, byteDrift } from "../packages/protocol/bin/gen.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
@@ -132,12 +133,23 @@ const LOCK_FIELDS = ["package", "packageVersion", "protocolVersion", "contractSh
 /** 协议元数据的中性包标识（private 元数据，不发布；客户端 lock 的 package 字段与之一致）。 */
 const PROTO_PACKAGE = "@pi-hub/protocol";
 
-/** lock ↔ 契约/协议包的通用四字段对照（web/android 共用一份判定）。 */
-function lockProblems(label, lock, { contractVersion, contractSha, protoName, protoVersion }) {
-  if (!lock || typeof lock !== "object") return [`${label} 不是合法 JSON`];
+/** lock ↔ 契约/协议包的通用四字段对照（web/android 共用一份判定）；raw 非空时还核整份内容逐字节。 */
+function lockProblems(label, raw, { contractVersion, contractSha, protoName, protoVersion, expectedText }) {
+  if (raw === null) return [`缺 ${label}`];
+  let lock;
+  try {
+    lock = JSON.parse(raw);
+  } catch (err) {
+    return [`${label} 不是合法 JSON：${err.message}`];
+  }
+  if (!lock || typeof lock !== "object" || Array.isArray(lock)) return [`${label} 不是 JSON 对象`];
   const problems = [];
+  const keys = Object.keys(lock);
   for (const field of LOCK_FIELDS) {
     if (!(field in lock)) problems.push(`${label} 缺字段 ${field}`);
+  }
+  for (const extra of keys.filter((k) => !LOCK_FIELDS.includes(k))) {
+    problems.push(`${label} 多出未声明字段 ${extra}`);
   }
   if (lock.package !== undefined && lock.package !== protoName) {
     problems.push(`${label} package = ${JSON.stringify(lock.package)}，应 ${JSON.stringify(protoName)}`);
@@ -146,18 +158,28 @@ function lockProblems(label, lock, { contractVersion, contractSha, protoName, pr
     problems.push(`${label} packageVersion = ${JSON.stringify(lock.packageVersion)}，协议包 ${JSON.stringify(protoVersion)}`);
   }
   if (lock.protocolVersion !== undefined && lock.protocolVersion !== contractVersion) {
-    problems.push(`${label} protocolVersion = ${JSON.stringify(lock.protocolVersion)}，契约 ${JSON.stringify(contractVersion)}`);
+    problems.push(`${label} protocolVersion = ${JSON.stringify(lock.protocolVersion)}，契约 ${contractVersion}`);
   }
   if (lock.contractSha256 !== undefined && lock.contractSha256 !== contractSha) {
-    problems.push(
-      `${label} contractSha256 = ${JSON.stringify(lock.contractSha256)}，契约 ${JSON.stringify(contractSha)}`,
-    );
+    problems.push(`${label} contractSha256 = ${JSON.stringify(lock.contractSha256)}，契约 ${contractSha}`);
+  }
+  if (expectedText !== undefined && raw !== expectedText) {
+    problems.push(`${label} 内容与生成器期望不一致（逐字节；偏移 ${firstDiffOffset(raw, expectedText)}）`);
   }
   return problems;
 }
 
+/** 首个不同字节偏移（用于报告；不回显整份内容）。 */
+function firstDiffOffset(actualText, expectedText) {
+  const a = Buffer.from(actualText);
+  const b = Buffer.from(expectedText);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
+}
+
 // ---------- 矩阵本体 ----------
-function collect() {
+function collect({ verifier = false } = {}) {
   const rows = [];
   const row = (id, name, status, details) => rows.push({ id, name, status, details });
   const verdict = (id, name, problems, okDetails) =>
@@ -177,6 +199,20 @@ function collect() {
   }
   const contractVersion = contract?.protocolVersion;
   const contractSha = hasProtocol ? sha256(contractRaw) : null;
+  /** 用生成器同源渲染期望产物：锁/生成物/夹具均按字节比对，不只看头部。 */
+  let expected = null;
+  let renderError = null;
+  if (hasProtocol) {
+    try {
+      expected = renderProtocol({ packageDir: PROTOCOL_DIR, contractFile });
+    } catch (err) {
+      renderError = err.message;
+    }
+  }
+  const expectedOrFail = (problems) => {
+    if (renderError && problems.length === 0) problems.push(`生成器期望渲染失败：${renderError}`);
+    return problems;
+  };
 
   if (!hasProtocol) {
     row("C1", "契约 protocolVersion 与 sha256", "SKIP", [`缺协议仓契约 ${contractFile}`]);
@@ -217,20 +253,24 @@ function collect() {
     row("C4", "web 生成物 PROTOCOL_VERSION/契约 sha", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
     row("C5", "web package.json piHub（protocolVersion/serverMin）", "SKIP", [`缺 web 仓（${WEB_DIR}）`]);
   } else {
-    const webLock = readJson(path.join(WEB_DIR, "protocol.lock.json"));
-    const lockFails = lockProblems("web protocol.lock.json", webLock, {
+    const webLockRaw = readText(path.join(WEB_DIR, "protocol.lock.json"));
+    const lockFails = expectedOrFail(lockProblems("web protocol.lock.json", webLockRaw, {
       contractVersion,
       contractSha,
       protoName: PROTO_PACKAGE,
       protoVersion,
-    });
-    verdict("C3", "web lock 与协议包/契约对齐", lockFails, [
-      `packageVersion=${webLock.packageVersion} protocolVersion=${webLock.protocolVersion} sha=${String(webLock.contractSha256).slice(0, 12)}…`,
+      expectedText: expected?.lockText,
+    }));
+    let webLock = null;
+    try { webLock = webLockRaw === null ? null : JSON.parse(webLockRaw); } catch { webLock = null; }
+    verdict("C3", "web lock 与协议包/契约对齐（四字段 + 内容逐字节）", lockFails, [
+      `packageVersion=${webLock?.packageVersion} protocolVersion=${webLock?.protocolVersion} sha=${String(webLock?.contractSha256).slice(0, 12)}…`,
     ]);
 
-    const genText = readText(path.join(WEB_DIR, "protocol.generated.js"));
+    const webGenFile = path.join(WEB_DIR, "protocol.generated.js");
+    const genText = readText(webGenFile);
     const genFails = [];
-    if (genText === null) genFails.push(`缺 ${path.join(WEB_DIR, "protocol.generated.js")}`);
+    if (genText === null) genFails.push(`缺 ${webGenFile}`);
     else {
       const version = Number(genText.match(/export const PROTOCOL_VERSION = (\d+)/)?.[1]);
       if (version !== contractVersion) {
@@ -240,9 +280,12 @@ function collect() {
       if (sha !== contractSha) {
         genFails.push(`web 生成物头部 sha256 = ${sha ?? "缺"}，契约 ${contractSha}`);
       }
+      const drift = expected ? byteDrift(webGenFile, expected.webText) : null;
+      if (drift) genFails.push(`web 生成物正文与期望逐字节不一致：${drift}`);
     }
-    verdict("C4", "web 生成物 PROTOCOL_VERSION/契约 sha", genFails, [
-      `protocol.generated.js PROTOCOL_VERSION=${contractVersion} 头 sha 一致`,
+    expectedOrFail(genFails);
+    verdict("C4", "web 生成物 PROTOCOL_VERSION/契约 sha/正文逐字节", genFails, [
+      `protocol.generated.js PROTOCOL_VERSION=${contractVersion} 头 sha 与整文件逐字节一致`,
     ]);
 
     const piHub = webPkg?.piHub;
@@ -292,23 +335,34 @@ function collect() {
   }
 
   // --- android 侧（C7/C8）---
-  const androidReady = fs.existsSync(path.join(ANDROID_DIR, path.join("app", "src", "main")));
+  // 默认仍读旧 app/；--protocol-verifier 显式改核 protocol-verifier/ 新路径，锁始终在安卓仓根。
+  const androidReady = verifier
+    ? fs.existsSync(ANDROID_DIR)
+    : fs.existsSync(path.join(ANDROID_DIR, path.join("app", "src", "main")));
   if (!androidReady) {
-    row("C7", "android lock 与协议包/契约对齐", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
-    row("C8", "android 生成物 VERSION/契约 sha", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
+    row("C7", "android lock 与协议包/契约对齐（四字段 + 内容逐字节）", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
+    row("C8", "android 生成物与夹具逐字节/版本", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
   } else {
-    const androidLock = readJson(path.join(ANDROID_DIR, "protocol.lock.json"));
-    const lockFails = lockProblems("android protocol.lock.json", androidLock, {
+    const androidLockRaw = readText(path.join(ANDROID_DIR, "protocol.lock.json"));
+    const lockFails = expectedOrFail(lockProblems("android protocol.lock.json", androidLockRaw, {
       contractVersion,
       contractSha,
       protoName: PROTO_PACKAGE,
       protoVersion,
-    });
-    verdict("C7", "android lock 与协议包/契约对齐", lockFails, [
-      `packageVersion=${androidLock.packageVersion} protocolVersion=${androidLock.protocolVersion} sha=${String(androidLock.contractSha256).slice(0, 12)}…`,
+      expectedText: expected?.lockText,
+    }));
+    if (fs.existsSync(path.join(ANDROID_DIR, "protocol-verifier", "protocol.lock.json"))) {
+      lockFails.push("禁止 protocol-verifier/protocol.lock.json：安卓锁必须保持在仓根 protocol.lock.json 原位");
+    }
+    let androidLock = null;
+    try { androidLock = androidLockRaw === null ? null : JSON.parse(androidLockRaw); } catch { androidLock = null; }
+    verdict("C7", "android lock 与协议包/契约对齐（四字段 + 内容逐字节）", lockFails, [
+      `packageVersion=${androidLock?.packageVersion} protocolVersion=${androidLock?.protocolVersion} sha=${String(androidLock?.contractSha256).slice(0, 12)}…`,
     ]);
 
-    const ktFile = path.join(ANDROID_DIR, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const vp = protocolVerifierPaths(ANDROID_DIR);
+    const ktFile = verifier ? vp.kt : path.join(ANDROID_DIR, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const fixturesFile = verifier ? vp.fixtures : path.join(ANDROID_DIR, "app/src/test/resources/protocol-fixtures.json");
     const ktText = readText(ktFile);
     const ktFails = [];
     if (ktText === null) ktFails.push(`缺 ${ktFile}`);
@@ -321,9 +375,28 @@ function collect() {
       }
       const sha = headerSha(ktText);
       if (sha !== contractSha) ktFails.push(`android 生成物头部 sha256 = ${sha ?? "缺"}，契约 ${contractSha}`);
+      const drift = expected ? byteDrift(ktFile, expected.kotlinText) : null;
+      if (drift) ktFails.push(`android 生成物正文与期望逐字节不一致：${drift}`);
     }
-    verdict("C8", "android 生成物 VERSION/契约 sha", ktFails, [
-      `ProtocolGenerated.VERSION=${contractVersion} 头 sha 一致`,
+    const fixturesText = readText(fixturesFile);
+    if (fixturesText === null) ktFails.push(`缺 ${fixturesFile}`);
+    else {
+      let fixtures = null;
+      try { fixtures = JSON.parse(fixturesText); } catch (err) { ktFails.push(`${fixturesFile} 不是合法 JSON：${err.message}`); }
+      if (fixtures) {
+        if (fixtures.protocolVersion !== contractVersion) {
+          ktFails.push(`夹具快照 protocolVersion = ${JSON.stringify(fixtures.protocolVersion)}，契约 ${contractVersion}`);
+        }
+        if (fixtures.sha256 !== contractSha) {
+          ktFails.push(`夹具快照 sha256 = ${String(fixtures.sha256).slice(0, 12)}…，契约 ${contractSha}`);
+        }
+      }
+      const drift = expected ? byteDrift(fixturesFile, expected.fixturesText) : null;
+      if (drift) ktFails.push(`夹具快照正文与期望逐字节不一致：${drift}`);
+    }
+    expectedOrFail(ktFails);
+    verdict("C8", verifier ? "android protocol-verifier 生成物与夹具逐字节/版本" : "android 生成物与夹具逐字节/版本", ktFails, [
+      `${verifier ? "protocol-verifier/" : ""}ProtocolGenerated.VERSION=${contractVersion} 头 sha 一致且整文件/夹具快照逐字节一致`,
     ]);
   }
 
@@ -415,6 +488,9 @@ function selftest() {
     copyFile(path.join(HUB, "src/protocol.mjs"), path.join(serverDir, "src/protocol.mjs"));
     copyFile(path.join(PROTOCOL_DIR, "endpoints.json"), path.join(protocolDir, "endpoints.json"));
     copyFile(path.join(PROTOCOL_DIR, "package.json"), path.join(protocolDir, "package.json"));
+    copyFile(path.join(PROTOCOL_DIR, "bin/gen.mjs"), path.join(protocolDir, "bin/gen.mjs"));
+    copyFile(path.join(PROTOCOL_DIR, "bin/schema.mjs"), path.join(protocolDir, "bin/schema.mjs"));
+    fs.cpSync(path.join(PROTOCOL_DIR, "fixtures"), path.join(protocolDir, "fixtures"), { recursive: true });
     for (const name of ["app.js", "package.json", "protocol.lock.json", "protocol.generated.js"]) {
       copyFile(path.join(WEB_DIR, name), path.join(webDir, name));
     }
@@ -423,11 +499,23 @@ function selftest() {
       path.join(ANDROID_DIR, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt"),
       path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt"),
     );
+    copyFile(
+      path.join(ANDROID_DIR, "app/src/test/resources/protocol-fixtures.json"),
+      path.join(androidDir, "app/src/test/resources/protocol-fixtures.json"),
+    );
+    for (const rel of [
+      "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt",
+      "protocol-verifier/src/test/resources/protocol-fixtures.json",
+    ]) {
+      if (fs.existsSync(path.join(ANDROID_DIR, rel))) {
+        copyFile(path.join(ANDROID_DIR, rel), path.join(androidDir, rel));
+      }
+    }
     const script = path.join(serverDir, "scripts/check-compat.mjs");
 
-    const run = () => {
+    const run = (args = []) => {
       try {
-        execFileSync(process.execPath, [script], { cwd: suite, stdio: "pipe", encoding: "utf8", env });
+        execFileSync(process.execPath, [script, ...args], { cwd: suite, stdio: "pipe", encoding: "utf8", env });
         return 0;
       } catch (err) {
         lastOutput = `${err.stdout ?? ""}${err.stderr ?? ""}`;
@@ -471,6 +559,9 @@ function selftest() {
     const webGenFile = path.join(webDir, "protocol.generated.js");
     const androidLockFile = path.join(androidDir, "protocol.lock.json");
     const androidKtFile = path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const androidFixturesFile = path.join(androidDir, "app/src/test/resources/protocol-fixtures.json");
+    const verifierKtFile = path.join(androidDir, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
+    const verifierFixturesFile = path.join(androidDir, "protocol-verifier/src/test/resources/protocol-fixtures.json");
     const serverPkgFile = path.join(serverDir, "package.json");
     const serverProtocolFile = path.join(serverDir, "src/protocol.mjs");
 
@@ -586,6 +677,62 @@ function selftest() {
       mutate(serverProtocolFile, (t) => t.replace(/PROTOCOL_VERSION = \d+/, "PROTOCOL_VERSION = 9")),
     );
 
+    // ---- 正文/锁内容漂移：不能只验头部或四字段值 ----
+    expect(
+      "改 android lock 内容（多一个未声明字段、四字段值仍对）→ exit 1",
+      1,
+      mutate(androidLockFile, (t) => `${t.replace(/\n}\s*$/, ',\n  "extra": true\n}\n')}`),
+    );
+    expect(
+      "改 android lock 内容（仅增空白/格式漂移）→ exit 1",
+      1,
+      mutate(androidLockFile, (t) => t.replace(/\n/g, "\r\n")),
+    );
+    expect(
+      "改 web lock 内容（仅末尾多一个换行）→ exit 1",
+      1,
+      mutate(webLockFile, (t) => `${t}\n`),
+    );
+    expect(
+      "改 android ProtocolGenerated.kt 正文（头 5 行不变）→ exit 1",
+      1,
+      mutate(androidKtFile, (t) => `${t}\n// body-drift\n`),
+    );
+    expect(
+      "改 android 夹具正文（顶层 sha256/protocolVersion 不变）→ exit 1",
+      1,
+      mutate(androidFixturesFile, (t) => {
+        const doc = JSON.parse(t);
+        doc.fixtures[0].note = "body-drift";
+        return `${JSON.stringify(doc, null, 2)}\n`;
+      }),
+    );
+    expect(
+      "改 web 生成物正文（头部 sha256/PROTOCOL_VERSION 不变）→ exit 1",
+      1,
+      mutate(webGenFile, (t) => `${t}\n// body-drift\n`),
+    );
+
+    // --protocol-verifier：显式核新落点；锁仍在安卓仓根；缺件/正文漂移/错锁都红。
+    ok("--protocol-verifier 基线 rc=0", run(["--protocol-verifier"]) === 0);
+    const vKtOrig = fs.readFileSync(verifierKtFile, "utf8");
+    fs.rmSync(verifierKtFile);
+    expect("--protocol-verifier 缺 KT → exit 1", 1, run(["--protocol-verifier"]));
+    fs.writeFileSync(verifierKtFile, vKtOrig);
+    ok("--protocol-verifier 恢复 KT 后 rc=0", run(["--protocol-verifier"]) === 0);
+    const vFixturesOrig = fs.readFileSync(verifierFixturesFile, "utf8");
+    fs.writeFileSync(
+      verifierFixturesFile,
+      (() => { const d = JSON.parse(vFixturesOrig); d.fixtures[0].note = "v-drift"; return `${JSON.stringify(d, null, 2)}\n`; })(),
+    );
+    expect("--protocol-verifier 夹具正文漂移（头部不变）→ exit 1", 1, run(["--protocol-verifier"]));
+    fs.writeFileSync(verifierFixturesFile, vFixturesOrig);
+    const vLockOrig = fs.readFileSync(androidLockFile, "utf8");
+    fs.writeFileSync(androidLockFile, vLockOrig.replace('"protocolVersion": 1', '"protocolVersion": 2'));
+    expect("--protocol-verifier 根锁错 → exit 1", 1, run(["--protocol-verifier"]));
+    fs.writeFileSync(androidLockFile, vLockOrig);
+    ok("--protocol-verifier 恢复根锁后 rc=0", run(["--protocol-verifier"]) === 0);
+
     // 删文件 / 缺仓：缺文件是 FAIL，缺仓是 SKIP(77)，都不是绿。
     const androidLockOrig = fs.readFileSync(androidLockFile, "utf8");
     fs.rmSync(androidLockFile);
@@ -615,4 +762,4 @@ function selftest() {
 }
 
 if (flag("--selftest")) selftest();
-else process.exit(report(collect()));
+else process.exit(report(collect({ verifier: flag("--protocol-verifier") })));

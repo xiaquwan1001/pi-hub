@@ -321,7 +321,11 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 
 - **插件加载**：hub 拉 `pi --mode rpc` 的默认口径是**允许加载插件**（不传 `--no-extensions`），手机上触发的会话因此能用扩展注册的 slash
   命令/工具，`GET /v1/extensions` 报 `mode:"all"`。`PI_HUB_EXTENSIONS=off` 回退 `--no-extensions`，冒号分隔路径 = 显式 `-e` 白名单；默认模式仍会把
-  `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）。插件真源（`pi-session-integrity` /
+  `better-custom-provider` 作为显式 `-e` 补上（缺了 `--model custom.ustc-pool/*` 报 `Model not found`）；该**自动补充**服从宿主生效的 `settings.json#packages`
+  过滤器（同包被 `extensions` 排除时不补回，未登记包暂留兼容补充，已登记且允许的保持既有顺序）。过滤器按宿主语义匹配：普通模式保留 `./` 前缀
+  （`./index.ts` 不匹配入口 `index.ts`，与宿主 `normalizePath`/`minimatch` 一致），`+`/`-` 精确模式先剥一个前导 `./`（宿主 `normalizeExactPattern`）。
+  `PI_HUB_EXTENSIONS` 显式模式中的用户路径与顺序不受该过滤影响
+  （反预期回归：`src/pi-args.mjs` 测试 `node test/pi-args.mjs`；真实宿主离线矩阵 `node test/pi-args-cli.mjs`、负向变异 `--selftest`，需已装 pi 1.12.0 的 `HOST_ROOT` 与 Node 26）。插件真源（`pi-session-integrity` /
   `pi-mailbox`；`pi-auto-unattended` 判活与 `pi-auto-boot` 契约已退场）与桥接面清单见 **[docs/PLUGIN-BRIDGE.md](docs/PLUGIN-BRIDGE.md)**；扩展 UI 桥（对话框阻塞，
   `POST /prompt` 命令响应最长等 5 分钟、`ui_request` 超时）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。服务端去插件化后不再提供
   per-plugin 管理端点（`/v1/plugins/search|install|remove`）、boot 面板端点、`/v1/handoff` 与 sudo bridge；子代理
