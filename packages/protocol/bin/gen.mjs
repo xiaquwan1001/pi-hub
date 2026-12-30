@@ -10,17 +10,17 @@
  * 产物（文件头都带「勿手改」+ 契约 sha256；同一契约重复生成逐字节相同）：
  *   1) web 常量 `web/protocol.generated.js`：纯 ESM（无 `node:` import，浏览器/打包器直接吃）；
  *   2) 安卓常量 `.../dev/pi/hub/ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set）；
- *   3) 安卓测试夹具 `app/src/test/resources/protocol-fixtures.json`：`protocol/fixtures/**` 的合并快照。
+ *   3) 安卓测试夹具 `protocol-verifier/src/test/resources/protocol-fixtures.json`：`protocol/fixtures/**` 的合并快照。
  *   4) 字段 schema 常量（dispatch-r14 P-SCHEMA）：web 的 `EVENT_FIELDS` / `ENDPOINT_FIELDS`、安卓的
  *      `ProtoField` / `EndpointFields` / `EVENT_FIELDS` / `ENDPOINT_FIELDS`（由契约 `fields` 派生）。
  *
  * 用法：
  *   node packages/protocol/bin/gen.mjs --write|--check|--selftest
  *     [--contract <json>] [--web-out <p>] [--kotlin-out <p>] [--fixtures-out <p>]
- *     [--android <dir>] [--web-lock <p>] [--android-lock <p>] [--protocol-verifier]
- *   --protocol-verifier 仅将 KT / 夹具落在安卓仓根 protocol-verifier/；两锁仍在原位。
+ *     [--android <dir>] [--web-lock <p>] [--android-lock <p>]
+ *   安卓 KT / 夹具默认落在仓根 protocol-verifier/；两锁仍在原位。
  *
- * 默认落点：契约 = 本包 `endpoints.json`；web 产物 = `<hub>/web/protocol.generated.js`；
+ * 默认落点：契约 = 本包 `endpoints.json`；web 产物 = `<server>/packages/web/protocol.generated.js`；
  * 安卓产物 = `<同级>/pi-hub-android/...`（`--android` 可换目录）；`protocol.lock.json` 落在两客户端侧。
  *
  * 退出码：0=写出/同步/自检通过 · 1=漂移（含产物/lock 缺文件）或自检失败 · 2=用法错误/契约 shared 非法 · 77=安卓仓缺席（诚实 SKIP，不是 PASS）。
@@ -55,17 +55,13 @@ const WEB_DIR =
     path.join(PARENT, "..", "pi-hub-server", "packages", "web"),
     path.join(PARENT, "pi-hub-web"),
   ].find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? null;
-const ANDROID_CANDIDATES = [
-  path.join(PARENT, "pi-hub-android"),
-  path.join(PARENT, "..", "pi-hub-android"),
-  path.join(PARENT, "..", "..", "pi-hub-android"),
-];
+const ANDROID_DIR = path.resolve(PARENT, "../..", "pi-hub-android");
 
-/** --android 始终指仓根；新目标不依赖 app 是否存在，也不另建一份锁。 */
-export function androidProtocolFiles(root, verifier = false) {
-  const src = path.join(root, verifier ? "protocol-verifier" : "app", "src");
+/** --android 始终指仓根；生成物固定位于 protocol-verifier/，不另建一份锁。 */
+export function androidProtocolFiles(root) {
+  const src = path.join(root, "protocol-verifier", "src");
   return {
-    kt: path.join(src, "main", verifier ? "kotlin" : "java", "dev/pi/hub/ProtocolGenerated.kt"),
+    kt: path.join(src, "main/kotlin/dev/pi/hub/ProtocolGenerated.kt"),
     fixtures: path.join(src, "test/resources/protocol-fixtures.json"),
     lock: path.join(root, "protocol.lock.json"),
   };
@@ -129,40 +125,25 @@ function runSelftest() {
     check("篡改生成物 web SHARED.image.maxEdge ⇒ --check 必红 (rc=1)", tamperedWeb !== originalWeb && webDrift.status === 1 && outOf(webDrift).includes("DRIFT"), `rc=${webDrift.status}`);
     fs.writeFileSync(webGen, originalWeb);
 
-    // ---- 显式 --protocol-verifier：同契约新旧 KT/夹具逐字节一致，锁仍在仓根原位 ----
-    fs.writeFileSync(contractFile, baseContractText);
-    const verifierRepo = path.join(tmp, "verifier-repo");
-    fs.mkdirSync(verifierRepo, { recursive: true });
-    const oldKt = path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
-    const oldFixtures = path.join(androidDir, "app/src/test/resources/protocol-fixtures.json");
-    const vKt = path.join(verifierRepo, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
-    const vFixtures = path.join(verifierRepo, "protocol-verifier/src/test/resources/protocol-fixtures.json");
-    const vLock = path.join(verifierRepo, "protocol.lock.json");
-    const vWeb = path.join(tmp, "verifier-web/protocol.generated.js");
-    const vArgs = [
-      "--contract", contractFile,
-      "--web-out", vWeb,
-      "--web-lock", path.join(tmp, "verifier-web/protocol.lock.json"),
-      "--android", verifierRepo,
-      "--protocol-verifier",
-    ];
-    const runVerifier = (...mode) => spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...mode, ...vArgs], { encoding: "utf8" });
-    const vWrote = runVerifier("--write");
-    check("--protocol-verifier --write rc=0", vWrote.status === 0, `rc=${vWrote.status} ${tailOf(vWrote)}`);
-    check("--protocol-verifier 锁在安卓仓根、无第二份锁", fs.existsSync(vLock) && !fs.existsSync(path.join(verifierRepo, "protocol-verifier/protocol.lock.json")));
-    check("--protocol-verifier 不写旧 app 路径", !fs.existsSync(path.join(verifierRepo, "app")));
-    check("新旧 KT 逐字节一致", fs.existsSync(vKt) && fs.readFileSync(vKt).equals(fs.readFileSync(oldKt)));
-    check("新旧夹具快照逐字节一致", fs.existsSync(vFixtures) && fs.readFileSync(vFixtures).equals(fs.readFileSync(oldFixtures)));
-    const vSynced = runVerifier("--check");
-    check("--protocol-verifier --check rc=0", vSynced.status === 0, `rc=${vSynced.status} ${tailOf(vSynced)}`);
+    // 默认生成结果必须落到验证模块，锁只在安卓仓根。
+    const vKt = path.join(androidDir, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
+    const vFixtures = path.join(androidDir, "protocol-verifier/src/test/resources/protocol-fixtures.json");
+    const vLock = path.join(androidDir, "protocol.lock.json");
+    const extraLock = path.join(androidDir, "protocol-verifier/protocol.lock.json");
+    check("安卓锁只在仓根", fs.existsSync(vLock) && !fs.existsSync(extraLock));
+    check("protocol-verifier KT/夹具已写入", fs.existsSync(vKt) && fs.existsSync(vFixtures));
+    fs.copyFileSync(vLock, extraLock);
+    const duplicate = run("--check");
+    check("安卓验证模块出现第二份锁 ⇒ --check 红", duplicate.status === 1 && outOf(duplicate).includes("重复锁"));
+    fs.rmSync(extraLock);
 
     const vFixturesOrig = fs.readFileSync(vFixtures, "utf8");
     const vDoc = JSON.parse(vFixturesOrig);
     vDoc.fixtures[0].note = "body-drift-for-selftest";
     fs.writeFileSync(vFixtures, JSON.stringify(vDoc, null, 2) + "\n");
-    const vBodyDrift = runVerifier("--check");
+    const vBodyDrift = run("--check");
     check(
-      "--protocol-verifier 只改夹具正文（头部摘要不变）⇒ --check 红",
+      "安卓 只改夹具正文（头部摘要不变）⇒ --check 红",
       vBodyDrift.status === 1 && outOf(vBodyDrift).includes("DRIFT 安卓夹具快照") && outOf(vBodyDrift).includes("字节漂移"),
       `rc=${vBodyDrift.status} ${tailOf(vBodyDrift)}`,
     );
@@ -172,34 +153,30 @@ function runSelftest() {
     const vLockDoc = JSON.parse(vLockOrig);
     vLockDoc.packageVersion = "9.9.9";
     fs.writeFileSync(vLock, JSON.stringify(vLockDoc, null, 2) + "\n");
-    const vLockDrift = runVerifier("--check");
+    const vLockDrift = run("--check");
     check(
-      "--protocol-verifier 错锁 ⇒ --check 红",
+      "安卓 错锁 ⇒ --check 红",
       vLockDrift.status === 1 && outOf(vLockDrift).includes("DRIFT 安卓 lock"),
       `rc=${vLockDrift.status} ${tailOf(vLockDrift)}`,
     );
     fs.writeFileSync(vLock, vLockOrig);
 
     const vKtOrig = fs.readFileSync(vKt, "utf8");
+    fs.appendFileSync(vKt, "// body drift\n");
+    const ktDrift = run("--check");
+    check("安卓只改 KT 正文 ⇒ --check 红", ktDrift.status === 1 && outOf(ktDrift).includes("DRIFT 安卓常量"));
     fs.rmSync(vKt);
-    const vMissing = runVerifier("--check");
+    const vMissing = run("--check");
     check(
-      "--protocol-verifier 缺 KT ⇒ --check 红（缺件不跳过）",
+      "安卓 缺 KT ⇒ --check 红（缺件不跳过）",
       vMissing.status === 1 && outOf(vMissing).includes("缺文件"),
       `rc=${vMissing.status} ${tailOf(vMissing)}`,
     );
     fs.writeFileSync(vKt, vKtOrig);
     check(
-      "--protocol-verifier 复原后 --check rc=0",
-      runVerifier("--check").status === 0,
+      "安卓 复原后 --check rc=0",
+      run("--check").status === 0,
     );
-
-    const vConflict = spawnSync(
-      process.execPath,
-      [fileURLToPath(import.meta.url), "--check", "--protocol-verifier", "--android", verifierRepo, "--kotlin-out", oldKt],
-      { encoding: "utf8" },
-    );
-    check("--protocol-verifier 拒绝另传 --kotlin-out ⇒ rc=2", vConflict.status === 2, `rc=${vConflict.status}`);
 
     const missing = structuredClone(baseContract);
     delete missing.shared.attachments.maxBytes;
@@ -534,7 +511,7 @@ function readFixtures(fixturesDir) {
   return out.map(({ path: rel, file }) => ({ path: rel, ...JSON.parse(fs.readFileSync(file, "utf8")) }));
 }
 
-/** 同一份只读渲染供生成器、兼容门、安卓并行自证使用。夹具正文不在契约 SHA 内。 */
+/** 同一份只读渲染供生成器、兼容门、协议测试使用。夹具正文不在契约 SHA 内。 */
 export function renderProtocol({ packageDir = PKG, contractFile = path.join(packageDir, "endpoints.json") } = {}) {
   const ctx = generationContext(fs.readFileSync(contractFile));
   const webText = webSource(ctx);
@@ -573,20 +550,14 @@ const shown = (file) => (file.startsWith(`${PARENT}${path.sep}`) ? path.relative
 function main() {
   const { values: opts } = parseArgs({ options: {
     check: { type: "boolean" }, write: { type: "boolean" }, selftest: { type: "boolean" },
-    "protocol-verifier": { type: "boolean" }, contract: { type: "string" }, android: { type: "string" },
+    contract: { type: "string" }, android: { type: "string" },
     "web-out": { type: "string" }, "web-lock": { type: "string" }, "android-lock": { type: "string" },
     "kotlin-out": { type: "string" }, "fixtures-out": { type: "string" },
   } });
   if (Object.values(opts).includes("")) throw new Error("路径不能为空");
   if (opts.selftest) return runSelftest() ? 0 : 1;
-  if (!!opts.write === !!opts.check) throw new Error("用法：node packages/protocol/bin/gen.mjs --write|--check|--selftest [--android <仓根>] [--protocol-verifier]");
-  const verifier = opts["protocol-verifier"];
-  if (verifier && ["kotlin-out", "fixtures-out", "android-lock"].some((key) => key in opts)) {
-    throw new Error("--protocol-verifier 固定安卓仓内落点，不可另传 --kotlin-out / --fixtures-out / --android-lock");
-  }
-  const root = opts.android ? path.resolve(opts.android) : verifier
-    ? path.resolve(PARENT, "../..", "pi-hub-android")
-    : ANDROID_CANDIDATES.find((dir) => fs.existsSync(path.join(dir, "app/src/main")));
+  if (!!opts.write === !!opts.check) throw new Error("用法：node packages/protocol/bin/gen.mjs --write|--check|--selftest [--android <仓根>]");
+  const root = opts.android ? path.resolve(opts.android) : ANDROID_DIR;
   const web = opts["web-out"] ? path.resolve(opts["web-out"]) : WEB_DIR && path.join(WEB_DIR, "protocol.generated.js");
   const expected = renderProtocol({ contractFile: opts.contract && path.resolve(opts.contract) });
   const outputs = [];
@@ -598,7 +569,12 @@ function main() {
   }
   const androidReady = root && fs.existsSync(root);
   if (androidReady) {
-    const files = androidProtocolFiles(root, verifier);
+    const extraLock = path.join(root, "protocol-verifier/protocol.lock.json");
+    if (fs.existsSync(extraLock)) {
+      console.log(`[gen-protocol] FAIL 安卓重复锁 ${shown(extraLock)}（锁必须在仓根）`);
+      return 1;
+    }
+    const files = androidProtocolFiles(root);
     outputs.push(["安卓常量", path.resolve(opts["kotlin-out"] ?? files.kt), expected.kotlinText],
       ["安卓夹具快照", path.resolve(opts["fixtures-out"] ?? files.fixtures), expected.fixturesText],
       ["安卓 lock", path.resolve(opts["android-lock"] ?? files.lock), expected.lockText]);
@@ -625,8 +601,8 @@ function main() {
     console.log(`[gen-protocol] FAIL（漂移 ${drift} 件：改生成器后跑 --write，别手改产物）`);
     return 1;
   }
-  if (!androidReady) {
-    if (opts.check) console.log("[gen-protocol] SKIP（web 侧已核对；安卓目标缺席，rc=77 不是 PASS）");
+  if (!androidReady || !web) {
+    if (opts.check) console.log("[gen-protocol] SKIP（未核对全部目标，rc=77 不是 PASS）");
     return 77;
   }
   if (opts.check) console.log(`[gen-protocol] PASS（三件产物 + 两份 lock 与契约同步：sha256 ${expected.sha256.slice(0, 12)}…）`);

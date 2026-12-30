@@ -868,6 +868,6 @@ pi 的会话文件是 JSONL 里的 `id`/`parentId` 树；`/tree <entryId>` 是**
     `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINTS`（纯 ESM）；
   - `pi-hub-android/.../ProtocolGenerated.kt`：`object ProtocolGenerated`（const val + Set + 字段 schema
     `ProtoField` / `EVENT_FIELDS` / `ENDPOINT_FIELDS`）；
-  - `pi-hub-android/app/src/test/resources/protocol-fixtures.json`：本目录夹具的合并快照（安卓单测读它）。
+  - `pi-hub-android/protocol-verifier/src/test/resources/protocol-fixtures.json`：本目录夹具的合并快照（安卓 JVM 验证模块读它）。
   - 三件都带「由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改」头 + 契约 sha256；`--check` 退出码
     0=同步 / 1=漂移（含缺文件）/ 77=侧仓缺席（诚实 SKIP，不是通过）。

@@ -39,7 +39,7 @@
  *   改坏 lock 或生成物 / 改 server 声明版本 / 删 android lock；
  *   另断言 android 仓整体缺席时 rc=77（空样本不是 PASS）。恢复后必须回绿。
  *
- * 用法：node scripts/check-compat.mjs [--protocol-verifier] [--selftest]
+ * 用法：node scripts/check-compat.mjs [--selftest]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -47,8 +47,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { PROTOCOL_ROOT, WEB_ROOT, ANDROID_ROOT, protocolVerifierPaths } from "./repo-paths.mjs";
-import { renderProtocol, byteDrift } from "../packages/protocol/bin/gen.mjs";
+import { PROTOCOL_ROOT, WEB_ROOT, ANDROID_ROOT } from "./repo-paths.mjs";
+import { androidProtocolFiles, renderProtocol, byteDrift } from "../packages/protocol/bin/gen.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
@@ -179,7 +179,7 @@ function firstDiffOffset(actualText, expectedText) {
 }
 
 // ---------- 矩阵本体 ----------
-function collect({ verifier = false } = {}) {
+function collect() {
   const rows = [];
   const row = (id, name, status, details) => rows.push({ id, name, status, details });
   const verdict = (id, name, problems, okDetails) =>
@@ -335,15 +335,14 @@ function collect({ verifier = false } = {}) {
   }
 
   // --- android 侧（C7/C8）---
-  // 默认仍读旧 app/；--protocol-verifier 显式改核 protocol-verifier/ 新路径，锁始终在安卓仓根。
-  const androidReady = verifier
-    ? fs.existsSync(ANDROID_DIR)
-    : fs.existsSync(path.join(ANDROID_DIR, path.join("app", "src", "main")));
+  // 生成物/夹具唯一位于 protocol-verifier/，锁始终在安卓仓根。
+  const androidReady = fs.existsSync(ANDROID_DIR);
   if (!androidReady) {
     row("C7", "android lock 与协议包/契约对齐（四字段 + 内容逐字节）", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
     row("C8", "android 生成物与夹具逐字节/版本", "SKIP", [`缺 android 仓（${ANDROID_DIR}）`]);
   } else {
-    const androidLockRaw = readText(path.join(ANDROID_DIR, "protocol.lock.json"));
+    const { kt: ktFile, fixtures: fixturesFile, lock: lockFile } = androidProtocolFiles(ANDROID_DIR);
+    const androidLockRaw = readText(lockFile);
     const lockFails = expectedOrFail(lockProblems("android protocol.lock.json", androidLockRaw, {
       contractVersion,
       contractSha,
@@ -360,9 +359,6 @@ function collect({ verifier = false } = {}) {
       `packageVersion=${androidLock?.packageVersion} protocolVersion=${androidLock?.protocolVersion} sha=${String(androidLock?.contractSha256).slice(0, 12)}…`,
     ]);
 
-    const vp = protocolVerifierPaths(ANDROID_DIR);
-    const ktFile = verifier ? vp.kt : path.join(ANDROID_DIR, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
-    const fixturesFile = verifier ? vp.fixtures : path.join(ANDROID_DIR, "app/src/test/resources/protocol-fixtures.json");
     const ktText = readText(ktFile);
     const ktFails = [];
     if (ktText === null) ktFails.push(`缺 ${ktFile}`);
@@ -395,8 +391,8 @@ function collect({ verifier = false } = {}) {
       if (drift) ktFails.push(`夹具快照正文与期望逐字节不一致：${drift}`);
     }
     expectedOrFail(ktFails);
-    verdict("C8", verifier ? "android protocol-verifier 生成物与夹具逐字节/版本" : "android 生成物与夹具逐字节/版本", ktFails, [
-      `${verifier ? "protocol-verifier/" : ""}ProtocolGenerated.VERSION=${contractVersion} 头 sha 一致且整文件/夹具快照逐字节一致`,
+    verdict("C8", "android protocol-verifier 生成物与夹具逐字节/版本", ktFails, [
+      `protocol-verifier/ProtocolGenerated.VERSION=${contractVersion} 头 sha 一致且整文件/夹具快照逐字节一致`,
     ]);
   }
 
@@ -495,21 +491,11 @@ function selftest() {
       copyFile(path.join(WEB_DIR, name), path.join(webDir, name));
     }
     copyFile(path.join(ANDROID_DIR, "protocol.lock.json"), path.join(androidDir, "protocol.lock.json"));
-    copyFile(
-      path.join(ANDROID_DIR, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt"),
-      path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt"),
-    );
-    copyFile(
-      path.join(ANDROID_DIR, "app/src/test/resources/protocol-fixtures.json"),
-      path.join(androidDir, "app/src/test/resources/protocol-fixtures.json"),
-    );
     for (const rel of [
       "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt",
       "protocol-verifier/src/test/resources/protocol-fixtures.json",
     ]) {
-      if (fs.existsSync(path.join(ANDROID_DIR, rel))) {
-        copyFile(path.join(ANDROID_DIR, rel), path.join(androidDir, rel));
-      }
+      copyFile(path.join(ANDROID_DIR, rel), path.join(androidDir, rel));
     }
     const script = path.join(serverDir, "scripts/check-compat.mjs");
 
@@ -558,8 +544,6 @@ function selftest() {
     const webLockFile = path.join(webDir, "protocol.lock.json");
     const webGenFile = path.join(webDir, "protocol.generated.js");
     const androidLockFile = path.join(androidDir, "protocol.lock.json");
-    const androidKtFile = path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
-    const androidFixturesFile = path.join(androidDir, "app/src/test/resources/protocol-fixtures.json");
     const verifierKtFile = path.join(androidDir, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
     const verifierFixturesFile = path.join(androidDir, "protocol-verifier/src/test/resources/protocol-fixtures.json");
     const serverPkgFile = path.join(serverDir, "package.json");
@@ -633,7 +617,7 @@ function selftest() {
     expect(
       "改 android 生成物 VERSION → exit 1",
       1,
-      mutate(androidKtFile, (t) => t.replace(/const val VERSION = \d+/, "const val VERSION = 9")),
+      mutate(verifierKtFile, (t) => t.replace(/const val VERSION = \d+/, "const val VERSION = 9")),
     );
     expect(
       "server 重新声明独立协议依赖（@pi-hub/protocol）→ exit 1",
@@ -696,12 +680,12 @@ function selftest() {
     expect(
       "改 android ProtocolGenerated.kt 正文（头 5 行不变）→ exit 1",
       1,
-      mutate(androidKtFile, (t) => `${t}\n// body-drift\n`),
+      mutate(verifierKtFile, (t) => `${t}\n// body-drift\n`),
     );
     expect(
       "改 android 夹具正文（顶层 sha256/protocolVersion 不变）→ exit 1",
       1,
-      mutate(androidFixturesFile, (t) => {
+      mutate(verifierFixturesFile, (t) => {
         const doc = JSON.parse(t);
         doc.fixtures[0].note = "body-drift";
         return `${JSON.stringify(doc, null, 2)}\n`;
@@ -713,25 +697,15 @@ function selftest() {
       mutate(webGenFile, (t) => `${t}\n// body-drift\n`),
     );
 
-    // --protocol-verifier：显式核新落点；锁仍在安卓仓根；缺件/正文漂移/错锁都红。
-    ok("--protocol-verifier 基线 rc=0", run(["--protocol-verifier"]) === 0);
-    const vKtOrig = fs.readFileSync(verifierKtFile, "utf8");
-    fs.rmSync(verifierKtFile);
-    expect("--protocol-verifier 缺 KT → exit 1", 1, run(["--protocol-verifier"]));
-    fs.writeFileSync(verifierKtFile, vKtOrig);
-    ok("--protocol-verifier 恢复 KT 后 rc=0", run(["--protocol-verifier"]) === 0);
-    const vFixturesOrig = fs.readFileSync(verifierFixturesFile, "utf8");
-    fs.writeFileSync(
-      verifierFixturesFile,
-      (() => { const d = JSON.parse(vFixturesOrig); d.fixtures[0].note = "v-drift"; return `${JSON.stringify(d, null, 2)}\n`; })(),
-    );
-    expect("--protocol-verifier 夹具正文漂移（头部不变）→ exit 1", 1, run(["--protocol-verifier"]));
-    fs.writeFileSync(verifierFixturesFile, vFixturesOrig);
-    const vLockOrig = fs.readFileSync(androidLockFile, "utf8");
-    fs.writeFileSync(androidLockFile, vLockOrig.replace('"protocolVersion": 1', '"protocolVersion": 2'));
-    expect("--protocol-verifier 根锁错 → exit 1", 1, run(["--protocol-verifier"]));
-    fs.writeFileSync(androidLockFile, vLockOrig);
-    ok("--protocol-verifier 恢复根锁后 rc=0", run(["--protocol-verifier"]) === 0);
+    const duplicateLock = path.join(androidDir, "protocol-verifier", "protocol.lock.json");
+    fs.copyFileSync(androidLockFile, duplicateLock);
+    expect("android 验证模块出现第二份锁 → exit 1", 1, run());
+    fs.rmSync(duplicateLock);
+    const fixturesOrig = fs.readFileSync(verifierFixturesFile);
+    fs.rmSync(verifierFixturesFile);
+    expect("缺 android 夹具快照 → exit 1", 1, run());
+    fs.writeFileSync(verifierFixturesFile, fixturesOrig);
+    ok("恢复 android 夹具后 rc=0", run() === 0);
 
     // 删文件 / 缺仓：缺文件是 FAIL，缺仓是 SKIP(77)，都不是绿。
     const androidLockOrig = fs.readFileSync(androidLockFile, "utf8");
@@ -740,10 +714,10 @@ function selftest() {
     fs.writeFileSync(androidLockFile, androidLockOrig);
     ok("恢复 android lock 后 rc=0（二次）", run() === 0);
 
-    const androidKtOrig = fs.readFileSync(androidKtFile, "utf8");
-    fs.rmSync(androidKtFile);
+    const androidKtOrig = fs.readFileSync(verifierKtFile, "utf8");
+    fs.rmSync(verifierKtFile);
     expect("删 android ProtocolGenerated.kt → exit 1", 1, run());
-    fs.writeFileSync(androidKtFile, androidKtOrig);
+    fs.writeFileSync(verifierKtFile, androidKtOrig);
     ok("恢复 android 生成物后 rc=0（三次）", run() === 0);
 
     const androidStash = path.join(tmp, "android-stash");
@@ -762,4 +736,4 @@ function selftest() {
 }
 
 if (flag("--selftest")) selftest();
-else process.exit(report(collect({ verifier: flag("--protocol-verifier") })));
+else process.exit(report(collect()));

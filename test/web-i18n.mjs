@@ -360,8 +360,8 @@ if (!SELFTEST) {
   // ---------- ⑦ G-2（dual-client-align-r2 g0）：--shared 白名单门 ----------
   {
     const parseKt = (file) => i18nGate.parseKtTable(fs.readFileSync(file, "utf8"));
-    const ktZh = parseKt(path.join(SUITE, "pi-hub-android/app/src/main/java/dev/pi/hub/StringsZhCn.kt"));
-    const ktEn = parseKt(path.join(SUITE, "pi-hub-android/app/src/main/java/dev/pi/hub/StringsEn.kt"));
+    const ktZh = parseKt(path.join(SUITE, "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/StringsZhCn.kt"));
+    const ktEn = parseKt(path.join(SUITE, "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/StringsEn.kt"));
     const diffs = [];
     for (const key of Object.keys(ZH_CN)) {
       if (ktZh[key] !== undefined && ZH_CN[key] !== ktZh[key]) diffs.push({ key, lang: "zh-CN", web: ZH_CN[key], android: ktZh[key] });

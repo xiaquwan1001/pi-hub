@@ -8,7 +8,7 @@
  *   3) `id` 与 `(method, path)` 无重复；`path` 一律 `/v1/` 开头、参数占位是 `:name`；
  *   4) `scripts/check-protocol.mjs` 在本仓 rc=0（服务端路由 ↔ 契约 ↔ web/android 消费一致）；
  *   5) 版本兼容矩阵 `docs/PROTOCOL-COMPAT.md`（decouple-r3 G7）：表内当前 `protocolVersion` 那一行的
- *      服务端/网页/安卓版本号 = 三仓的**真实读数**（安卓 `versionName` 读不到时该列 SKIP 并打印，不算通过）。
+ *      服务端/网页/安卓版本号 = 三仓的**真实读数**（仅安卓仓整体缺席时该列 SKIP，缺薄壳版本则失败）。
  *
  * 不联网、不 spawn hub、不读真实 `~/.config`。
  */
@@ -336,31 +336,11 @@ if (expectedArtifacts) {
   const webGenFile = path.join(WEB, "protocol.generated.js");
   check("web 生成物正文逐字节同步", byteDrift(webGenFile, expectedArtifacts.webText) === null, byteDrift(webGenFile, expectedArtifacts.webText) ?? "");
   if (fs.existsSync(ANDROID)) {
-    const androidKtFile = path.join(ANDROID, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
-    const androidFixturesFile = path.join(ANDROID, "app/src/test/resources/protocol-fixtures.json");
+    check("protocol-verifier 不得另建 protocol.lock.json（锁保持原位）", !fs.existsSync(path.join(ANDROID, "protocol-verifier", "protocol.lock.json")));
+    const androidKtFile = path.join(ANDROID, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
+    const androidFixturesFile = path.join(ANDROID, "protocol-verifier/src/test/resources/protocol-fixtures.json");
     check("安卓 ProtocolGenerated.kt 正文逐字节同步", byteDrift(androidKtFile, expectedArtifacts.kotlinText) === null, byteDrift(androidKtFile, expectedArtifacts.kotlinText) ?? "");
     check("安卓夹具快照正文逐字节同步", byteDrift(androidFixturesFile, expectedArtifacts.fixturesText) === null, byteDrift(androidFixturesFile, expectedArtifacts.fixturesText) ?? "");
-  }
-}
-
-// ---- A4 显式新落点：protocol-verifier/（锁仍固定仓根原锁；默认读者不变） ----
-if (process.argv.includes("--protocol-verifier")) {
-  const verifierKt = path.join(ANDROID, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
-  const verifierFixtures = path.join(ANDROID, "protocol-verifier/src/test/resources/protocol-fixtures.json");
-  if (!fs.existsSync(ANDROID)) {
-    check("protocol-verifier 显式核验要求安卓仓在场", false, `缺 ${ANDROID}`);
-  } else if (expectedArtifacts) {
-    const oldKt = path.join(ANDROID, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
-    const oldFixtures = path.join(ANDROID, "app/src/test/resources/protocol-fixtures.json");
-    check("protocol-verifier KT 缺件/正文漂移检查", byteDrift(verifierKt, expectedArtifacts.kotlinText) === null, byteDrift(verifierKt, expectedArtifacts.kotlinText) ?? "");
-    check("protocol-verifier 夹具快照缺件/正文漂移检查", byteDrift(verifierFixtures, expectedArtifacts.fixturesText) === null, byteDrift(verifierFixtures, expectedArtifacts.fixturesText) ?? "");
-    if (fs.existsSync(oldKt) && fs.existsSync(verifierKt)) {
-      check("新旧 KT 逐字节一致", fs.readFileSync(oldKt).equals(fs.readFileSync(verifierKt)));
-    }
-    if (fs.existsSync(oldFixtures) && fs.existsSync(verifierFixtures)) {
-      check("新旧夹具快照逐字节一致", fs.readFileSync(oldFixtures).equals(fs.readFileSync(verifierFixtures)));
-    }
-    check("protocol-verifier 不得另建 protocol.lock.json（锁保持原位）", !fs.existsSync(path.join(ANDROID, "protocol-verifier", "protocol.lock.json")));
   }
 }
 
@@ -441,15 +421,18 @@ check(
   `包=${webPkg?.piHub?.protocolVersion} 契约=${doc?.protocolVersion}`,
 );
 
-const gradleFile = path.join(ANDROID, "app/build.gradle.kts");
-const versionName = fs.existsSync(gradleFile)
-  ? fs.readFileSync(gradleFile, "utf8").match(/versionName\s*=\s*"([^"]+)"/)?.[1]
-  : undefined;
-if (!versionName) {
-  // 只拿 pi-hub 仓（npm tarball 解包 / 没 clone 安卓仓）时这一列无从核对：SKIP 并打印，不当 PASS。
-  console.log(`[SKIP] 兼容矩阵「安卓 versionName」列：读不到 ${gradleFile} 的 versionName（表内写的是 ${row?.android ?? "(缺)"}）`);
+if (!fs.existsSync(ANDROID)) {
+  console.log("[SKIP] 兼容矩阵「安卓 versionName」列：安卓仓缺席");
 } else {
-  check("兼容矩阵「安卓 versionName」= app/build.gradle.kts 的 versionName", row?.android === versionName, `表=${row?.android} gradle=${versionName}`);
+  const gradleFile = path.join(ANDROID, "shell/app/build.gradle.kts");
+  const versionName = fs.existsSync(gradleFile)
+    ? fs.readFileSync(gradleFile, "utf8").match(/^\s*versionName\s*=\s*"([^"]+)"/m)?.[1]
+    : undefined;
+  check(
+    "兼容矩阵「安卓 versionName」= shell/app/build.gradle.kts 的 versionName",
+    Boolean(versionName) && row?.android === versionName,
+    `表=${row?.android} gradle=${versionName ?? "(缺薄壳 versionName)"}`,
+  );
 }
 
 console.log(failures === 0 ? "ALL PASS" : `FAILURES ${failures}`);

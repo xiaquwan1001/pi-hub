@@ -2256,6 +2256,9 @@ function uxPureChecks(impl, sink) {
   const a0 = { role: "assistant", key: "a0" };
   const u1 = { role: "user", key: "u1" };
   const a1 = { role: "assistant", key: "a1" };
+  const notice = { role: "user", messageType: "custom_message" };
+  const withNotice = lastTurn([u0, a0, u1, notice, a1]);
+  sink("lastTurnItems：自定义通知不另起一轮", withNotice.length === 3 && withNotice[0] === u1 && withNotice[1] === notice && withNotice[2] === a1);
   const last = lastTurn([u0, a0, u1, a1]);
   sink("lastTurnItems：从最后一个 user 起到末尾（上一轮不进）", last.length === 2 && last[0] === u1 && last[1] === a1);
   sink(

@@ -22,11 +22,10 @@
  * 契约取数：仓内 `packages/protocol/endpoints.json`（D5：不再有独立 npm 协议包）；`--contract` 可显式覆盖；
  * 实际来源会打印成 `source=package|dir`，`--contract <json>` 可显式指定。
  *
- * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>] [--legacy-compat]
- *   `--legacy-compat`（A4 批次4 并行入口）：android 消费面改扫 `legacy-compat/src/main/java/dev/pi/hub`
- *   （Api.kt + 事件/错误码分支 + ProtocolConst），生成物/字段 schema 取 V 的
- *   `protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt`；默认仍扫旧 `app/`，缺 C 源码
- *   时 `--strict` 退 77（不是 PASS）。
+ * 用法：node scripts/check-protocol.mjs [--root <suite 根>] [--json] [--selftest] [--strict] [--contract <json>]
+ *   D31/A4 起 android 消费面固定扫 `legacy-compat/src/main/java/dev/pi/hub`（Api.kt + 事件/错误码分支 +
+ *   ProtocolConst），生成物/字段 schema 固定取 `protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt`；
+ *   缺 legacy-compat 源码时 `--strict` 退 77（不是 PASS）。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -49,15 +48,10 @@ const SUITE = path.resolve(HUB, "..");
 /** repo-slim-r1 G1：web 唯一位置 = 仓内 `packages/web`（`PI_HUB_WEB_REPO` 覆盖供自测/阴性验证）。 */
 const PROTOCOL_DIR = PROTOCOL_ROOT;
 const WEB_DIR = WEB_ROOT;
-const LEGACY_COMPAT = flag("--legacy-compat");
-const ANDROID_DIR = LEGACY_COMPAT
-  ? path.join(ROOT, "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub")
-  : path.join(ROOT, "pi-hub-android/app/src/main/java/dev/pi/hub");
+const ANDROID_DIR = path.join(ROOT, "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub");
 const ANDROID_API = path.join(ANDROID_DIR, "Api.kt");
-/** 生成物落点：C 只引用 V 的生成表，不复制第二份；默认仍是旧 app/ 路径。 */
-const ANDROID_GENERATED = LEGACY_COMPAT
-  ? path.join(ROOT, "pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt")
-  : path.join(ANDROID_DIR, "ProtocolGenerated.kt");
+/** 生成物落点：唯一生成表在 protocol-verifier/，legacy-compat 不复制第二份。 */
+const ANDROID_GENERATED = path.join(ROOT, "pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
 
 /** 客户端把它当拼接前缀用，服务端并不存在这条路由（Api.kt 的 admin base）。 */
 const CLIENT_PREFIXES = new Set(["/v1/admin"]);
@@ -1088,23 +1082,16 @@ function selftest() {
       const depSrc = path.join(HUB, "node_modules", dep);
       if (fs.existsSync(depSrc)) fs.symlinkSync(depSrc, path.join(hubTmp, "node_modules", dep), "dir");
     }
-    const andDir = path.join(tmp, "pi-hub-android/app/src/main/java/dev/pi/hub");
-    fs.mkdirSync(andDir, { recursive: true });
-    for (const f of ktFiles(ANDROID_DIR)) fs.copyFileSync(f, path.join(andDir, path.basename(f)));
-    // A4 批次4：合成的 C（legacy-compat）源码 + V 生成表，供 `--legacy-compat` 并行模式正/阴控。
-    const compatRealDir = path.join(HUB, "..", "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub");
+    // 在副本中同时校验消费源码与唯一生成表。
     const compatDir = path.join(tmp, "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub");
     fs.mkdirSync(compatDir, { recursive: true });
-    for (const f of ktFiles(compatRealDir)) fs.copyFileSync(f, path.join(compatDir, path.basename(f)));
+    for (const f of ktFiles(ANDROID_DIR)) fs.copyFileSync(f, path.join(compatDir, path.basename(f)));
     const compatGenFile = path.join(
       tmp,
       "pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt",
     );
     fs.mkdirSync(path.dirname(compatGenFile), { recursive: true });
-    fs.copyFileSync(
-      path.join(HUB, "..", "pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt"),
-      compatGenFile,
-    );
+    fs.copyFileSync(ANDROID_GENERATED, compatGenFile);
     // 文档对照也要在副本里能跑：拷 PROTOCOL.md（副本里缺它会被当成 SKIP，假绿）。
     fs.mkdirSync(path.join(hubTmp, "docs"), { recursive: true });
     const docSrc = path.join(HUB, "docs/PROTOCOL.md");
@@ -1123,7 +1110,6 @@ function selftest() {
         return capture ? { status: err.status ?? 1, out } : err.status ?? 1;
       }
     };
-    const runCompat = (capture = false, extra = []) => run(capture, ["--legacy-compat", ...extra]);
     const contractFile = path.join(hubTmp, "packages", "protocol", "endpoints.json");
     const read = () => JSON.parse(fs.readFileSync(contractFile, "utf8"));
     const write = (d) => fs.writeFileSync(contractFile, JSON.stringify(d, null, 2) + "\n");
@@ -1138,45 +1124,33 @@ function selftest() {
     ok("基线副本 rc=0", baselineRun.status === 0);
     ok(`计划表条数上限 = ${PLANNED_MAX}（表里现 ${PLANNED_CLIENT_PATHS.size} 条）`, PLANNED_CLIENT_PATHS.size <= PLANNED_MAX);
 
-    // --- A4 批次4 并行入口：`--legacy-compat` 扫 C；默认仍扫旧 app/；缺 C 源码 strict=77 ---
+    // --- D31/A4：默认即扫 C（legacy-compat）+ V 生成表；缺源码 strict=77 ---
     {
-      const compatBaseline = runCompat(true);
-      ok("--legacy-compat 基线 rc=0", compatBaseline.status === 0);
-      // 缺 C 源码目录 ⇒ strict 必须 77（不是 PASS）；缺旧 app 时 compat 仍绿、默认 strict 77。
       const compatApiPath = path.join(compatDir, "Api.kt");
       const compatApiOrig = fs.readFileSync(compatApiPath, "utf8");
       const compatHidden = path.join(tmp, "compat-hidden");
       fs.renameSync(compatDir, compatHidden);
-      ok("--legacy-compat 缺 C 源码 + --strict ⇒ 77", runCompat(false, ["--strict"]) === 77);
+      ok("缺 C 源码 + --strict ⇒ 77", run(false, ["--strict"]) === 77);
       fs.renameSync(compatHidden, compatDir);
-      // 默认模式不受 C 改动影响（并行双跑，旧读者仍在）
       fs.writeFileSync(compatApiPath, `${compatApiOrig}\nval zzCompatOnly = ProtocolPaths.path("no-such-endpoint")\n`);
-      ok("C 引用未知 endpoint id 时默认（旧 app）仍 rc=0", run() === 0);
-      ok("C 引用未知 endpoint id ⇒ --legacy-compat rc=1", runCompat() === 1);
+      ok("C 引用未知 endpoint id ⇒ rc=1", run() === 1);
       fs.writeFileSync(compatApiPath, compatApiOrig);
-      ok("恢复 C Api.kt 后 --legacy-compat rc=0", runCompat() === 0);
+      ok("恢复 C Api.kt 后 rc=0", run() === 0);
       const compatConstPath = path.join(compatDir, "ProtocolConst.kt");
       const compatConstOrig = fs.readFileSync(compatConstPath, "utf8");
       fs.writeFileSync(compatConstPath, `${compatConstOrig}\nconst val EVENT_ZZ_BROKEN = "zz_not_in_contract"\n`);
-      ok("--legacy-compat ProtocolConst 手写镜像漂移 ⇒ rc=1", runCompat() === 1);
+      ok("ProtocolConst 手写镜像漂移 ⇒ rc=1", run() === 1);
       fs.writeFileSync(compatConstPath, compatConstOrig);
       const compatGenOrig = fs.readFileSync(compatGenFile, "utf8");
       const brokenCompatGen = compatGenOrig.replace('"health" to "/v1/health"', '"health" to "/v1/helth"');
       if (brokenCompatGen === compatGenOrig) {
-        ok("--legacy-compat 生成物坏样本锚点命中（ENDPOINT_PATHS 形状变了）", false);
+        ok("生成物坏样本锚点命中（ENDPOINT_PATHS 形状变了）", false);
       } else {
         fs.writeFileSync(compatGenFile, brokenCompatGen);
-        ok("--legacy-compat V 生成表路径漂出契约 ⇒ rc=1", runCompat() === 1);
+        ok("V 生成表路径漂出契约 ⇒ rc=1", run() === 1);
         fs.writeFileSync(compatGenFile, compatGenOrig);
       }
-      ok("恢复 V 生成表后 --legacy-compat rc=0", runCompat() === 0);
-      // 无 app/ 源码：C 仍通过，旧默认 --strict 必须 77（C 不依赖旧 app 兜底）
-      const appDirRoot = path.join(tmp, "pi-hub-android/app");
-      fs.renameSync(appDirRoot, path.join(tmp, "pi-hub-android/app-hidden"));
-      ok("缺旧 app/ 时 --legacy-compat 仍 rc=0（C 独立于 app/）", runCompat() === 0);
-      ok("缺旧 app/ 时默认 --strict ⇒ 77（不由 C 兜底）", run(false, ["--strict"]) === 77);
-      fs.renameSync(path.join(tmp, "pi-hub-android/app-hidden"), appDirRoot);
-      ok("恢复旧 app/ 后默认 rc=0", run() === 0);
+      ok("恢复 V 生成表后 rc=0", run() === 0);
     }
     // dispatch-r6：端点落地 ⇒ 计划表必须清空（留下即技术债）。将来再加 planned 条目时同步改这里的数字。
     ok("计划表已清空（端点落地的条目必须删掉）", PLANNED_CLIENT_PATHS.size === 0);
@@ -1356,7 +1330,7 @@ function selftest() {
     ok("PENDING_CLIENT_ENDPOINTS 锚点命中（空表形状变了就没法造合成样本）", withSyntheticPending !== pendingEpSrc);
     const netCopy = path.join(hubTmp, "packages/web/net.js");
     const netOrig = fs.existsSync(netCopy) ? fs.readFileSync(netCopy, "utf8") : null;
-    const andApiFile = path.join(andDir, "Api.kt");
+    const andApiFile = path.join(compatDir, "Api.kt");
     const andApiOrig = fs.existsSync(andApiFile) ? fs.readFileSync(andApiFile, "utf8") : null;
     const hideWebGlobal = (t) => t.replace('endpointPath("global-events")', 'endpointPath("health")');
     const hideAndroidGlobal = (t) =>
@@ -1429,7 +1403,7 @@ function selftest() {
     fs.rmSync(webIdProbe);
     ok("恢复后 rc=0（七次）", run() === 0);
     // ② android 用未知 endpoint id ⇒ 硬 FAIL
-    const apiCopy = path.join(andDir, "Api.kt");
+    const apiCopy = path.join(compatDir, "Api.kt");
     const apiOrig = fs.readFileSync(apiCopy, "utf8");
     fs.writeFileSync(apiCopy, `${apiOrig}\nval zzProbe = ProtocolPaths.path("no-such-endpoint")\n`);
     const unknownAndroid = run(true);
@@ -1441,7 +1415,7 @@ function selftest() {
     fs.writeFileSync(apiCopy, apiOrig);
     ok("恢复后 rc=0（八次）", run() === 0);
     // --- dispatch-r13 §1.4：契约生成物消费面（手写镜像/生成物漂移必红） ---
-    const constCopy = path.join(andDir, "ProtocolConst.kt");
+    const constCopy = path.join(compatDir, "ProtocolConst.kt");
     const constOrig = fs.readFileSync(constCopy, "utf8");
     fs.writeFileSync(constCopy, `${constOrig}\nconst val EVENT_ZZ_BROKEN = "zz_not_in_contract"\n`);
     const constBad = run(true);
@@ -1469,7 +1443,7 @@ function selftest() {
       }
     }
 
-    const ktGenCopy = path.join(andDir, "ProtocolGenerated.kt");
+    const ktGenCopy = compatGenFile;
     if (!fs.existsSync(ktGenCopy)) {
       ok("android 生成物消费面坏样本（副本里没有 ProtocolGenerated.kt，门已无牙）", false);
     } else {
@@ -1770,7 +1744,7 @@ function selftest() {
       fs.writeFileSync(genWebCopy2, genWebBefore);
       ok("恢复 web ENDPOINT_FIELDS 后 rc=0", run() === 0);
     }
-    const ktGenFile2 = path.join(andDir, "ProtocolGenerated.kt");
+    const ktGenFile2 = compatGenFile;
     const ktGenBefore = fs.readFileSync(ktGenFile2, "utf8");
     const driftedKt = ktGenBefore.replace(
       'ProtoField(name = "inactive", type = "boolean"',

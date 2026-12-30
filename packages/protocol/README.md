@@ -44,12 +44,9 @@ const { ok, fail } = validate();                   // 契约自检，不抛
 
 - `packages/web/protocol.generated.js`（随附网页，纯 ESM、无 `node:` import）：
   `PROTOCOL_VERSION` / `CONNECTION` / `SHARED` / `EVENT_TYPES` / `ERROR_CODES` / `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINTS`。
-- 安卓 `pi-hub-android/app/src/main/java/dev/pi/hub/ProtocolGenerated.kt`（`object ProtocolGenerated`，含
+- 安卓 `pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt`（`object ProtocolGenerated`，含
   `Shared` / `ProtoField` / `EndpointFields` / `EVENT_FIELDS` / `ENDPOINT_FIELDS` / `ENDPOINT_PATHS`）+ 夹具快照
-  `app/src/test/resources/protocol-fixtures.json`。
-- A4 并行承接（显式，未切换默认）：`gen.mjs --write|--check --protocol-verifier` 把 KT/夹具写到
-  `pi-hub-android/protocol-verifier/src/{main/kotlin/dev/pi/hub/ProtocolGenerated.kt,test/resources/protocol-fixtures.json}`，
-  锁仍在安卓仓根 `protocol.lock.json`；同一契约新旧 KT/夹具与 web 产物逐字节一致。
+  `pi-hub-android/protocol-verifier/src/test/resources/protocol-fixtures.json`；锁在安卓仓根 `protocol.lock.json`。
 - 两者与契约的一致性由 `node packages/protocol/bin/gen.mjs --check` 逐字节核对
   （0=同步 / 1=漂移 / 77=侧仓缺席）。服务端 `scripts/gen-protocol.mjs` 只是转发壳。
 
@@ -79,7 +76,7 @@ const { ok, fail } = validate();                   // 契约自检，不抛
   `sessionSearch.{minQuery:2,maxQuery:200,limit:20,limitMax:50,snippetRadius:40,snippetMax:140,maxSnippets:3,maxFilesPerRequest:200,maxBytesPerRequest:33554432,maxFileBytes:67108864,ratePerMinute:30,schemaVersion:1}`。
   生成器把它落到 web `SHARED` 与安卓 `ProtocolGenerated.Shared`，两端业务模块只引用生成常量，不再各自写死数字。
   `node packages/protocol/bin/gen.mjs --check` 守漂移；`--selftest` 是正/阴控（篡改契约或生成物里的共享常量必红、缺常量 rc=2；
-  另含 `--protocol-verifier` 新旧逐字节、只改夹具正文/错锁/缺件必红等反例）。
+  另含只改 KT 或夹具正文、错锁、重复锁、缺件必红等反例）。
 - **i18n 公共键目录**：`fixtures/i18n/common.zh-CN.json` / `common.en.json` 收两端同名同值且语义相同的公共键
   （当前 183 键；`subagent.badge` / `subagent.back` 等 UI 适配差异键留在各端本地）。两端键表必须包含这些键且与真源逐字一致：
   `node packages/protocol/bin/check-i18n-common.mjs --check`（`--selftest` 注入坏样本：改值/缺键必红）；服务端 `scripts/gate.sh --fast` 已接入。
