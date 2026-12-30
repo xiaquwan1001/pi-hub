@@ -111,7 +111,7 @@ export function shareLinesForRawMessage(msg) {
  */
 export function shareLinesForItem(item) {
   const role = item?.role;
-  if (role === "user") {
+  if (role === "user" && item?.messageType !== "custom_message") {
     const line = shareLineFor(item);
     return line ? [line] : [];
   }
@@ -231,7 +231,7 @@ export function buildTurns(items) {
   const turns = [];
   let current = null;
   list.forEach((item, index) => {
-    if (item?.role === "user" || !current) {
+    if ((item?.role === "user" && item.messageType !== "custom_message") || !current) {
       current = { key: itemIdentity(item, index), items: [item] };
       turns.push(current);
     } else {
@@ -246,7 +246,7 @@ export function turnUsageDetail(item, items, hasOlder) {
   const turn = buildTurns(items).find((group) => group.items.includes(item));
   const calls = (turn?.items ?? [item]).filter(hasTurnUsage);
   if (!calls.length) return null;
-  const partial = Boolean((hasOlder && turn?.items[0]?.role !== "user") || turn?.items.some(it => it.usageTruncated));
+  const partial = Boolean((hasOlder && (turn?.items[0]?.role !== "user" || turn?.items[0]?.messageType === "custom_message")) || turn?.items.some(it => it.usageTruncated));
   return { calls, partial };
 }
 
@@ -261,7 +261,7 @@ export function turnKeyOfItem(item, items) {
   }
   if (index < 0) return null;
   for (let i = index; i >= 0; i -= 1) {
-    if (list[i]?.role === "user") return itemIdentity(list[i], i);
+    if (list[i]?.role === "user" && list[i]?.messageType !== "custom_message") return itemIdentity(list[i], i);
   }
   return itemIdentity(list[0], 0);
 }

@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -533,6 +533,24 @@ export class AttachedSession {
     if (rec?.type === "model_change" || rec?.message?.role === "assistant") {
       this.state.model = modelChangeAlias(rec.message ?? rec) ?? this.state.model;
     }
+    if (rec?.type === "custom_message") {
+      const recId = typeof rec.id === "string" && rec.id ? rec.id : "";
+      if (!recId || !this.#rememberRecordId(recId)) return;
+      const records = readSessionRecords(this.sessionFile).filter((r) => r && typeof r === "object" && r.type !== "session");
+      if (!records.length) return;
+      const leafId = effectiveLeafIdFromRecords(records);
+      if (!leafId) return;
+      const hit = activeHistoryMessages(records, leafId).find((m) => m?.role === "custom" && m.entryId === recId);
+      if (!hit) return;
+      this.emit({
+        type: "user_message",
+        text: hit.text,
+        ts: typeof hit.ts === "string" ? hit.ts : typeof rec.timestamp === "string" ? rec.timestamp : "",
+        source: "custom_message",
+        entryId: hit.entryId,
+      });
+      return;
+    }
     if (!rec || rec.type !== "message" || !rec.message) return;
     // 同一条落盘记录只发一次：重复的 rec.id 直接丢弃（不 emit、不动 turnIndex/messageIndex/
     // messageCount/state）。缺 rec.id 的旧格式保持旧行为 —— 不编造键，否则会把消息静默吞掉。
@@ -709,7 +727,7 @@ export class AttachedSession {
       if (index < 0) throw new HttpError(409, `since cursor ${JSON.stringify(since)} is not an entry id in this session`, "stale_cursor");
       sliced = entries.slice(index + 1);
     }
-    return { entries: sliced, leafId, nextSince: leafId ?? since };
+    return { entries: sliced.map(sanitizeTreeEntryForWire), leafId, nextSince: leafId ?? since };
   }
 
   /**

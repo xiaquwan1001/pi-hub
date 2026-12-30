@@ -19,7 +19,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, customMessageContentText, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchNeedsBody, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
@@ -309,6 +309,7 @@ export function normalizeMessages(messages, limit = 0) {
   let messageIndex = 0;
   for (const m of messages ?? []) {
     if (!m || !m.role) continue;
+    if (m.role === "custom") continue; // get_messages 回落无树 ID/可核树，不新增 custom 通知展示
     if (m.role === "user") turnIndex += 1;
     else if (m.role === "assistant") messageIndex += 1;
     const content = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
@@ -2121,7 +2122,7 @@ async function navigateAttachedSessionTree(session, entryId, { timeoutMs } = {})
   }
   const landing = treeLandingOf(target);
   const expectedLeaf = landing === "before" ? (target.parentId ?? null) : target.id;
-  const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
+  const text = landing === "before" ? (target.type === "custom_message" ? customMessageContentText(target.content) : messageTextOf(target.message)) : null;
   const warnings = landing === "at" ? danglingToolCallWarnings(entries, expectedLeaf) : [];
   if (expectedLeaf === leafIdBefore) {
     // 幂等早退：当前 leaf 已是目标落点（读侧 overlay/pin 已反映），不发 control、不谎报成功。
@@ -2205,7 +2206,7 @@ async function navigateSessionTree(session, entryId, opts = {}) {
   }
   const landing = treeLandingOf(target);
   const expectedLeaf = landing === "before" ? target.parentId ?? null : target.id;
-  const text = landing === "before" ? messageTextOf(target.type === "custom_message" ? { content: target.content } : target.message) : null;
+  const text = landing === "before" ? (target.type === "custom_message" ? customMessageContentText(target.content) : messageTextOf(target.message)) : null;
   const warnings = landing === "at" ? danglingToolCallWarnings(entries, expectedLeaf) : [];
   if (leafIdBefore === expectedLeaf) {
     // 幂等早退：当前 leaf 已是目标落点（重复点击/超时重试/「已在 parent」），不发 prompt、不重排帧；
@@ -3929,10 +3930,13 @@ export function createHubServer({
             }
           } else {
             // 非 live：一级会话找不到时回退到子会话索引（只查索引，不做目录扫描，见 `childSessions`）。
-            const entry = findSession(sessionId) ?? childSessions.get(sessionId) ?? null;
+            const fileEntry = findSession(sessionId);
+            const childEntry = fileEntry ? null : childSessions.get(sessionId) ?? null;
+            const entry = fileEntry ?? childEntry;
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
             source = "file";
             all = readHistory(entry.file);
+            if (childEntry) all = all.filter((m) => m?.role !== "custom"); // 只读子页不扩大展示 custom 通知
           }
           let page;
           let aroundPage = null;
@@ -4004,8 +4008,9 @@ export function createHubServer({
             // 与 attach `AttachedSession.command("get_entries")` 同一口径（REVIEW P2-1）：认 rewind 哨兵有效 leaf，
             // 不把 pin custom 记录自身的 id 当 leafId（pin at=null ⇒ null；坏 pin 忽略）。
             const leafId = effectiveLeafIdFromRecords(entries);
+            const wired = (Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries).map(sanitizeTreeEntryForWire);
             return json(res, 200, {
-              entries: Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries,
+              entries: wired,
               leafId,
               nextSince: leafId ?? since,
             });
@@ -4023,8 +4028,9 @@ export function createHubServer({
             : await live.command("get_entries");
           const entries = Array.isArray(data?.entries) ? data.entries : [];
           const leafId = data?.leafId ?? null;
+          const wired = (Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries).map(sanitizeTreeEntryForWire);
           return json(res, 200, {
-            entries: Number.isFinite(limit) && limit > 0 ? entries.slice(-limit) : entries,
+            entries: wired,
             leafId,
             nextSince: leafId ?? since,
           });

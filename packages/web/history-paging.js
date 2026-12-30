@@ -178,7 +178,7 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
     if (!it) continue;
     if (it.key) historyKeys.add(it.key);
     if (it.entryId) historyEntryIds.add(it.entryId);
-    if (it.role === "user") {
+    if (it.role === "user" && it.messageType !== "custom_message") {
       const text = String(it.text ?? "").trim();
       historyUserTexts.set(text, (historyUserTexts.get(text) ?? 0) + 1);
     }
@@ -195,7 +195,7 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
       if (historyKeys.has(it.key) || seenLiveKeys.has(it.key)) continue;
     }
     if (it.entryId && historyEntryIds.has(it.entryId)) continue;
-    if (it.role === "user" && !it.entryId) {
+    if (it.role === "user" && !it.entryId && it.messageType !== "custom_message") {
       const text = String(it.text ?? "").trim();
       const left = historyUserTexts.get(text) ?? 0;
       if (left > 0) {

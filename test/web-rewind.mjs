@@ -1405,11 +1405,11 @@ function rewindEntryChecks(h) {
   );
   const cmItems = h.modelBlocks.blocksToItems([
     { role: "user", entryId: "u1", text: "问" },
-    { role: "custom", entryId: "cm1", content: [{ type: "text", text: "注入上下文" }] },
+    { role: "custom", entryId: "cm1", text: "注入上下文" },
     { role: "assistant", entryId: "a2", blocks: [{ type: "thinking", index: 0, text: "想" }] },
   ]);
   check(
-    "RE-pure：model-blocks 保留 custom_message（role custom/messageType）为注入条并带 entryId；思考块所属 item entryId 保留",
+    "RE-pure：model-blocks 将服务端 role custom 纯文本投影为注入条并带 entryId；思考块所属 item entryId 保留",
     cmItems.length === 3 && cmItems[1]?.role === "user" && cmItems[1]?.entryId === "cm1" &&
       cmItems[1]?.messageType === "custom_message" && cmItems[1]?.text === "注入上下文" &&
       cmItems[2]?.role === "assistant" && cmItems[2]?.entryId === "a2" &&
@@ -1449,8 +1449,9 @@ function rewindEntryChecks(h) {
     messages.includes('item.messageType === "custom_message"') && messages.includes('t("rewind.pickerKindCustomMessage")'),
   );
   check(
-    "RE-static：model-blocks.js 兼容 custom_message 投影（不伪造聊天行，保留 entryId）",
-    blocks.includes('m?.role === "custom" || m?.messageType === "custom_message"') && blocks.includes('messageType: custom ? "custom_message" : undefined'),
+    "RE-static：model-blocks.js 投影 role custom 纯文本（不含旧 content/customType 兼容，保留 entryId）",
+    blocks.includes('m?.role === "user" || m?.role === "custom"') && blocks.includes('messageType: custom ? "custom_message" : undefined') &&
+      !blocks.includes("customMessageText"),
   );
 }
 
@@ -1891,10 +1892,10 @@ async function selftest() {
     },
     {
       name: "re-model-blocks-drop-custom",
-      note: "model-blocks.js 不再兼容 custom_message 投影 ⇒ RE-pure 判红",
+      note: "model-blocks.js 不再投影 role custom ⇒ RE-pure 判红",
       run: async () => {
         const web = copyWeb();
-        patch(web, "model-blocks.js", 'if (m?.role === "user" || m?.role === "custom" || m?.messageType === "custom_message") {', 'if (m?.role === "user") {');
+        patch(web, "model-blocks.js", 'if (m?.role === "user" || m?.role === "custom") {', 'if (m?.role === "user") {');
         const h = await makeHarness(web);
         current = [];
         rewindEntryChecks(h);

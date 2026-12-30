@@ -891,8 +891,8 @@ async function selftest() {
         patch(
           web,
           "model-blocks.js",
-          '        text: m.text ?? (custom ? customMessageText(m) : ""),',
-          '        text: (m.text ?? "") + (Array.isArray(m.attachments) ? m.attachments.filter((a) => a?.path).map((a) => "\\n[附件] " + a.path).join("") : ""),',
+          '        text: custom ? (typeof m.text === "string" ? m.text : "") : (m.text ?? ""),',
+          '        text: (custom ? (typeof m.text === "string" ? m.text : "") : (m.text ?? "")) + (Array.isArray(m.attachments) ? m.attachments.filter((a) => a?.path).map((a) => "\\n[附件] " + a.path).join("") : ""),',
         ),
     },
     {

@@ -42,11 +42,11 @@ export function turnTails(items, { streaming = false } = {}) {
       }
     }
     if (!reply) reply = fallback;
-    const user = turn.find((m) => m.role === "user") ?? null;
+    const user = turn.find((m) => m.role === "user" && m.messageType !== "custom_message") ?? null;
     if (reply && !(streaming && reply === last)) out.push({ reply, user, hasUsage: turn.some(hasTurnUsage) });
   };
   for (const item of list) {
-    if (item.role === "user") {
+    if (item.role === "user" && item.messageType !== "custom_message") {
       flush();
       turn = [item];
       continue;

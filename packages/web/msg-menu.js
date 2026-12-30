@@ -60,7 +60,8 @@ function msgMenuItems(item, rewindTarget = null) {
   // 项表/顺序由纯函数 `messageMenuActions` 定（B-27，与安卓 MessageMenu.kt 同源）；这里只映射文案与 speaking 态。
   const hasText = Boolean(String(item.text ?? "").trim());
   const hasTurn = Boolean(turnKeyOfItem(item, state.items));
-  const acts = messageMenuActions({
+  const customNotice = item.messageType === "custom_message" || item.role === "custom";
+  const acts = customNotice ? [] : messageMenuActions({
     role: item.role,
     hasText,
     hasUsage: item.role === "assistant" && Boolean(turnUsageDetail(item, state.items, state.historyHasMore)),
@@ -92,7 +93,7 @@ function msgMenuItems(item, rewindTarget = null) {
     }
   }
   // 安卓薄壳专属端适配：展示原始 Markdown 的二次窗口（桌面浏览器直连不显示）。
-  if (shellMobileActive()) {
+  if (shellMobileActive() && !customNotice) {
     items.push({ act: "selectText", label: t("dialogs.selectText") });
   }
   return items;

@@ -341,19 +341,16 @@ export function blocksToItems(messages) {
   // 第二遍：按消息建 item + 块。
   const items = [];
   for (const m of list) {
-    if (m?.role === "user" || m?.role === "custom" || m?.messageType === "custom_message") {
+    if (m?.role === "user" || m?.role === "custom") {
       // `entryId` 是服务端检查点（`/marks`）与分页（`nextBefore`/`around`）的同一把钥匙：
       // 渲染项必须带着它，否则「刻度 → 已加载条目」和 prepend 锚点都没法按身份复原。
-      // `attachments`（attachment-cross-client-visibility-r1 方案 A）：服务端 history 投影的结构化附件清单
-      // 原样保留（不拼进 text —— 正文与旧口径逐字一致）；纯图消息 text="" 也照样建 item，卡片由清单渲染。
-      // custom_message（若 history 投影带过来）：按注入系统条同形展示，entryId 原样保留（before 落点）。
-      const custom = m?.role === "custom" || m?.messageType === "custom_message";
+      // `custom`（服务端校验后的 custom_message 投影）只带纯文本 text，不接收旧 content/customType 形状。
+      const custom = m?.role === "custom";
       items.push({
         role: "user",
         entryId: rawEntryId(m),
-        text: m.text ?? (custom ? customMessageText(m) : ""),
+        text: custom ? (typeof m.text === "string" ? m.text : "") : (m.text ?? ""),
         messageType: custom ? "custom_message" : undefined,
-        customType: custom ? String(m.customType ?? m.custom_message?.customType ?? "") : undefined,
         attachments: Array.isArray(m.attachments) ? m.attachments : [],
         ts: m.ts,
         el: null,
@@ -454,15 +451,6 @@ export function isRecoveredTermination(items, item) {
   return false;
 }
 
-/** `custom_message` 形状的 history 消息 → 正文（兼容 text / content 字符串 / content 块数组）。
- * 正常 `/history` 只投影 `type:"message"`（服务端不投影 custom_message）；若上游/夹具带来该形状，
- * 客户端按注入系统条渲染并保留 entryId，不伪造聊天行。 */
-function customMessageText(m) {
-  if (typeof m?.text === "string" && m.text) return m.text;
-  const content = Array.isArray(m?.content) ? m.content : typeof m?.content === "string" ? [{ type: "text", text: m.content }] : [];
-  return content.filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
-}
-
 /** `blocksToItems` 的旧名字（薄包装）：两条入口共用同一个构建函数，别再分叉。 */
 export function historyToItems(messages) {
   return blocksToItems(messages);
@@ -477,5 +465,6 @@ export function historyToItems(messages) {
  * @returns {Array<any>}
  */
 export function subagentChildItems(historyMessages) {
-  return historyToItems(Array.isArray(historyMessages) ? historyMessages : []);
+  const list = Array.isArray(historyMessages) ? historyMessages : [];
+  return historyToItems(list.filter((m) => m?.role !== "custom" && m?.messageType !== "custom_message"));
 }

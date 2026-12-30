@@ -368,7 +368,7 @@ export function consumeReplayFrames(frames) {
   };
   const userCounts = new Map();
   for (const item of state.items) {
-    if (item?.role !== "user") continue;
+    if (item?.role !== "user" || item.messageType === "custom_message") continue;
     const text = String(item.text ?? "").trim();
     userCounts.set(text, (userCounts.get(text) ?? 0) + 1);
   }
@@ -378,6 +378,14 @@ export function consumeReplayFrames(frames) {
   for (const ev of list) {
     if (!ev || typeof ev !== "object") continue;
     if (ev.type === "user_message") {
+      if (ev.source === "custom_message") {
+        const id = typeof ev.entryId === "string" ? ev.entryId : "";
+        if (!id) continue;
+        if (state.items.some((it) => it?.role === "user" && it.entryId === id && it.messageType === "custom_message")) continue;
+        if (staleByFloor(ev.ts)) continue;
+        passthrough.push(ev);
+        continue;
+      }
       const text = String(ev.text ?? "").trim();
       const left = userCounts.get(text) ?? 0;
       if (left > 0) {

@@ -29,13 +29,12 @@ export function handleEvent(ev) {
       break;
     }
     case "user_message": {
+      if (ev.source === "custom_message") { messages.appendCustomNotice(ev); sessions.noteCurrentRead(); break; }
       state.activeAssistant = null;
       sessions.noteCurrentRead();
-      // attach 模式下服务端也会回显用户消息（`source:"attach"`，桌面 TUI / 插件队列写进文件的那句）：
-      // 命中本机刚发的乐观气泡 ⇒ 只标已确认（DOM 不动）；否则新增。判据是纯函数（web/echo.js）；spawn 回显同通路。
+      // attach 回显（source:"attach"）命中本机乐观气泡 ⇒ 确认（DOM 不动），否则新增；判据 web/echo.js。
       const echo = planUserEcho(state.items, ev, { nowMs: Date.now() });
-      // 结构化附件（方案 A）：ev.attachments = 服务端 UPLOAD_DIR 路径清单（非 base64）；confirm 非空替换本地、空保留，append 非空挂上。
-      // R9 additive `entryId`（非空字符串才写；旧服务端不带时保持缺省，走 N1 文本对账降级）。
+      // 结构化附件：ev.attachments 路径清单（非 base64）；R9 additive entryId（非空才写）。
       const evAttachments = Array.isArray(ev.attachments) ? ev.attachments : [];
       const evEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : null;
       if (echo.action === "confirm") {
