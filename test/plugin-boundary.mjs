@@ -233,6 +233,22 @@ try {
     assert.deepEqual(boundary.receiptRunIdCandidates(jsonl), [id]);
   });
 
+  await test("子代理回执：跨行按首次出现顺序去重，不拼接分属两块的 UUID", () => {
+    const first = "cccccccc-1111-2222-3333-444444444444";
+    const second = "aaaaaaaa-1111-2222-3333-444444444444";
+    const third = "bbbbbbbb-1111-2222-3333-444444444444";
+    const split = "dddddddd-1111-2222-3333-444444444444";
+    const receipt = (...texts) => JSON.stringify({
+      type: "message",
+      message: { role: "toolResult", toolName: "subagent", content: texts.map((text) => ({ type: "text", text })) },
+    });
+    const jsonl = [
+      receipt(first.toUpperCase(), second), "{broken",
+      receipt(second, split.slice(0, 16), split.slice(16), first, third),
+    ].join("\r\n");
+    assert.deepEqual(boundary.receiptRunIdCandidates(jsonl), [first, second, third]);
+  });
+
   await test("子代理面板与路径基准：首个有效步骤、缺失计数保留 null、相对 cwd 不充当基准", () => {
     const raw = { steps: [null, { label: "a\n b", agent: "worker", toolCount: "0" }], startedAt: 10, lastUpdate: 15 };
     assert.deepEqual(boundary.agentPanelFields(raw, "running"), {

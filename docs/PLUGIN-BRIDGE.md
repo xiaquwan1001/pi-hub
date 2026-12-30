@@ -87,7 +87,7 @@ src/plugin-boundary/
 
 **S3 未接线的重启采集与复核单列**：`captureSubagentHandoff` / `recheckSubagentHandoff` 仍保留，未接入 `admin.mjs`。`handoffHasSessionFile` 读取 `cwd`；`isWorkflowDerived` / `handoffModeOf` 读取步骤、工作流父 ID 与模式；`captureHandoffEntry` 读取首步、标签、代理、时间及输出/产物路径。门只在对应函数体内保留这些既有读取（`HANDOFF_READS`），没有为整个 `subagent-runs.mjs` 或整个重启段放行；共用的在线收集仍受检。不得据此恢复重启交接。
 
-S4 是针对当前源码结构的静态回归门：去注释后按函数和子代理路由检查调用点、原始字段访问和拼参特征，区分已解码的 `fields` 与原始 `status`。不全仓禁用 `status`、`steps`、`--child`；原 wire 字面量仍连注释一起扫，白名单仍为空。改名、拆分调用点时同步调整锚点和副本用例。动态生成的属性、跨函数数据流仍需代码审查和行为测试。
+S4 是针对当前源码结构的静态回归门：去注释后按函数和子代理路由检查调用点、原始字段访问和拼参特征，区分已解码的 `fields` 与原始 `status`。不全仓禁用 `status`、`steps`、`--child`；原 wire 字面量仍连注释一起扫，白名单仍为空。`server.mjs`、`subagent-runs.mjs`、边界 `index.mjs` 和上述两个编解码模块缺失或为零字节时直接报错。改名、拆分调用点时同步调整锚点和副本用例。静态门不验证实参语义、动态生成的属性或跨函数数据流，仍须代码审查和行为测试。
 
 ## 3 契约口径与降级
 
@@ -160,7 +160,7 @@ S4 是针对当前源码结构的静态回归门：去注释后按函数和子�
 | 命令 | 判据 |
 |---|---|
 | `node scripts/check-plugin-boundary.mjs` | 核心零直连 + 子代理在线编解码 + 边界厚度/预算 + 旧薄壳；违例列 `文件:行` |
-| `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本分别注入原四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 / 边界 import 核心）和回执判断、面板/路径回读、重启例外扩张、路由拼参、移除边界调用；必须 rc=1 且命中对应文件和原因。合法同名用法与恢复后 rc=0。 |
+| `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本分别注入原四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 / 边界 import 核心）和接缝文件缺失、回执判断、面板/路径回读（含括号别名和空对象兜底）、重启例外扩张、路由拼参、移除边界调用；必须 rc=1 且命中对应文件和原因。合法同名用法与恢复后 rc=0。 |
 | `node test/plugin-boundary.mjs` | 契约归一/降级、env 卫生/注入、attach-relay socket 入口 create/close、HTTP 只读 manifest/health、子代理编解码、barrel 与旧导出名 identity；不 spawn 真 pi |
 | `node test/plugin-core-api.mjs` / `owner-attach.mjs` / `ui-confirm-timeout.mjs` | 插件契约与 UI 请求行为真集成（测试需本仓 devDependencies 已安装；缺依赖按原口径 77/SKIP 不算绿）；判活/等待旧测试已随插件保活退役移除 |
 | `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单：20 条（`ops.mjs` / `boot-config.mjs` 已删除） |

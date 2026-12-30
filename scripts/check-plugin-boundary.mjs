@@ -168,6 +168,11 @@ const HANDOFF_READS = new Map([
   ["handoffModeOf", ["mode"]],
   ["captureHandoffEntry", ["firstStep", "steps", "label", "title", "agent", "startedAt", "lastUpdate", "lastActivityAt", "outputFile", "artifactsDir"]],
 ]);
+// walkMjs 跳过缺席的输入；没有被检查的调用点不能报「已走边界」。
+const SEAM_FILES = [
+  "server.mjs", "subagent-runs.mjs", "plugin-boundary/index.mjs",
+  "plugin-boundary/subagent-runs-compat.mjs", "plugin-boundary/subagent-steer-compat.mjs",
+];
 const ONLINE_READS = new Map([
   ["sessionRunIds", ["receiptRunIdCandidates"]],
   ["childSessionOf", ["stepSessionFileCandidates", "stepSessionFileBase"]],
@@ -181,6 +186,9 @@ const STATUS_KEYS = new Set([
 
 /** 区分插件状态和解码后的 fields / 会话头 head / 公开响应 agent。只追本函数内的直接别名。 */
 function checkStatusReads({ body, start }, allowed, report) {
+  // 只在表达式起点展开 (status) / (status ?? {})；保持偏移，不把解码调用 fn(status).label 当成原始字段。
+  body = body.replace(/(^|[=(:,?;!&|{]|\breturn\b)\s*\(\s*(?:status|step)\s*(?:(?:\?\?|\|\|)\s*\{\s*\})?\s*\)/gm,
+    (match, prefix) => prefix + match.slice(prefix.length).replace(/[(){}?|]/g, " "));
   const raw = new Set(["status", "step"]);
   for (const m of body.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:readStatus\s*\(|status\s*(?=;|\?\?|\|\||$))/gm)) raw.add(m[1]);
   const check = (at, key) => {
@@ -248,7 +256,12 @@ function checkSubagentSeams(rel, text, fails) {
 
 /** 扫核心（除 plugin-boundary/**）：禁插件包加载与 wire 字面量（注释也扫）。 */
 function checkCore(srcDir, fails) {
-  for (const file of walkMjs(srcDir)) {
+  const files = walkMjs(srcDir);
+  for (const rel of SEAM_FILES) {
+    const file = path.join(srcDir, rel);
+    if (!files.includes(file) || fs.statSync(file).size === 0) fails.push(`src/${rel}: 子代理接缝源码缺失或为空`);
+  }
+  for (const file of files) {
     const relFromSrc = path.relative(srcDir, file).split(path.sep).join("/");
     if (relFromSrc.startsWith("plugin-boundary/")) continue;
     const text = fs.readFileSync(file, "utf8");
@@ -305,7 +318,9 @@ if (SELFTEST) {
     const original = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null;
     if (anchor && original?.split(anchor).length !== 2) throw new Error(`${name} 锚点不唯一或缺失：${anchor}`);
     try {
-      fs.writeFileSync(target, anchor ? original.replace(anchor, () => content) : (original ?? "") + "\n" + content);
+      if (content === null) fs.unlinkSync(target);
+      else if (content === "") fs.truncateSync(target);
+      else fs.writeFileSync(target, anchor ? original.replace(anchor, () => content) : (original ?? "") + "\n" + content);
       verify(name, file, expect);
     } finally {
       if (original === null) fs.rmSync(target, { force: true });
@@ -315,6 +330,10 @@ if (SELFTEST) {
   try {
     fs.cpSync(REAL_SRC, copy, { recursive: true });
     verify("baseline");
+    for (const file of SEAM_FILES) {
+      probe(`missing-${file}`, file, null, "子代理接缝源码缺失或为空");
+    }
+    probe("empty-barrel", "plugin-boundary/index.mjs", "", "子代理接缝源码缺失或为空");
     probe("core-direct-plugin-package", "__bad-direct.mjs",
       'import { mailboxRoot } from "pi-mailbox/contract";\nexport const bad = mailboxRoot;', "核心直接加载插件契约包");
     probe("core-wire-literal-leak", "__bad-wire.mjs",
@@ -338,6 +357,10 @@ if (SELFTEST) {
       "子代理私有字段回读 steps", panel);
     probe("subagent-panel-alias", runs,
       `const raw = status;\nconst n = raw?.toolCount;\n${panel}`, "子代理私有字段回读 toolCount", panel);
+    probe("subagent-panel-default", runs,
+      `const count = (status ?? {}).toolCount;\n${panel}`, "子代理私有字段回读 toolCount", panel);
+    probe("subagent-panel-grouped-alias", runs,
+      `const raw = (status);\nconst name = raw?.label;\n${panel}`, "子代理私有字段回读 label", panel);
     probe("subagent-panel-destructure", runs,
       `const { lastUpdate: ts } = status ?? {};\n${panel}`, "子代理私有字段回读 lastUpdate", panel);
     probe("subagent-child-base", runs,
@@ -358,6 +381,8 @@ if (SELFTEST) {
         return [status?.steps, steps, status.toolCount, "--child", message.toolName === "grep"];
       }`);
     probe("legal-other-status", runs, 'function plan(status) { return [status.steps, status.toolCount, "--child"]; }');
+    probe("legal-decoded-call", runs,
+      `${panel}\nconst title = agentPanelFields(status).label;`, null, panel);
     probe("legal-panel-fields", runs,
       `${panel}\n// status?.steps; message.toolName === "subagent"\nconst label = fields.label ?? "status.toolCount";`,
       null, panel);
