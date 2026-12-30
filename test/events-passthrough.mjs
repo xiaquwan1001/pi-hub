@@ -243,10 +243,10 @@ test("tool_execution_update 短 partialResult 不截断", () => {
   assert.equal(out.emit.preview, "partial output");
 });
 
-test("entry_appended 小 entry 原样透传", () => {
+test("entry_appended 只透传安全摘要（不泄露 data/details/原始 entry）", () => {
   const entry = { type: "custom", id: "e1", data: { n: 1 } };
   const out = normalizeEvent({ type: "entry_appended", entry });
-  assert.deepEqual(out.emit, { type: "entry_appended", entry });
+  assert.deepEqual(out.emit, { type: "entry_appended", entry: { type: "custom", id: "e1" } });
 });
 
 test("entry_appended 超 8192 字节降级为 {type,id,truncated:true}", () => {

@@ -6403,7 +6403,7 @@ const SCENARIO_RW_SETUP = `(async () => {
       { role: "assistant", entryId: "a3", model: "rw-model", ts: 4, blocks: [{ type: "thinking", index: 0, text: "思考二" }, { type: "toolCall", index: 1, id: "call-1", name: "bash", args: { command: "ls" } }] },
       { role: "toolResult", entryId: "tr1", toolCallId: "call-1", toolName: "bash", text: "ok", ts: 4.5 },
       { role: "assistant", entryId: "a4", model: "rw-model", ts: 5, blocks: [{ type: "thinking", index: 0, text: "思考三" }, { type: "text", index: 1, text: "完成" }] },
-      { role: "custom", entryId: "cm1", ts: 5.5, content: [{ type: "text", text: "注入上下文" }] },
+      { role: "custom", entryId: "cm1", ts: 5.5, text: "注入上下文" },
       { role: "user", entryId: "u5", text: "旧会话问题", ts: 6 },
       { role: "assistant", ts: 7, blocks: [{ type: "thinking", index: 0, text: "未落盘思考" }, { type: "text", index: 1, text: "旧会话回答" }] },
     ];

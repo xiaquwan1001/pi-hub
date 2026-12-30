@@ -103,8 +103,8 @@ export function turnKeyOf(items, item) {
   const index = list.indexOf(item);
   if (index < 0) return "";
   let start = index;
-  while (start > 0 && list[start]?.role !== "user") start -= 1;
-  const head = list[start]?.role === "user" ? list[start] : null;
+  while (start > 0 && (list[start]?.role !== "user" || list[start]?.messageType === "custom_message")) start -= 1;
+  const head = list[start]?.role === "user" && list[start]?.messageType !== "custom_message" ? list[start] : null;
   return String(head?.key ?? head?.entryId ?? `idx:${start}`);
 }
 
@@ -113,9 +113,9 @@ function turnOf(items, item) {
   const index = list.indexOf(item);
   if (index < 0) return { items: [item], key: "" };
   let start = index;
-  while (start > 0 && list[start]?.role !== "user") start -= 1;
+  while (start > 0 && (list[start]?.role !== "user" || list[start]?.messageType === "custom_message")) start -= 1;
   let end = start + 1;
-  while (end < list.length && list[end]?.role !== "user") end += 1;
+  while (end < list.length && (list[end]?.role !== "user" || list[end]?.messageType === "custom_message")) end += 1;
   return { items: list.slice(start, end), key: turnKeyOf(list, item) };
 }
 
@@ -123,7 +123,7 @@ function turnOf(items, item) {
 export function turnMetaItem(items, end = items.length) {
   for (let i = end - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.role === "user") break;
+    if (it.role === "user" && it.messageType !== "custom_message") break;
     if (it.role !== "assistant") continue;
     if ((it.blocks ?? []).some(b => b.kind === "text" && String(b.text ?? "").trim())) {
       return it.streaming ? null : it;
@@ -135,7 +135,7 @@ export function turnMetaItem(items, end = items.length) {
 /** 只比较之前各轮实际展示的答复；跳过缺模型记录的轮次，绝不用当前选择回填历史。 */
 export function previousTurnModel(items, item) {
   for (let i = items.indexOf(item) - 1; i >= 0; i--) {
-    if (items[i].role !== "user") continue;
+    if (items[i].role !== "user" || items[i].messageType === "custom_message") continue;
     const model = turnMetaItem(items, i)?.model;
     if (typeof model === "string" && model.trim()) return model;
   }
@@ -222,7 +222,7 @@ export function placeTurnProcess(item, hooks) {
   const list = items ?? [item];
   let isTailTurn = true;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]?.role !== "user") continue;
+    if (list[i]?.role !== "user" || list[i]?.messageType === "custom_message") continue;
     isTailTurn = turnKeyOf(list, list[i]) === turn.key;
     break;
   }

@@ -406,6 +406,17 @@ export function appendItemEl(item) {
   relocateFor("block", { grewByBlock: true });
 }
 
+/** 实时 custom_message 通知（user_message source=custom_message）按 entryId 去重追加。 */
+export function appendCustomNotice(ev) {
+  const entryId = typeof ev?.entryId === "string" && ev.entryId ? ev.entryId : "";
+  if (!entryId) return null;
+  if (state.items.some((it) => it?.role === "user" && it.entryId === entryId && it.messageType === "custom_message")) return null;
+  const item = { role: "user", entryId, text: typeof ev.text === "string" ? ev.text : "", messageType: "custom_message", ts: ev.ts, el: null, refs: null, live: true };
+  state.items.push(item);
+  appendItemEl(item);
+  return item;
+}
+
 /** 删掉一条渲染项（发送失败的乐观气泡）：数据与 DOM 一起删，否则屏上留下一条服务端不认的假消息。 */
 export function removeItem(item) {
   const index = state.items.indexOf(item);
@@ -501,10 +512,7 @@ function patchBlock(item, block) {
   if (cardOpen !== null) setDetailsOpen(block.refs.card, cardOpen);
 }
 
-/**
- * 插件注入消息（pi-plugins `notifyTag`，语法冻结）的可折叠系统条：标签当 `summary` 徽标，
- * `【pi:handoff:kickoff】` 后面的正文放折叠体。只造一次，之后复用同一个 `<details>`（保留展开态）。
- */
+/** 插件注入消息/通知的系统条（只造一次）；custom_message 用同一容器纯文本展示。 */
 function ensureSysTag(item) {
   if (item.refs.sysTag) return item.refs.sysTag;
   const bar = document.createElement("details");
@@ -544,18 +552,15 @@ function syncSysTagChrome(item) {
   if (refs.sysTagMore) refs.sysTagMore.textContent = shell ? t(bar.open ? "shell.collapse" : "shell.expand") : "";
 }
 
-/**
- * 用户侧渲染项的两种形态：无标签（手敲提问）⇒ md 气泡 + 复制/回填图钉；有 `【pi:<source>[:<kind>]】`
- * 标签（插件注入的 handoff kickoff 等）⇒ 可折叠系统徽标条（气泡与图钉都隐藏，正文放折叠体里）。
- */
+/** 用户侧渲染项：普通提问 md 气泡+图钉；标签注入/ custom_message 走系统条（气泡与图钉隐藏）。 */
 function patchUserItem(item) {
   const refs = item.refs;
   const wrap = item.el;
   // dispatch-r12 §1.2e：行内编辑中不重画/不覆盖气泡（bubble 已隐藏、编辑框在 DOM 里）。
   if (item.editing === true) return;
-  const rawTag = notifyTagOf(item.text);
   const custom = item.messageType === "custom_message";
-  const tag = rawTag ?? (custom ? { tag: item.customType || t("rewind.pickerKindCustomMessage"), body: item.text } : null);
+  const rawTag = custom ? null : notifyTagOf(item.text);
+  const tag = rawTag ?? (custom ? { tag: t("rewind.pickerKindCustomMessage"), body: item.text } : null);
   if (!tag) {
     wrap?.classList.remove("tagged");
     if (refs.sysTag) refs.sysTag.hidden = true;
@@ -577,7 +582,14 @@ function patchUserItem(item) {
   refs.bubble.innerHTML = "";
   refs.tools.hidden = true;
   refs.sysTagLabel.textContent = tag.tag;
-  refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+  if (custom) {
+    bar.open = true;
+    refs.sysTagBody.className = "sys-tag-body sys-tag-plain";
+    refs.sysTagBody.textContent = tag.body ?? "";
+  } else {
+    refs.sysTagBody.className = "sys-tag-body md";
+    refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+  }
   syncSysTagChrome(item);
 }
 

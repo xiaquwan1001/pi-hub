@@ -76,10 +76,10 @@ import { parsePathList, serializePathList } from "./workspaces.js";
 /** 这条消息所在那一轮的 user 消息（assistant 往前找最近一条 user；user 自带）。 */
 function turnUserFor(item) {
   if (!item) return null;
-  if (item.role === "user") return item;
+  if (item.role === "user" && item.messageType !== "custom_message") return item;
   const start = state.items.indexOf(item);
   for (let i = start; i >= 0; i -= 1) {
-    if (state.items[i].role === "user") return state.items[i];
+    if (state.items[i].role === "user" && state.items[i].messageType !== "custom_message") return state.items[i];
   }
   return null;
 }
@@ -109,7 +109,7 @@ async function rewindTo(item) {
 /** 顶栏「回滚」：回滚最后一轮提问（最新一条 user 消息）。 */
 export function rewindLastTurn() {
   for (let i = state.items.length - 1; i >= 0; i -= 1) {
-    if (state.items[i].role === "user") {
+    if (state.items[i].role === "user" && state.items[i].messageType !== "custom_message") {
       rewindTo(state.items[i]);
       return;
     }

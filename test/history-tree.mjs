@@ -194,7 +194,7 @@ function runAssertions(mod) {
 const MUTANTS = [
   {
     name: "改回线性（activeHistoryRecords 不再沿 parentId 回溯）",
-    edits: [{ file: "sessions-index.mjs", find: "messagesFromRecords(activeHistoryRecords(parseRecords(text)))", replace: "messagesFromRecords(parseRecords(text))" }],
+    edits: [{ file: "sessions-index.mjs", find: "messagesFromRecords(activeHistoryRecords(records), {}, { duplicateIds: duplicateEntryIds(records) })", replace: "messagesFromRecords(records, {}, { duplicateIds: duplicateEntryIds(records) })" }],
   },
   {
     name: "leaf 取成第一条非 session 条目（不是最后一条）",

@@ -829,6 +829,76 @@ export function activeEntryPath(entries, leafId) {
   return path.reverse();
 }
 
+/** `custom_message.content` 严格投影：字符串或全为 `{type:"text",text:string}` 的有序块 → 纯文本；否则 null。 */
+export function customMessageContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  const parts = [];
+  for (const b of content) {
+    if (!b || typeof b !== "object" || b.type !== "text" || typeof b.text !== "string") return null;
+    parts.push(b.text);
+  }
+  return parts.join("\n");
+}
+
+/** 树条目里的重复 id（非空字符串；session 头不参与）。重复 id 的 custom_message 不可核实，不投影。 */
+export function duplicateEntryIds(entries) {
+  const seen = new Set();
+  const dup = new Set();
+  for (const rec of Array.isArray(entries) ? entries : []) {
+    if (!rec || typeof rec !== "object" || rec.type === "session") continue;
+    const id = rec.id;
+    if (typeof id !== "string" || !id.trim()) continue;
+    if (seen.has(id)) dup.add(id);
+    else seen.add(id);
+  }
+  return dup;
+}
+
+/**
+ * 可展示的 custom_message 条目 → 安全投影 `{entryId,text,ts}`；不返回 details/customType/原始 content。
+ * 条件：type=custom_message、id 唯一非空字符串、display 严格 true、customType 非空字符串、content 合法。
+ */
+export function projectCustomMessage(rec, duplicateIds = null) {
+  if (!rec || typeof rec !== "object" || rec.type !== "custom_message") return null;
+  const id = rec.id;
+  if (typeof id !== "string" || !id.trim()) return null;
+  if (duplicateIds instanceof Set && duplicateIds.has(id)) return null;
+  if (rec.display !== true) return null;
+  if (typeof rec.customType !== "string" || !rec.customType.trim()) return null;
+  const text = customMessageContentText(rec.content);
+  if (text === null) return null;
+  return {
+    entryId: id,
+    text,
+    ts: typeof rec.timestamp === "string" && rec.timestamp ? rec.timestamp : null,
+  };
+}
+
+/** `/entries` 线级条目收窄：不返回 details/data；custom_message 不返回 customType/display/原始块。 */
+export function sanitizeTreeEntryForWire(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const out = { ...entry };
+  delete out.details;
+  delete out.data;
+  delete out.customType;
+  delete out.display;
+  if (out.message && typeof out.message === "object") {
+    const message = { ...out.message };
+    delete message.details;
+    delete message.data;
+    delete message.customType;
+    delete message.display;
+    out.message = message;
+  }
+  if (out.type === "custom_message") {
+    const text = customMessageContentText(entry.content);
+    if (text === null) delete out.content;
+    else out.content = text;
+  }
+  return out;
+}
+
 /**
  * `/tree <entryId>` 的落点语义（对齐 pi 1.10.0 `resolveTreeNavigationTarget`）：
  * `type==="message" && role==="user"` 或 `custom_message` ⇒ `"before"`（leaf 移到其 `parentId`，回到这条之前）；
@@ -975,15 +1045,42 @@ function decorateWithAttachments(messages, metas) {
  * 按协议 additive `attachments[]` 投影 user 消息（空数组不写键）；`attachOpts` 可注入
  * uploadDir/materialize（默认走 UPLOAD_DIR 内容寻址材料化）。
  */
-function messagesFromRecords(records, attachOpts = {}) {
+function messagesFromRecords(records, attachOpts = {}, meta = {}) {
   const out = [];
   // 会话内位置计数：一轮 = 一条 user 消息；messageIndex = 第几条 assistant（口径 = `advanceCounters`）。
   // 与 `attached-session.mjs` 的实时口径一致，客户端因此能用同一把 key 认消息。
   let counters = { turnIndex: 0, messageIndex: 0 };
   for (const rec of records) {
+    if (rec?.type === "custom_message") {
+      const custom = projectCustomMessage(rec, meta.duplicateIds ?? null);
+      if (!custom) continue;
+      out.push({
+        entryId: custom.entryId,
+        role: "custom",
+        text: custom.text,
+        thinking: "",
+        toolCallId: null,
+        toolName: null,
+        isError: false,
+        toolCalls: [],
+        blocks: [],
+        turnIndex: counters.turnIndex,
+        messageIndex: counters.messageIndex,
+        ts: custom.ts,
+        usage: null,
+        model: null,
+        provider: null,
+        durationMs: null,
+        stopReason: null,
+        errorMessage: null,
+      });
+      continue;
+    }
     if (rec?.type !== "message") continue;
     const m = rec.message;
     if (!m) continue;
+    // role:"custom" 不是树上的 custom_message 条目（无树项/无法核实）⇒ 不当通知展示。
+    if (m.role === "custom") continue;
     if (m.role === "user" || m.role === "assistant") counters = advanceCounters(counters, m.role);
     const { turnIndex, messageIndex } = counters;
     const content = Array.isArray(m.content) ? m.content : [{ type: "text", text: m.content ?? "" }];
@@ -1044,7 +1141,7 @@ function messagesFromRecords(records, attachOpts = {}) {
  */
 export function activeHistoryMessages(entries, leafId, opts = {}) {
   const path = activeEntryPath(entries, leafId);
-  return path.length ? messagesFromRecords(path, attachOptionsOf(opts)) : [];
+  return path.length ? messagesFromRecords(path, attachOptionsOf(opts), { duplicateIds: duplicateEntryIds(entries) }) : [];
 }
 
 /**
@@ -1162,12 +1259,14 @@ export function lastTreeLeafId(file) {
  * @returns {any[]}
  */
 function parseHistoryText(text) {
-  return messagesFromRecords(activeHistoryRecords(parseRecords(text)));
+  const records = parseRecords(text);
+  return messagesFromRecords(activeHistoryRecords(records), {}, { duplicateIds: duplicateEntryIds(records) });
 }
 
 /** 同 parseHistoryText，但带测试注入的附件选项（自定义 uploadDir/materialize，不进 LRU 缓存）。 */
 function parseHistoryTextWithAttachOptions(text, attachOpts) {
-  return messagesFromRecords(activeHistoryRecords(parseRecords(text)), attachOpts);
+  const records = parseRecords(text);
+  return messagesFromRecords(activeHistoryRecords(records), attachOpts, { duplicateIds: duplicateEntryIds(records) });
 }
 
 /** toolCall 块的可搜文本：工具名 + 参数字符串（对象参数按 JSON 原文）。 */
@@ -1198,7 +1297,8 @@ function toolCallSearchText(name, args) {
  * @returns {Array<{entryId:string|null, role:string, blockType:"text"|"thinking"|"toolCall"|"toolResult", turnIndex:number, messageIndex:number, text:string}>}
  */
 export function parseSearchSegments(text) {
-  const messages = messagesFromRecords(activeHistoryRecords(parseRecords(text)), { materialize: null });
+  const records = parseRecords(text);
+  const messages = messagesFromRecords(activeHistoryRecords(records), { materialize: null }, { duplicateIds: duplicateEntryIds(records) });
   const segments = [];
   const push = (m, blockType, body) => {
     if (typeof body !== "string" || !body.trim()) return;
@@ -1259,7 +1359,8 @@ export function readHistoryWindowed(file, opts = {}) {
   }
   const head = parseRecords(readHead(file, HEAD_RETRY_BYTES));
   const tail = parseRecords(readTail(file, stat.size, TAIL_RETRY_BYTES).text);
-  const messages = messagesFromRecords(activeHistoryRecords([...head, ...tail]), attachOptionsOf(opts));
+  const records = [...head, ...tail];
+  const messages = messagesFromRecords(activeHistoryRecords(records), attachOptionsOf(opts), { duplicateIds: duplicateEntryIds(records) });
   return { messages, truncated: true };
 }
 

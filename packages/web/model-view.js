@@ -406,7 +406,7 @@ export function lastTurnItems(items) {
   if (!list.length) return [];
   let start = 0;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]?.role === "user") {
+    if (list[i]?.role === "user" && list[i]?.messageType !== "custom_message") {
       start = i;
       break;
     }
@@ -730,7 +730,7 @@ export function rewindTurnInfo(items, userItem) {
   if (index < 0) return { ok: false, cut: 0, isLast: false };
   let lastUserIndex = -1;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]?.role === "user") {
+    if (list[i]?.role === "user" && list[i]?.messageType !== "custom_message") {
       lastUserIndex = i;
       break;
     }

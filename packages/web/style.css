@@ -1188,6 +1188,10 @@ body.creating-session .group-new {
   font-size: 13px;
   color: var(--fg);
 }
+.sys-tag-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* 空正文气泡（只有思考/工具、还没出文字）不画框：否则「思考过程」和工具卡之间
  * 会多出一个空的白板框，看着像空行。 */

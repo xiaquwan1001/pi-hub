@@ -53,17 +53,17 @@ function userIndexFor(item) {
   let index = -1;
   for (const it of state.items) {
     if (it === item) return index;
-    if (it.role === "user") index += 1;
+    if (it.role === "user" && it.messageType !== "custom_message") index += 1;
   }
   return index;
 }
 /** 分叉锚点的 `item`：user 自带；assistant 项往前找最近一条 user（「从这一轮之后分叉」语义不变）。 */
 function forkAnchorItemFor(item) {
   if (!item) return null;
-  if (item.role === "user") return item;
+  if (item.role === "user" && item.messageType !== "custom_message") return item;
   const start = state.items.indexOf(item);
   for (let i = start; i >= 0; i -= 1) {
-    if (state.items[i]?.role === "user") return state.items[i];
+    if (state.items[i]?.role === "user" && state.items[i]?.messageType !== "custom_message") return state.items[i];
   }
   return null;
 }
@@ -175,7 +175,7 @@ export async function abortRunAndWait({ id = state.sessionId, timeoutMs = 5000 }
  * @returns {Promise<number>} 本次补上的条目数
  */
 export async function reconcileLiveEntryIds({ id = state.sessionId } = {}) {
-  const needs = (state.items ?? []).some((it) => it?.role === "user" && it.live === true && !it.entryId);
+  const needs = (state.items ?? []).some((it) => it?.role === "user" && it.messageType !== "custom_message" && it.live === true && !it.entryId);
   if (!id || !needs) return 0;
   try {
     const hist = await api(historyPageQuery(id, null, HISTORY_PAGE_SIZE));

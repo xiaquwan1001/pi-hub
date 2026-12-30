@@ -8,7 +8,7 @@ import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
-import { PREVIEW_MAX, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory, readSessionRecords } from "./sessions-index.mjs";
 import { mintSessionToken, rekeySessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -276,6 +276,9 @@ export class LiveSession {
     this.toolBlocks = new Map();
     /** 已带 entryId 发过的 user 条目 id（落盘尾窗解析时排除旧条目，同文本重发不误认）。 */
     this.seenUserEntryIds = new Set();
+    /** 已发过的 custom_message 条目 id（同一树条目多触发源只发一次）。 */
+    this.emittedCustomEntryIds = new Set();
+    this.#seedCustomMessages();
     /** 等待解析 entryId 的 user_message（null = 无挂起）；期间后续 pi 事件进 heldRecs 保序。 */
     this.pendingUserMessage = null;
     this.heldRecs = [];
@@ -561,8 +564,45 @@ export class LiveSession {
         this.emit(out.emit);
       }
     }
+    const customTrigger = customMessageTriggerOf(rec);
+    if (customTrigger) this.#emitCustomMessage(customTrigger.entryId);
     if (out.usageAt != null) this.lastUsageAt = out.usageAt;
     if (out.usageEmit) this.emit(out.usageEmit);
+  }
+
+  #seedCustomMessages() {
+    for (const m of this.#activeCustomMessages()) this.emittedCustomEntryIds.add(m.entryId);
+  }
+
+  /** 当前会话文件活动树上的可展示 custom_message（与 /history 同一投影口径；不读事件正文）。 */
+  #activeCustomMessages() {
+    if (!this.sessionFile) return [];
+    const records = readSessionRecords(this.sessionFile).filter((r) => r && typeof r === "object" && r.type !== "session");
+    if (!records.length) return [];
+    let leafId = null;
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (typeof records[i].id === "string" && records[i].id) { leafId = records[i].id; break; }
+    }
+    if (!leafId) return [];
+    return activeHistoryMessages(records, leafId).filter(
+      (m) => m?.role === "custom" && typeof m.entryId === "string" && m.entryId,
+    );
+  }
+
+  /** 触发实时通知时只从活动树投影正文；事件帧仅作写盘触发，不采信其内容。 */
+  #emitCustomMessage(targetId = null) {
+    const list = this.#activeCustomMessages();
+    if (!list.length) return;
+    const hit = targetId ? list.find((m) => m.entryId === targetId) : list[list.length - 1];
+    if (!hit || this.emittedCustomEntryIds.has(hit.entryId)) return;
+    this.emittedCustomEntryIds.add(hit.entryId);
+    this.emit({
+      type: "user_message",
+      text: hit.text,
+      ts: typeof hit.ts === "string" ? hit.ts : "",
+      source: "custom_message",
+      entryId: hit.entryId,
+    });
   }
 
   /**
@@ -832,6 +872,7 @@ export class LiveSession {
    */
   adoptCounters(file = this.sessionFile) {
     if (!file) return false;
+    this.#seedCustomMessages();
     const messages = readHistory(file);
     if (!messages.length) return false;
     const counters = countersFromMessages(messages);
@@ -1261,17 +1302,35 @@ function summarizeRetry(phase, ev) {
   };
 }
 
-/** entry_appended：序列化超 8 KB 时只保留 {type,id,truncated:true}，避免 SSE 被大 entry 撑爆。 */
+/** entry_appended 只发安全摘要（不返回原始 entry / details / data / content）；超 8 KB 或已截短标 truncated。 */
 function entryForWire(entry) {
   if (!entry || typeof entry !== "object") return entry ?? null;
+  const summary = {
+    type: typeof entry.type === "string" ? entry.type : null,
+    id: typeof entry.id === "string" ? entry.id : null,
+  };
   let size;
   try {
     size = Buffer.byteLength(JSON.stringify(entry), "utf8");
   } catch {
-    return { type: entry.type ?? null, id: entry.id ?? null, truncated: true };
+    return { ...summary, truncated: true };
   }
-  if (size <= ENTRY_APPENDED_MAX_BYTES) return entry;
-  return { type: entry.type ?? null, id: entry.id ?? null, truncated: true };
+  if (size > ENTRY_APPENDED_MAX_BYTES || entry.truncated === true) return { ...summary, truncated: true };
+  return summary;
+}
+
+/** 仅看事件元数据决定是否触发「从活动树重投影」；截短帧/正文内容一律不读。 */
+function customMessageTriggerOf(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  if (rec.type === "message_start" || rec.type === "message_end") {
+    return rec.message?.role === "custom" ? { entryId: null } : null;
+  }
+  if (rec.type === "entry_appended") {
+    const entry = rec.entry;
+    if (!entry || typeof entry !== "object" || entry.truncated === true || entry.type !== "custom_message") return null;
+    return { entryId: typeof entry.id === "string" && entry.id ? entry.id : null };
+  }
+  return null;
 }
 
 function extractText(m) {
