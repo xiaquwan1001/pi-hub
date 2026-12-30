@@ -53,6 +53,9 @@ const SCRIPT_REPO = path.resolve(SCRIPT_DIR, ".."); // pi-hub-server 仓根
 
 const SERVER_SRC_REL = "src";
 const ANDROID_SRC_REL = "app/src/main/java/dev/pi/hub";
+/** A4 批次4：C 并行扫描（显式 --legacy-compat；旧 app/ 默认不变）。 */
+const COMPAT_SRC_REL = "legacy-compat/src/main/java/dev/pi/hub";
+const WHITELIST_ANDROID_COMPAT = "platform-boundary-whitelist-android-compat.txt";
 const WHITELIST_SERVER = "platform-boundary-whitelist-server.txt";
 const WHITELIST_ANDROID = "platform-boundary-whitelist-android.txt";
 const WHITELIST_WEB = "platform-boundary-whitelist-web.txt";
@@ -274,7 +277,7 @@ function canonicalKey(entry, prefix) {
 const ANDROID_SRC_MARKER = `${ANDROID_SRC_REL}/`;
 
 /** A5 `platform-whitelist.txt`（`<文件名> | <理由>`）→ android 源码相对路径集合。 */
-export function parseA5AndroidWhitelist(text) {
+export function parseA5AndroidWhitelist(text, marker = ANDROID_SRC_MARKER) {
   const set = new Set();
   for (const rawLine of String(text ?? "").split(/\r?\n/)) {
     const raw = rawLine.trim();
@@ -282,18 +285,18 @@ export function parseA5AndroidWhitelist(text) {
     const bar = raw.indexOf("|");
     const file = (bar >= 0 ? raw.slice(0, bar) : raw).trim().replace(/`/g, "").replace(/\\/g, "/").replace(/^\.\//, "");
     if (!file) continue;
-    const index = file.indexOf(ANDROID_SRC_MARKER);
-    set.add(index >= 0 ? file.slice(index + ANDROID_SRC_MARKER.length) : file);
+    const index = file.indexOf(marker);
+    set.add(index >= 0 ? file.slice(index + marker.length) : file);
   }
   return set;
 }
 
 /** A7 android 白名单条目（`pi-hub-android/...` 或裸相对路径）→ android 源码相对路径。 */
-function androidSrcRelOfEntry(entry) {
+function androidSrcRelOfEntry(entry, marker = ANDROID_SRC_MARKER) {
   const clean = entry.replace(/^\.\//, "");
   const withoutRepo = clean.startsWith("pi-hub-android/") ? clean.slice("pi-hub-android/".length) : clean;
-  const index = withoutRepo.indexOf(ANDROID_SRC_MARKER);
-  return index >= 0 ? withoutRepo.slice(index + ANDROID_SRC_MARKER.length) : withoutRepo;
+  const index = withoutRepo.indexOf(marker);
+  return index >= 0 ? withoutRepo.slice(index + marker.length) : withoutRepo;
 }
 
 /** 白名单条目 → 仓内实际文件路径（用于「存在」校验）。 */
@@ -389,10 +392,11 @@ function resolveServerRepo(root) {
   return null;
 }
 
-function resolveAndroidRepo(root) {
+function resolveAndroidRepo(root, legacyCompat = false) {
+  const srcRel = legacyCompat ? COMPAT_SRC_REL : ANDROID_SRC_REL;
   const suiteCandidate = path.join(root, "pi-hub-android");
-  if (fs.existsSync(path.join(suiteCandidate, ANDROID_SRC_REL))) return suiteCandidate;
-  if (fs.existsSync(path.join(root, ANDROID_SRC_REL))) return root;
+  if (fs.existsSync(path.join(suiteCandidate, srcRel))) return suiteCandidate;
+  if (fs.existsSync(path.join(root, srcRel))) return root;
   return null;
 }
 
@@ -432,7 +436,7 @@ function resolveWhitelistFile(root, name) {
  * 跑一次判据（纯判定，不退出 —— 命令行与 selftest 共用）。
  * @returns {{code:number, fails:string[], skips:string[], notes:string[], info:string[]}}
  */
-export function runCheck({ root, side = "both" }) {
+export function runCheck({ root, side = "both", legacyCompat = false }) {
   const fails = [];
   const skips = [];
   const notes = [];
@@ -494,14 +498,17 @@ export function runCheck({ root, side = "both" }) {
 
     if (current === "android") {
     // android 侧
-    const repo = resolveAndroidRepo(root);
+    const srcRel = legacyCompat ? COMPAT_SRC_REL : ANDROID_SRC_REL;
+    const androidMarker = `${srcRel}/`;
+    const whitelistName = legacyCompat ? WHITELIST_ANDROID_COMPAT : WHITELIST_ANDROID;
+    const repo = resolveAndroidRepo(root, legacyCompat);
     if (!repo) {
-      say(skips, `android 侧缺源码（找不到 pi-hub-android/${ANDROID_SRC_REL}）：没跑不是 PASS`);
+      say(skips, `android 侧缺源码（找不到 pi-hub-android/${srcRel}）：没跑不是 PASS`);
       continue;
     }
-    const whitelistFile = resolveWhitelistFile(root, WHITELIST_ANDROID);
+    const whitelistFile = resolveWhitelistFile(root, whitelistName);
     if (!whitelistFile) {
-      say(fails, `android 白名单文件缺席：${WHITELIST_ANDROID}`);
+      say(fails, `android 白名单文件缺席：${whitelistName}`);
       continue;
     }
     const { entries, malformed } = parseWhitelist(fs.readFileSync(whitelistFile, "utf8"));
@@ -518,7 +525,7 @@ export function runCheck({ root, side = "both" }) {
       }
       whitelist.set(key, reason);
     }
-    const srcDir = path.join(repo, ANDROID_SRC_REL);
+    const srcDir = path.join(repo, srcRel);
     const files = fs
       .readdirSync(srcDir, { withFileTypes: true })
       .filter((item) => item.isFile() && item.name.endsWith(".kt"))
@@ -547,23 +554,27 @@ export function runCheck({ root, side = "both" }) {
     info.push(`android 扫描 ${files.length} 文件，命中 ${hitFiles} 文件 / ${hitLines} 行，白名单 ${whitelist.size} 条（${path.basename(whitelistFile)}）`);
 
     // S2b（P2-4）：A5 `pi-hub-android/scripts/platform-whitelist.txt` 与 A7 android 清单文件集合必须相等。
-    const a5File = path.join(repo, "scripts", "platform-whitelist.txt");
+    // C 并行模式比较 `legacy-compat/platform-whitelist.txt` 与 A7 compat 清单。
+    const a5File = legacyCompat
+      ? path.join(repo, "legacy-compat", "platform-whitelist.txt")
+      : path.join(repo, "scripts", "platform-whitelist.txt");
+    const a5Label = legacyCompat ? "legacy-compat/platform-whitelist.txt" : "platform-whitelist.txt";
     if (!fs.existsSync(a5File)) {
       say(skips, `android A5 白名单缺席（${path.relative(root, a5File).split(path.sep).join("/") || a5File}）：A5/A7 两份 android 白名单集合一致性未跑，SKIP 不是 PASS`);
       continue;
     }
-    const a5Set = parseA5AndroidWhitelist(fs.readFileSync(a5File, "utf8"));
-    const a7Set = new Set([...entries.keys()].map(androidSrcRelOfEntry));
+    const a5Set = parseA5AndroidWhitelist(fs.readFileSync(a5File, "utf8"), androidMarker);
+    const a7Set = new Set([...entries.keys()].map((entry) => androidSrcRelOfEntry(entry, androidMarker)));
     const onlyA5 = [...a5Set].filter((file) => !a7Set.has(file)).sort();
     const onlyA7 = [...a7Set].filter((file) => !a5Set.has(file)).sort();
     if (onlyA5.length || onlyA7.length) {
       say(
         fails,
-        `android 两份白名单文件集合不一致（A5 ${path.relative(root, a5File).split(path.sep).join("/")} vs A7 ${WHITELIST_ANDROID}）：`
+        `android 两份白名单文件集合不一致（A5 ${a5Label} vs A7 ${whitelistName}）：`
           + `仅 A5 有 [${onlyA5.join(", ") || "无"}]；仅 A7 有 [${onlyA7.join(", ") || "无"}]`,
       );
     } else {
-      info.push(`android 两份白名单文件集合一致（A5 platform-whitelist.txt = A7 ${WHITELIST_ANDROID} = ${a5Set.size} 文件）`);
+      info.push(`android 两份白名单文件集合一致（A5 ${a5Label} = A7 ${whitelistName} = ${a5Set.size} 文件）`);
     }
     continue;
     }
@@ -634,13 +645,14 @@ function a5FromAndroidWhitelist(androidWhitelist) {
   return lines.length ? `${lines.join("\n")}\n` : "# A5 白名单（合成，空）\n";
 }
 
-function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, webFiles = {}, serverWhitelist, androidWhitelist, webWhitelist, a5Whitelist }) {
+function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, compatFiles = {}, webFiles = {}, serverWhitelist, androidWhitelist, webWhitelist, a5Whitelist, compatWhitelist, a5CompatWhitelist }) {
   const serverDir = path.join(root, "pi-hub-server");
   const androidDir = path.join(root, "pi-hub-android");
   const webDir = path.join(serverDir, "packages", "web");
   fs.mkdirSync(path.join(serverDir, "src"), { recursive: true });
   fs.mkdirSync(path.join(serverDir, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(androidDir, ANDROID_SRC_REL), { recursive: true });
+  fs.mkdirSync(path.join(androidDir, COMPAT_SRC_REL), { recursive: true });
   fs.mkdirSync(webDir, { recursive: true });
   fs.writeFileSync(path.join(serverDir, "package.json"), '{"type":"module"}\n');
   for (const [rel, content] of Object.entries(serverFiles)) {
@@ -661,10 +673,21 @@ function writeSyntheticSuite(root, { serverFiles = {}, androidFiles = {}, webFil
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_SERVER), serverWhitelist ?? "# server 白名单（合成）\n");
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_ANDROID), androidWhitelist ?? "# android 白名单（合成）\n");
   fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_WEB), webWhitelist ?? "# web 白名单（合成）\n");
+  fs.writeFileSync(path.join(serverDir, "scripts", WHITELIST_ANDROID_COMPAT), compatWhitelist ?? "# android C 白名单（合成）\n");
+  for (const [rel, content] of Object.entries(compatFiles)) {
+    const file = path.join(androidDir, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
   fs.mkdirSync(path.join(androidDir, "scripts"), { recursive: true });
   fs.writeFileSync(
     path.join(androidDir, "scripts", "platform-whitelist.txt"),
     a5Whitelist ?? a5FromAndroidWhitelist(androidWhitelist),
+  );
+  fs.mkdirSync(path.join(androidDir, "legacy-compat"), { recursive: true });
+  fs.writeFileSync(
+    path.join(androidDir, "legacy-compat", "platform-whitelist.txt"),
+    a5CompatWhitelist ?? "# A5 C 白名单（合成）\n",
   );
 }
 
@@ -883,6 +906,42 @@ export function selftest() {
     results.push(
       selftestCase(
         tmp,
+        "good-android-compat-whitelisted",
+        {
+          compatFiles: {
+            "legacy-compat/src/main/java/dev/pi/hub/OkCompat.kt": "package dev.pi.hub\nimport okhttp3.OkHttpClient\ninternal fun f() = OkHttpClient()\n",
+          },
+          compatWhitelist: "# A7 C 白名单（合成）\npi-hub-android/legacy-compat/src/main/java/dev/pi/hub/OkCompat.kt  # 合成 C 网络层已登记\n",
+          a5CompatWhitelist: "OkCompat.kt | 合成 C 网络层已登记\n",
+        },
+        {
+          why: "C 并行扫描：已登记的平台导入文件 + 两表一致 ⇒ 必绿",
+          args: (root) => ["--side", "android", "--root", root, "--legacy-compat"],
+          expectRc: 0,
+          expectText: "android 两份白名单文件集合一致",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
+        "bad-android-compat-unlisted",
+        {
+          compatFiles: {
+            "legacy-compat/src/main/java/dev/pi/hub/Lineage.kt": "package dev.pi.hub\nimport android.content.Context\ninternal fun f(c: Context) = c\n",
+          },
+        },
+        {
+          why: "C 并行扫描：白名单外平台导入 ⇒ 必红并打印 file:line",
+          args: (root) => ["--side", "android", "--root", root, "--legacy-compat"],
+          expectRc: 1,
+          expectText: "pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/Lineage.kt:2",
+        },
+      ),
+    );
+    results.push(
+      selftestCase(
+        tmp,
         "skip-missing-source",
         {},
         {
@@ -913,7 +972,7 @@ export function selftest() {
 
 function main(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
-    console.log("用法：node scripts/check-platform-boundary.mjs [--side server|android|web|both|all] [--root <suite 根>] [--selftest]");
+    console.log("用法：node scripts/check-platform-boundary.mjs [--side server|android|web|both|all] [--root <suite 根>] [--legacy-compat] [--selftest]");
     return 0;
   }
   let side = "both";
@@ -931,7 +990,8 @@ function main(argv) {
     return 2;
   }
   const consumed = new Set(["--side", "--root", sideIndex + 1, rootIndex + 1].filter((v) => v !== -1));
-  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !["--side", "--root", "--selftest"].includes(arg) && !consumed.has(index));
+  const legacyCompat = argv.includes("--legacy-compat");
+  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !["--side", "--root", "--selftest", "--legacy-compat"].includes(arg) && !consumed.has(index));
   if (unknown.length) {
     console.error(`[platform-boundary] 用法错：无法识别的参数 ${unknown.join(" ")}`);
     return 2;
@@ -939,7 +999,7 @@ function main(argv) {
   if (argv.includes("--selftest")) return selftest() ? 0 : 1;
 
   const root = path.resolve(rootIndex >= 0 ? argv[rootIndex + 1] : path.resolve(SCRIPT_REPO, ".."));
-  const result = runCheck({ root, side });
+  const result = runCheck({ root, side, legacyCompat });
   for (const line of result.info) console.log(`[platform-boundary] INFO ${line}`);
   for (const note of result.notes) console.log(`[platform-boundary] NOTE ${note}`);
   for (const skip of result.skips) console.log(`[platform-boundary] SKIP ${skip}`);

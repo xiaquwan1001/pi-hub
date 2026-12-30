@@ -55,6 +55,9 @@ HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${PI_HUB_SUITE_ROOT:-$(cd "$HUB/.." && pwd)}"
 PROTOCOL_DIR="${PI_HUB_PROTOCOL_REPO:-$HUB/packages/protocol}"
 ANDROID_API="$ROOT/pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt"
+# A4 批次4：旧消费者 C 的并行入口（默认旧 app/ 不变；缺 C 源码按 SKIP 77，不当 PASS）。
+LEGACY_COMPAT_API="$ROOT/pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/Api.kt"
+LEGACY_COMPAT_GEN="$ROOT/pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt"
 cd "$HUB" || exit 1
 
 MODE="fast"
@@ -134,6 +137,26 @@ step_protocol() {
     77) skip "protocol:android（rc=77：缺 android 源码）" ;;
     124 | 137) fail "protocol（超时 300s）"; tail_of "$out" ;;
     *) fail "protocol（rc=$rc）"; tail_of "$out" ;;
+  esac
+}
+
+# A4 批次4：C（legacy-compat）真实消费并行门；同样按 --strict，缺源码 77 不当 PASS。
+step_protocol_compat() {
+  local out rc
+  out="$(timeout -k 10 300 node "$HUB/scripts/check-protocol.mjs" --root "$ROOT" --strict --legacy-compat 2>&1)"
+  rc=$?
+  case "$rc" in
+    0)
+      if [ -f "$LEGACY_COMPAT_API" ] && [ -f "$LEGACY_COMPAT_GEN" ]; then
+        pass "protocol-compat（--legacy-compat，含 C 侧与 V 生成表）"
+      else
+        skip "protocol:legacy-compat（缺 $LEGACY_COMPAT_API 或 $LEGACY_COMPAT_GEN；缺源码不许当 PASS）"
+        tail_of "$out"
+      fi
+      ;;
+    77) skip "protocol:legacy-compat（rc=77：缺 C 源码或 V 生成表）" ;;
+    124 | 137) fail "protocol-compat（超时 300s）"; tail_of "$out" ;;
+    *) fail "protocol-compat（rc=$rc）"; tail_of "$out" ;;
   esac
 }
 
@@ -228,6 +251,7 @@ case "$MODE" in
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
     step_readme_counts
     step_protocol
+    step_protocol_compat
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
     # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本 全部对齐
     run_step "compat" 180 node "$HUB/scripts/check-compat.mjs"

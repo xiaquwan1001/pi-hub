@@ -35,10 +35,10 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 if (flag("-h") || flag("--help")) {
-  console.log("用法：node bin/check-i18n-common.mjs --check|--selftest [--web-root <dir>] [--android-root <dir>] [--common-dir <dir>]");
+  console.log("用法：node bin/check-i18n-common.mjs --check|--selftest [--web-root <dir>] [--android-root <dir>] [--common-dir <dir>] [--legacy-compat]");
   process.exit(0);
 }
-const KNOWN = new Set(["--check", "--selftest", "--web-root", "--android-root", "--common-dir"]);
+const KNOWN = new Set(["--check", "--selftest", "--web-root", "--android-root", "--common-dir", "--legacy-compat"]);
 for (let i = 0; i < argv.length; i++) {
   if (!KNOWN.has(argv[i])) {
     console.error(`[check-i18n-common] 未知参数 ${argv[i]}`);
@@ -47,6 +47,11 @@ for (let i = 0; i < argv.length; i++) {
   if (["--web-root", "--android-root", "--common-dir"].includes(argv[i])) i++;
 }
 const SELFTEST = flag("--selftest");
+/** A4 批次4 并行入口：显式 `--legacy-compat` 读 C 的键表；默认仍读旧 app/。 */
+const LEGACY_COMPAT = flag("--legacy-compat");
+const ANDROID_SRC_REL = LEGACY_COMPAT
+  ? ["legacy-compat", "src", "main", "java", "dev", "pi", "hub"]
+  : ["app", "src", "main", "java", "dev", "pi", "hub"];
 
 const pickWebRoot = () => {
   const explicit = opt("--web-root", null);
@@ -72,7 +77,11 @@ const pickAndroidRoot = () => {
     path.join(PARENT, "..", "pi-hub-android"),
     path.join(PARENT, "..", "..", "pi-hub-android"),
   ];
-  return candidates.find((d) => fs.existsSync(path.join(d, "app", "src", "main"))) ?? candidates[2];
+  return (
+    candidates.find((d) => fs.existsSync(path.join(d, ...ANDROID_SRC_REL))) ??
+    candidates.find((d) => fs.existsSync(path.join(d, "app", "src", "main"))) ??
+    candidates[2]
+  );
 };
 const WEB_ROOT = pickWebRoot();
 const ANDROID_ROOT = pickAndroidRoot();
@@ -201,7 +210,7 @@ async function loadWebTables() {
 }
 
 function loadAndroidTables() {
-  const dir = path.join(ANDROID_ROOT, "app", "src", "main", "java", "dev", "pi", "hub");
+  const dir = path.join(ANDROID_ROOT, ...ANDROID_SRC_REL);
   const zhFile = path.join(dir, "StringsZhCn.kt");
   const enFile = path.join(dir, "StringsEn.kt");
   if (!fs.existsSync(zhFile) || !fs.existsSync(enFile)) return { error: `缺 android 键表：${zhFile} / ${enFile}` };
@@ -264,7 +273,7 @@ function loadCommonForFixture(dir) {
 async function runSelftest() {
   const webZhFile = path.join(WEB_ROOT, "i18n.zh-CN.js");
   const webEnFile = path.join(WEB_ROOT, "i18n.en.js");
-  const androidDir = path.join(ANDROID_ROOT, "app", "src", "main", "java", "dev", "pi", "hub");
+  const androidDir = path.join(ANDROID_ROOT, ...ANDROID_SRC_REL);
   const androidZhFile = path.join(androidDir, "StringsZhCn.kt");
   const androidEnFile = path.join(androidDir, "StringsEn.kt");
   if (!fs.existsSync(webZhFile) || !fs.existsSync(androidZhFile)) {
@@ -280,7 +289,7 @@ async function runSelftest() {
   try {
     const template = path.join(base, "template");
     const webTemplate = path.join(template, "web");
-    const androidTemplate = path.join(template, "android", "app/src/main/java/dev/pi/hub");
+    const androidTemplate = path.join(template, "android", ...ANDROID_SRC_REL);
     const commonTemplate = path.join(template, "common");
     fs.mkdirSync(webTemplate, { recursive: true });
     fs.mkdirSync(androidTemplate, { recursive: true });
@@ -302,8 +311,8 @@ async function runSelftest() {
       mutate({
         webZh: path.join(dir, "web", "i18n.zh-CN.js"),
         webEn: path.join(dir, "web", "i18n.en.js"),
-        androidZh: path.join(dir, "android/app/src/main/java/dev/pi/hub/StringsZhCn.kt"),
-        androidEn: path.join(dir, "android/app/src/main/java/dev/pi/hub/StringsEn.kt"),
+        androidZh: path.join(dir, "android", ...ANDROID_SRC_REL, "StringsZhCn.kt"),
+        androidEn: path.join(dir, "android", ...ANDROID_SRC_REL, "StringsEn.kt"),
         commonZh: path.join(dir, "common", "common.zh-CN.json"),
         commonEn: path.join(dir, "common", "common.en.json"),
         webRoot: path.join(dir, "web"),
@@ -312,7 +321,17 @@ async function runSelftest() {
       });
       const res = spawnSync(
         process.execPath,
-        [fileURLToPath(import.meta.url), "--check", "--web-root", path.join(dir, "web"), "--android-root", path.join(dir, "android"), "--common-dir", path.join(dir, "common")],
+        [
+          fileURLToPath(import.meta.url),
+          "--check",
+          ...(LEGACY_COMPAT ? ["--legacy-compat"] : []),
+          "--web-root",
+          path.join(dir, "web"),
+          "--android-root",
+          path.join(dir, "android"),
+          "--common-dir",
+          path.join(dir, "common"),
+        ],
         { encoding: "utf8" },
       );
       return { status: res.status, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };

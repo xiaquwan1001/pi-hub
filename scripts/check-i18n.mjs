@@ -469,8 +469,8 @@ export function sharedValueDiffs(webTables, ktZh, ktEn) {
 /** `--shared`：双端同键不同值白名单门（G-2 / R2-22 + R2-15 同义异名键）。 */
 async function runShared() {
   console.log("[check-i18n] --shared: whitelist gate（未登记差异判红；白名单见 SHARED_COPY_WHITELIST）");
-  const zhFile = path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsZhCn.kt");
-  const enFile = path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsEn.kt");
+  const zhFile = path.join(ANDROID_ROOT, ANDROID_STRINGS_DIR, "StringsZhCn.kt");
+  const enFile = path.join(ANDROID_ROOT, ANDROID_STRINGS_DIR, "StringsEn.kt");
   if (!fs.existsSync(zhFile) || !fs.existsSync(enFile)) {
     console.log("[check-i18n] --shared: android StringsZhCn.kt/StringsEn.kt not present — skipped (warning only)");
     return 0;
@@ -529,11 +529,11 @@ async function runSelftest() {
   const { codes } = readErrorCodes(WEB_ROOT);
   const clone = (obj) => ({ ...obj });
   const ktZhOf = (() => {
-    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsZhCn.kt"), "utf8"));
+    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, ANDROID_STRINGS_DIR, "StringsZhCn.kt"), "utf8"));
     return (key) => map[key];
   })();
   const ktEnOf = (() => {
-    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, "app/src/main/java/dev/pi/hub/StringsEn.kt"), "utf8"));
+    const map = parseKtTable(fs.readFileSync(path.join(ANDROID_ROOT, ANDROID_STRINGS_DIR, "StringsEn.kt"), "utf8"));
     return (key) => map[key];
   })();
 
@@ -696,12 +696,17 @@ async function runSelftest() {
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const strictZero = flag("--strict-zero");
+/** A4 批次4 并行入口：显式 `--legacy-compat` 时 --shared 读 C 的键表；默认仍读旧 app/。 */
+const legacyCompat = flag("--legacy-compat");
+const ANDROID_STRINGS_DIR = legacyCompat
+  ? "legacy-compat/src/main/java/dev/pi/hub"
+  : "app/src/main/java/dev/pi/hub";
 const mode = flag("--selftest") ? "selftest" : flag("--shared") ? "shared" : flag("--web") || flag("--all") ? "web" : "web";
 
 // 仅作为命令行入口执行；被 `test/web-i18n.mjs` 等 import 时只导出纯函数/白名单（不跑门、不 process.exit）。
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
   // P2-5：未知 flag 不再静默落回 web 门（如 --android 由 android 仓脚本负责，这里必须红）。
-  const KNOWN_FLAGS = new Set(["--web", "--all", "--shared", "--selftest", "--strict-zero"]);
+  const KNOWN_FLAGS = new Set(["--web", "--all", "--shared", "--selftest", "--strict-zero", "--legacy-compat"]);
   const unknown = argv.filter((a) => !KNOWN_FLAGS.has(a));
   if (unknown.length) {
     console.error(`FAIL check-i18n: unknown flag(s) ${unknown.join(" ")}（android i18n 请用 pi-hub-android/scripts/check-i18n.mjs）`);
