@@ -7,6 +7,7 @@
  *   2) env 组装：历史 bridge env 卫生剥离、boot/url/token 注入（不再有 bridge 注入/sudo gate）；
  *   3) socket 入口生命周期：AttachRelayServer create→listen→close（临时目录）；
  *   4) HTTP 适配：/v1/plugins 只读 manifest + 缺依赖 503、health 插件字段（per-plugin 能力已退场）；
+ *      子代理回执候选/面板读数/路径基准与引导编码的边界出口；
  *   5) 导出 identity：plugin-boundary 子模块与 barrel（index.mjs）是同一实现；旧桥接/relay/plugin-ops
  *      与 sudo-bridge 薄壳已删除（不再提供入口），session-owner/auto-status 旧导出名仍取同一实现。
  */
@@ -48,6 +49,7 @@ const envMod = await import("../src/plugin-boundary/env.mjs");
 const attachRelayMod = await import("../src/plugin-boundary/attach-relay.mjs");
 const rewindPinMod = await import("../src/plugin-boundary/rewind-pin.mjs");
 const compatMod = await import("../src/plugin-boundary/subagent-runs-compat.mjs");
+const steerMod = await import("../src/plugin-boundary/subagent-steer-compat.mjs");
 const oldOwner = await import("../src/session-owner.mjs");
 const oldPiSession = await import("../src/pi-session.mjs");
 
@@ -123,7 +125,10 @@ try {
 
   // ---------------------------------------------------------------- 3) socket 入口生命周期
   await test("attach-relay：AttachRelayServer listen/close 生命周期（socket 创建/清理、status 摘要）", async () => {
-    const sockPath = path.join(TMP, "relay.sock");
+    // 深层隔离检出的绝对 TMPDIR 可能超过 Unix socket 路径上限；取同一临时文件的较短写法。
+    const socketFile = path.join(TMP, "relay.sock");
+    const relative = path.relative(process.cwd(), socketFile);
+    const sockPath = Buffer.byteLength(relative) < Buffer.byteLength(socketFile) ? relative : socketFile;
     const tokenFile = path.join(TMP, "relay-token");
     const srv = boundary.createAttachRelayServer({
       configDir: path.join(TMP, "relay-config"),
@@ -220,6 +225,32 @@ try {
     assert.deepEqual(compatMod.stepSessionFileCandidates({ steps: [{ sessionFile: "/a" }, { sessionFile: "" }, { sessionFile: "b" }] }), ["/a", "b"]);
   });
 
+  await test("子代理回执：只取目标工具的候选，归属仍待核心复核", () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const other = "bbbbbbbb-1111-2222-3333-444444444444";
+    const record = (toolName, content) => JSON.stringify({ type: "message", message: { role: "toolResult", toolName, content } });
+    const jsonl = [record("grep", other), record("subagent", [{ type: "text", text: id.toUpperCase() }]), record("subagent", id)].join("\n");
+    assert.deepEqual(boundary.receiptRunIdCandidates(jsonl), [id]);
+  });
+
+  await test("子代理面板与路径基准：首个有效步骤、缺失计数保留 null、相对 cwd 不充当基准", () => {
+    const raw = { steps: [null, { label: "a\n b", agent: "worker", toolCount: "0" }], startedAt: 10, lastUpdate: 15 };
+    assert.deepEqual(boundary.agentPanelFields(raw, "running"), {
+      stepCount: 2, label: "a b", agent: "worker", toolCount: 0, turnCount: null,
+      startedAtMs: 10, lastActivityAtMs: 15, failureReason: null,
+    });
+    const file = path.resolve(TMP, "run", "status.json");
+    const cwd = path.resolve(TMP, "project");
+    assert.equal(boundary.stepSessionFileBase({ cwd }, file), cwd);
+    assert.equal(boundary.stepSessionFileBase({ cwd: "project" }, file), path.dirname(file));
+  });
+
+  await test("子代理引导：可选子项只编码一次，正文空白和多字节原样保留", () => {
+    const input = { runId: "r", text: "先  查\n再做" };
+    assert.equal(boundary.encodeSubagentSteer(input), "/subagents-steer r 先  查\n再做");
+    assert.equal(boundary.encodeSubagentSteer({ ...input, childId: "step:1" }), "/subagents-steer r --child step:1 先  查\n再做");
+  });
+
   await test("rewind-pin：编解码真源 + live-relay 扩展复用同一常量（不双写）", async () => {
     assert.equal(rewindPinMod.REWIND_PIN_ENTRY, "pi-undo-pin");
     assert.equal(rewindPinMod.REWIND_PIN_ENTRY, boundary.REWIND_PIN_ENTRY);
@@ -242,6 +273,11 @@ try {
     assert.equal(attachRelayMod.resolveAttachRelayConfig, boundary.resolveAttachRelayConfig);
     assert.equal(rewindPinMod.decodeRewindPinData, boundary.decodeRewindPinData);
     assert.equal(compatMod.runState, boundary.runState);
+    for (const name of ["receiptRunIdCandidates", "agentPanelFields", "stepSessionFileCandidates", "stepSessionFileBase"]) {
+      assert.equal(typeof compatMod[name], "function", name);
+      assert.equal(boundary[name], compatMod[name], name);
+    }
+    assert.equal(boundary.encodeSubagentSteer, steerMod.encodeSubagentSteer);
     assert.equal(oldPiSession.liveSessionEnv, boundary.liveSessionEnv);
     assert.equal(oldOwner.CORE_STATUS, boundary.CORE_STATUS);
     assert.equal(oldOwner.OWNER_TTL_MS, boundary.OWNER_TTL_MS);
