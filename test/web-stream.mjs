@@ -330,14 +330,15 @@ function report(results) {
 
 /** 4 类坏实现：锚点必须唯一（源码变了就自测先红，不会静默失效）。 */
 const MUTANTS = [
-  ["不去重（seq 重复交付）", "    if (seq <= cursor) return;", "    // 坏实现：去重被移除"],
-  ["不认 gap（当未知帧丢弃）", 'if (payload.type === "gap") {', 'if (payload.type === "gap_disabled") {'],
+  ["不去重（seq 重复交付）", "    if (seq <= cursor) return;", "    // 坏实现：去重被移除", "重复 seq 不重复交付"],
+  ["不认 gap（当未知帧丢弃）", 'if (payload.type === "gap") {', 'if (payload.type === "gap_disabled") {', "gap 只重拉一次历史（onReload×1）"],
   [
     "退避不封顶",
     "Math.min(RECONNECT_BASE_MS * 2 ** (fails - 1), RECONNECT_MAX_MS)",
     "(RECONNECT_BASE_MS * 2 ** (fails - 1))",
+    "退避序列 = 2/4/8/10/10s（封顶 10s）",
   ],
-  ["epoch 不变却归零", "if (next !== liveEpoch) {", "if (true) {"],
+  ["epoch 不变却归零", "if (next !== liveEpoch) {", "if (true) {", "epoch 不变 ⇒ live.since 更小也不回退游标"],
 ];
 
 async function selftest(source, realResults) {
@@ -348,12 +349,20 @@ async function selftest(source, realResults) {
     return 1;
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-web-stream-"));
-  // stream.js 的连接常量派生自生成契约（decouple-r3 W2）：坏样本要和它的依赖住在同一目录。
-  const generated = path.join(path.dirname(SRC), "protocol.generated.js");
-  if (fs.existsSync(generated)) fs.copyFileSync(generated, path.join(tmp, "protocol.generated.js"));
   let bad = 0;
   try {
-    for (const [i, [name, find, replace]] of MUTANTS.entries()) {
+    // stream.js 还依赖 i18n 及其平台模块。先在与变异相同的目录验证干净副本。
+    const web = path.dirname(SRC);
+    fs.cpSync(web, tmp, {
+      recursive: true,
+      filter: (file) => file === web || path.basename(file) === "i18n" || file.endsWith(".js") || file.endsWith("package.json"),
+    });
+    const clean = await import(pathToFileURL(path.join(tmp, "stream.js")).href);
+    if (runAssertions(clean).some((r) => !r.ok)) {
+      console.error("[selftest] FAIL 未修改的 Web 副本未通过");
+      return 1;
+    }
+    for (const [i, [name, find, replace, expected]] of MUTANTS.entries()) {
       if (source.split(find).length !== 2) {
         console.error(`[selftest] FAIL 坏样本锚点不唯一/不存在：${name}`);
         bad++;
@@ -363,10 +372,10 @@ async function selftest(source, realResults) {
       fs.writeFileSync(file, source.replace(find, replace));
       const mod = await import(pathToFileURL(file).href);
       const failures = runAssertions(mod).filter((r) => !r.ok);
-      if (failures.length) {
-        console.log(`[selftest] OK ${name} → 红（${failures.length} 条失败）`);
+      if (failures.some((r) => r.name === expected)) {
+        console.log(`[selftest] OK ${name} → 红（${failures.length} 条失败，含「${expected}」）`);
       } else {
-        console.error(`[selftest] FAIL ${name} → 仍绿（坏实现没被断言抓住）`);
+        console.error(`[selftest] FAIL ${name} → 未命中「${expected}」`);
         bad++;
       }
     }

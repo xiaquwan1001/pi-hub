@@ -428,6 +428,9 @@ case "$MODE" in
     run_step "session-rename" 300 node "$HUB/test/session-rename.mjs"
     run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
     run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest
+    # 会话流重连：有缺口时不回放，正常回放在 live 边界前，快照不占 seq。
+    run_step "stream-gap" 120 node "$HUB/test/stream-gap.mjs"
+    run_step "web-stream:selftest" 120 node "$HUB/test/web-stream.mjs" --selftest
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
