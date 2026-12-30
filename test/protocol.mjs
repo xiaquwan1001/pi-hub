@@ -17,6 +17,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { renderProtocol, byteDrift } from "../packages/protocol/bin/gen.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SUITE = path.resolve(HUB, "..");
@@ -274,22 +275,45 @@ check(
 check("协议元数据版本是 semver", /^\d+\.\d+\.\d+$/.test(protoPkg?.version ?? ""), String(protoPkg?.version));
 
 const contractSha = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+/** 生成器同源期望：锁四字段/整份内容、web 产物、安卓 KT/夹具都按字节核（不只看头部）。 */
+let expectedArtifacts = null;
+let expectedError = null;
+try {
+  expectedArtifacts = renderProtocol({ packageDir: PROTOCOL, contractFile: file });
+} catch (err) {
+  expectedError = err.message;
+}
+if (expectedError) check("生成器期望渲染可用（锁/产物逐字节对照前提）", false, expectedError);
+
 /** lock 只在这两个客户端侧出现；缺一份就红（客户端说不清自己从哪版契约长出来的）。 */
+const LOCK_FIELDS = ["package", "packageVersion", "protocolVersion", "contractSha256"];
 const lockFiles = [
-  ["packages/web/protocol.lock.json", path.join(WEB, "protocol.lock.json")],
-  ["pi-hub-android/protocol.lock.json", path.join(ANDROID, "protocol.lock.json")],
+  ["packages/web/protocol.lock.json", path.join(WEB, "protocol.lock.json"), { optionalIfAbsentRoot: false }],
+  ["pi-hub-android/protocol.lock.json", path.join(ANDROID, "protocol.lock.json"), { optionalIfAbsentRoot: true }],
 ];
-for (const [label, lockFile] of lockFiles) {
+for (const [label, lockFile, { optionalIfAbsentRoot }] of lockFiles) {
   if (!fs.existsSync(lockFile)) {
-    // 安卓仓缺席（只拿 pi-hub 仓）时这一份无从核对：SKIP 并打印，不当 PASS（规则 30）。
-    if (label.startsWith("pi-hub-android/")) {
+    // 安卓仓整体缺席（只拿 pi-hub 仓）时无从核对：SKIP 并打印，不当 PASS（规则 30）。
+    // 但安卓仓在场而缺锁是缺件，必须 FAIL。
+    if (optionalIfAbsentRoot && !fs.existsSync(ANDROID)) {
       console.log(`[SKIP] ${label}：安卓仓缺席，无从核对客户端 vendoring 记录`);
       continue;
     }
     check(`${label} 存在（客户端 vendoring 记录）`, false, "缺文件（跑 node protocol/bin/gen.mjs --write）");
     continue;
   }
-  const lock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+  const lockRaw = fs.readFileSync(lockFile, "utf8");
+  let lock = null;
+  try {
+    lock = JSON.parse(lockRaw);
+  } catch (err) {
+    check(`${label} 是合法 JSON`, false, err.message);
+    continue;
+  }
+  const keys = Object.keys(lock ?? {});
+  const missing = LOCK_FIELDS.filter((f) => !(f in (lock ?? {})));
+  const extra = keys.filter((k) => !LOCK_FIELDS.includes(k));
+  check(`${label} 字段集合恰为四字段（缺/多都红）`, missing.length === 0 && extra.length === 0, `缺=${JSON.stringify(missing)} 多=${JSON.stringify(extra)}`);
   check(
     `${label} 指向当前契约与包版本`,
     lock.package === "@pi-hub/protocol" &&
@@ -298,6 +322,46 @@ for (const [label, lockFile] of lockFiles) {
       lock.contractSha256 === contractSha,
     JSON.stringify(lock),
   );
+  if (expectedArtifacts) {
+    check(
+      `${label} 内容与生成器 lock 逐字节一致（含字段/顺序/空白）`,
+      lockRaw === expectedArtifacts.lockText,
+      lockRaw === expectedArtifacts.lockText ? "" : `偏移 ${(() => { const a = Buffer.from(lockRaw), b = Buffer.from(expectedArtifacts.lockText); let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; })()}`,
+    );
+  }
+}
+
+// ---- 生成物/夹具正文逐字节（只验头部不够；正文漂移/缺件都红） ----
+if (expectedArtifacts) {
+  const webGenFile = path.join(WEB, "protocol.generated.js");
+  check("web 生成物正文逐字节同步", byteDrift(webGenFile, expectedArtifacts.webText) === null, byteDrift(webGenFile, expectedArtifacts.webText) ?? "");
+  if (fs.existsSync(ANDROID)) {
+    const androidKtFile = path.join(ANDROID, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const androidFixturesFile = path.join(ANDROID, "app/src/test/resources/protocol-fixtures.json");
+    check("安卓 ProtocolGenerated.kt 正文逐字节同步", byteDrift(androidKtFile, expectedArtifacts.kotlinText) === null, byteDrift(androidKtFile, expectedArtifacts.kotlinText) ?? "");
+    check("安卓夹具快照正文逐字节同步", byteDrift(androidFixturesFile, expectedArtifacts.fixturesText) === null, byteDrift(androidFixturesFile, expectedArtifacts.fixturesText) ?? "");
+  }
+}
+
+// ---- A4 显式新落点：protocol-verifier/（锁仍固定仓根原锁；默认读者不变） ----
+if (process.argv.includes("--protocol-verifier")) {
+  const verifierKt = path.join(ANDROID, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
+  const verifierFixtures = path.join(ANDROID, "protocol-verifier/src/test/resources/protocol-fixtures.json");
+  if (!fs.existsSync(ANDROID)) {
+    check("protocol-verifier 显式核验要求安卓仓在场", false, `缺 ${ANDROID}`);
+  } else if (expectedArtifacts) {
+    const oldKt = path.join(ANDROID, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const oldFixtures = path.join(ANDROID, "app/src/test/resources/protocol-fixtures.json");
+    check("protocol-verifier KT 缺件/正文漂移检查", byteDrift(verifierKt, expectedArtifacts.kotlinText) === null, byteDrift(verifierKt, expectedArtifacts.kotlinText) ?? "");
+    check("protocol-verifier 夹具快照缺件/正文漂移检查", byteDrift(verifierFixtures, expectedArtifacts.fixturesText) === null, byteDrift(verifierFixtures, expectedArtifacts.fixturesText) ?? "");
+    if (fs.existsSync(oldKt) && fs.existsSync(verifierKt)) {
+      check("新旧 KT 逐字节一致", fs.readFileSync(oldKt).equals(fs.readFileSync(verifierKt)));
+    }
+    if (fs.existsSync(oldFixtures) && fs.existsSync(verifierFixtures)) {
+      check("新旧夹具快照逐字节一致", fs.readFileSync(oldFixtures).equals(fs.readFileSync(verifierFixtures)));
+    }
+    check("protocol-verifier 不得另建 protocol.lock.json（锁保持原位）", !fs.existsSync(path.join(ANDROID, "protocol-verifier", "protocol.lock.json")));
+  }
 }
 
 // ---- 发布载体（T6 / D5）：协议并入 server，CI 不再 clone/打包独立协议仓/包 ----

@@ -17,7 +17,8 @@
  * 用法：
  *   node packages/protocol/bin/gen.mjs --write|--check|--selftest
  *     [--contract <json>] [--web-out <p>] [--kotlin-out <p>] [--fixtures-out <p>]
- *     [--android <dir>] [--web-lock <p>] [--android-lock <p>]
+ *     [--android <dir>] [--web-lock <p>] [--android-lock <p>] [--protocol-verifier]
+ *   --protocol-verifier 仅将 KT / 夹具落在安卓仓根 protocol-verifier/；两锁仍在原位。
  *
  * 默认落点：契约 = 本包 `endpoints.json`；web 产物 = `<hub>/web/protocol.generated.js`；
  * 安卓产物 = `<同级>/pi-hub-android/...`（`--android` 可换目录）；`protocol.lock.json` 落在两客户端侧。
@@ -31,6 +32,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { schemaEntries, validateSharedConstants } from "./schema.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -53,47 +55,24 @@ const WEB_DIR =
     path.join(PARENT, "..", "pi-hub-server", "packages", "web"),
     path.join(PARENT, "pi-hub-web"),
   ].find((dir) => fs.existsSync(path.join(dir, "app.js"))) ?? null;
-const DEFAULT_ANDROID =
-  [
-    path.join(PARENT, "pi-hub-android"),
-    path.join(PARENT, "..", "pi-hub-android"),
-    path.join(PARENT, "..", "..", "pi-hub-android"),
-  ].find((dir) => fs.existsSync(path.join(dir, "app", "src", "main"))) ?? null;
+const ANDROID_CANDIDATES = [
+  path.join(PARENT, "pi-hub-android"),
+  path.join(PARENT, "..", "pi-hub-android"),
+  path.join(PARENT, "..", "..", "pi-hub-android"),
+];
+
+/** --android 始终指仓根；新目标不依赖 app 是否存在，也不另建一份锁。 */
+export function androidProtocolFiles(root, verifier = false) {
+  const src = path.join(root, verifier ? "protocol-verifier" : "app", "src");
+  return {
+    kt: path.join(src, "main", verifier ? "kotlin" : "java", "dev/pi/hub/ProtocolGenerated.kt"),
+    fixtures: path.join(src, "test/resources/protocol-fixtures.json"),
+    lock: path.join(root, "protocol.lock.json"),
+  };
+}
 
 /** 三件产物与夹具快照共用的「勿手改」头标记（`scripts/check-protocol.mjs` 也认它）。 */
 export const GENERATED_MARKER = "由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改";
-
-const argv = process.argv.slice(2);
-const flag = (name) => argv.includes(name);
-const opt = (name, dflt) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
-};
-
-const SELFTEST = flag("--selftest");
-const MODE = flag("--write") ? "write" : flag("--check") ? "check" : null;
-if (!MODE && !SELFTEST) {
-  console.error("用法：node packages/protocol/bin/gen.mjs --write|--check|--selftest [--contract <json>] [--web-out <p>] [--kotlin-out <p>] [--fixtures-out <p>] [--android <dir>] [--web-lock <p>] [--android-lock <p>]");
-  process.exit(2);
-}
-
-const CONTRACT_FILE = path.resolve(opt("--contract", path.join(PKG, "endpoints.json")));
-const ANDROID = path.resolve(opt("--android", DEFAULT_ANDROID ?? path.join(PKG, ".no-android")));
-/** web 产物落点：hub 仓内默认 `web/`；单独安装（没有 hub）时必须显式 `--web-out`，否则跳过。 */
-const WEB_OUT = opt("--web-out", null)
-  ? path.resolve(opt("--web-out", null))
-  : WEB_DIR
-    ? path.join(WEB_DIR, "protocol.generated.js")
-    : null;
-const KOTLIN_OUT = path.resolve(opt("--kotlin-out", path.join(ANDROID, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt")));
-const FIXTURES_OUT = path.resolve(opt("--fixtures-out", path.join(ANDROID, "app/src/test/resources/protocol-fixtures.json")));
-const WEB_LOCK_OUT = opt("--web-lock", null)
-  ? path.resolve(opt("--web-lock", null))
-  : WEB_OUT
-    ? path.join(path.dirname(WEB_OUT), "protocol.lock.json")
-    : null;
-const ANDROID_LOCK_OUT = path.resolve(opt("--android-lock", path.join(ANDROID, "protocol.lock.json")));
-const FIXTURES_DIR = path.join(PKG, "fixtures");
 
 /**
  * 生成器正/阴控（`--selftest`）：在临时目录生成一套产物，然后
@@ -150,6 +129,78 @@ function runSelftest() {
     check("篡改生成物 web SHARED.image.maxEdge ⇒ --check 必红 (rc=1)", tamperedWeb !== originalWeb && webDrift.status === 1 && outOf(webDrift).includes("DRIFT"), `rc=${webDrift.status}`);
     fs.writeFileSync(webGen, originalWeb);
 
+    // ---- 显式 --protocol-verifier：同契约新旧 KT/夹具逐字节一致，锁仍在仓根原位 ----
+    fs.writeFileSync(contractFile, baseContractText);
+    const verifierRepo = path.join(tmp, "verifier-repo");
+    fs.mkdirSync(verifierRepo, { recursive: true });
+    const oldKt = path.join(androidDir, "app/src/main/java/dev/pi/hub/ProtocolGenerated.kt");
+    const oldFixtures = path.join(androidDir, "app/src/test/resources/protocol-fixtures.json");
+    const vKt = path.join(verifierRepo, "protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt");
+    const vFixtures = path.join(verifierRepo, "protocol-verifier/src/test/resources/protocol-fixtures.json");
+    const vLock = path.join(verifierRepo, "protocol.lock.json");
+    const vWeb = path.join(tmp, "verifier-web/protocol.generated.js");
+    const vArgs = [
+      "--contract", contractFile,
+      "--web-out", vWeb,
+      "--web-lock", path.join(tmp, "verifier-web/protocol.lock.json"),
+      "--android", verifierRepo,
+      "--protocol-verifier",
+    ];
+    const runVerifier = (...mode) => spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...mode, ...vArgs], { encoding: "utf8" });
+    const vWrote = runVerifier("--write");
+    check("--protocol-verifier --write rc=0", vWrote.status === 0, `rc=${vWrote.status} ${tailOf(vWrote)}`);
+    check("--protocol-verifier 锁在安卓仓根、无第二份锁", fs.existsSync(vLock) && !fs.existsSync(path.join(verifierRepo, "protocol-verifier/protocol.lock.json")));
+    check("--protocol-verifier 不写旧 app 路径", !fs.existsSync(path.join(verifierRepo, "app")));
+    check("新旧 KT 逐字节一致", fs.existsSync(vKt) && fs.readFileSync(vKt).equals(fs.readFileSync(oldKt)));
+    check("新旧夹具快照逐字节一致", fs.existsSync(vFixtures) && fs.readFileSync(vFixtures).equals(fs.readFileSync(oldFixtures)));
+    const vSynced = runVerifier("--check");
+    check("--protocol-verifier --check rc=0", vSynced.status === 0, `rc=${vSynced.status} ${tailOf(vSynced)}`);
+
+    const vFixturesOrig = fs.readFileSync(vFixtures, "utf8");
+    const vDoc = JSON.parse(vFixturesOrig);
+    vDoc.fixtures[0].note = "body-drift-for-selftest";
+    fs.writeFileSync(vFixtures, JSON.stringify(vDoc, null, 2) + "\n");
+    const vBodyDrift = runVerifier("--check");
+    check(
+      "--protocol-verifier 只改夹具正文（头部摘要不变）⇒ --check 红",
+      vBodyDrift.status === 1 && outOf(vBodyDrift).includes("DRIFT 安卓夹具快照") && outOf(vBodyDrift).includes("字节漂移"),
+      `rc=${vBodyDrift.status} ${tailOf(vBodyDrift)}`,
+    );
+    fs.writeFileSync(vFixtures, vFixturesOrig);
+
+    const vLockOrig = fs.readFileSync(vLock, "utf8");
+    const vLockDoc = JSON.parse(vLockOrig);
+    vLockDoc.packageVersion = "9.9.9";
+    fs.writeFileSync(vLock, JSON.stringify(vLockDoc, null, 2) + "\n");
+    const vLockDrift = runVerifier("--check");
+    check(
+      "--protocol-verifier 错锁 ⇒ --check 红",
+      vLockDrift.status === 1 && outOf(vLockDrift).includes("DRIFT 安卓 lock"),
+      `rc=${vLockDrift.status} ${tailOf(vLockDrift)}`,
+    );
+    fs.writeFileSync(vLock, vLockOrig);
+
+    const vKtOrig = fs.readFileSync(vKt, "utf8");
+    fs.rmSync(vKt);
+    const vMissing = runVerifier("--check");
+    check(
+      "--protocol-verifier 缺 KT ⇒ --check 红（缺件不跳过）",
+      vMissing.status === 1 && outOf(vMissing).includes("缺文件"),
+      `rc=${vMissing.status} ${tailOf(vMissing)}`,
+    );
+    fs.writeFileSync(vKt, vKtOrig);
+    check(
+      "--protocol-verifier 复原后 --check rc=0",
+      runVerifier("--check").status === 0,
+    );
+
+    const vConflict = spawnSync(
+      process.execPath,
+      [fileURLToPath(import.meta.url), "--check", "--protocol-verifier", "--android", verifierRepo, "--kotlin-out", oldKt],
+      { encoding: "utf8" },
+    );
+    check("--protocol-verifier 拒绝另传 --kotlin-out ⇒ rc=2", vConflict.status === 2, `rc=${vConflict.status}`);
+
     const missing = structuredClone(baseContract);
     delete missing.shared.attachments.maxBytes;
     writeContract(missing);
@@ -162,60 +213,43 @@ function runSelftest() {
   return bad === 0;
 }
 
-if (SELFTEST) process.exit(runSelftest() ? 0 : 1);
-
-// ---------- 读契约 ----------
-let contractText;
-try {
-  contractText = fs.readFileSync(CONTRACT_FILE, "utf8");
-} catch (err) {
-  console.error(`[gen-protocol] FAIL 读不到契约 ${CONTRACT_FILE}：${err.message}`);
-  process.exit(2);
-}
-let contract;
-try {
-  contract = JSON.parse(contractText);
-} catch (err) {
-  console.error(`[gen-protocol] FAIL 契约不是合法 JSON ${CONTRACT_FILE}：${err.message}`);
-  process.exit(2);
-}
-const SHA256 = createHash("sha256").update(contractText).digest("hex");
-const stream = contract.connection?.stream ?? {};
-const heartbeat = stream.heartbeat ?? {};
-const replay = stream.replay ?? {};
-const reconnect = stream.reconnect ?? {};
-for (const [name, value] of [
-  ["connection.stream.heartbeat.intervalMs", heartbeat.intervalMs],
-  ["connection.stream.heartbeat.silenceMs", heartbeat.silenceMs],
-  ["connection.stream.replay.ringMax", replay.ringMax],
-  ["connection.stream.reconnect.baseMs", reconnect.baseMs],
-  ["connection.stream.reconnect.maxMs", reconnect.maxMs],
-]) {
-  if (!Number.isInteger(value)) {
-    console.error(`[gen-protocol] FAIL 契约缺 ${name}（连接常量是客户端断网时的唯一依据，不能缺席）`);
-    process.exit(2);
+function generationContext(bytes) {
+  const contract = JSON.parse(bytes);
+  const SHA256 = createHash("sha256").update(bytes).digest("hex");
+  const stream = contract.connection?.stream ?? {};
+  const heartbeat = stream.heartbeat ?? {};
+  const replay = stream.replay ?? {};
+  const reconnect = stream.reconnect ?? {};
+  for (const [name, value] of [
+    ["connection.stream.heartbeat.intervalMs", heartbeat.intervalMs],
+    ["connection.stream.heartbeat.silenceMs", heartbeat.silenceMs],
+    ["connection.stream.replay.ringMax", replay.ringMax],
+    ["connection.stream.reconnect.baseMs", reconnect.baseMs],
+    ["connection.stream.reconnect.maxMs", reconnect.maxMs],
+  ]) {
+    if (!Number.isInteger(value)) {
+      throw new Error(`契约缺 ${name}（连接常量是客户端断网时的唯一依据，不能缺席）`);
+    }
   }
-}
-for (const [name, value] of [
-  ["connection.stream.resume.boundaryFrame", stream.resume?.boundaryFrame],
-  ["connection.stream.replay.gapFrame", replay.gapFrame],
-]) {
-  if (typeof value !== "string" || !value) {
-    console.error(`[gen-protocol] FAIL 契约缺 ${name}`);
-    process.exit(2);
+  for (const [name, value] of [
+    ["connection.stream.resume.boundaryFrame", stream.resume?.boundaryFrame],
+    ["connection.stream.replay.gapFrame", replay.gapFrame],
+  ]) {
+    if (typeof value !== "string" || !value) {
+      throw new Error(`契约缺 ${name}`);
+    }
   }
+  const sharedProblems = validateSharedConstants(contract);
+  if (sharedProblems.length) {
+    throw new Error(`契约 shared 节不合法：${sharedProblems.join("；")}`);
+  }
+  return { contract, stream, heartbeat, replay, reconnect, shared: contract.shared, SCHEMA: schemaEntries(contract), SHA256 };
 }
-const sharedProblems = validateSharedConstants(contract);
-if (sharedProblems.length) {
-  console.error(`[gen-protocol] FAIL 契约 shared 节不合法：${sharedProblems.join("；")}`);
-  process.exit(2);
-}
-const shared = contract.shared;
 
 // ---------- 生成：web 常量（纯 ESM） ----------
 /** JS/Kotlin 字符串字面量共用：JSON 的双引号转义对两边都合法（产物里的名字全是 ASCII）。 */
 const q = (s) => JSON.stringify(String(s));
-const header = (comment) =>
+const header = (comment, SHA256, contract) =>
   [
     `${comment} ${GENERATED_MARKER}。`,
     `${comment} 契约：protocol/endpoints.json（sha256 ${SHA256}）· protocolVersion ${contract.protocolVersion}`,
@@ -223,8 +257,6 @@ const header = (comment) =>
   ].join("\n");
 
 // ---------- 字段 schema 渲染（web / Kotlin 共用同一份归一化条目，键序固定 → 逐字节可重现） ----------
-const SCHEMA = schemaEntries(contract);
-
 /** web 字段表达式：叶子一行；有 items/fields 时换行缩进（JS 语法由 `q()` 的双引号字面量保证）。 */
 function webExpr(node, pad, isItem = false) {
   const head = isItem
@@ -263,9 +295,9 @@ function ktList(items, pad) {
   return `listOf(\n${items.map((i) => `${pad}    ${i}`).join(",\n")}\n${pad})`;
 }
 
-function webSource() {
+function webSource({ contract, heartbeat, replay, reconnect, shared, SCHEMA, SHA256 }) {
   const lines = [];
-  lines.push(header("//"));
+  lines.push(header("//", SHA256, contract));
   lines.push("//");
   lines.push("// 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。");
   lines.push(`export const PROTOCOL_VERSION = ${contract.protocolVersion};`);
@@ -365,12 +397,12 @@ function webSource() {
 }
 
 // ---------- 生成：安卓常量（Kotlin） ----------
-function kotlinSource() {
+function kotlinSource({ contract, stream, heartbeat, replay, reconnect, shared, SCHEMA, SHA256 }) {
   const lines = [];
   // Kotlin 要求 package 在最前（注释可以在它前面），生成头放 package 之后更稳。
   lines.push("package dev.pi.hub");
   lines.push("");
-  lines.push(header("//"));
+  lines.push(header("//", SHA256, contract));
   lines.push("");
   lines.push("/**");
   lines.push(" * 协议常量（全部由契约派生，别在这里手写值）。");
@@ -482,7 +514,7 @@ function kotlinSource() {
 }
 
 // ---------- 生成：安卓测试夹具（`protocol/fixtures/**` 合并快照） ----------
-function readFixtures() {
+function readFixtures(fixturesDir) {
   const out = [];
   const walk = (dir, rel) => {
     for (const name of fs.readdirSync(dir).sort()) {
@@ -498,141 +530,114 @@ function readFixtures() {
       } else if (name.endsWith(".json")) out.push({ path: key, file: abs });
     }
   };
-  if (!fs.existsSync(FIXTURES_DIR)) {
-    console.error(`[gen-protocol] FAIL 缺夹具目录 ${FIXTURES_DIR}（先跑 node protocol/fixtures.test.mjs 看覆盖）`);
-    process.exit(2);
-  }
-  walk(FIXTURES_DIR, "");
+  walk(fixturesDir, "");
   return out.map(({ path: rel, file }) => ({ path: rel, ...JSON.parse(fs.readFileSync(file, "utf8")) }));
 }
 
-function fixturesJson(fixtures) {
-  return (
-    JSON.stringify(
-      { protocolVersion: contract.protocolVersion, sha256: SHA256, fixtures },
-      null,
-      2,
-    ) + "\n"
-  );
+/** 同一份只读渲染供生成器、兼容门、安卓并行自证使用。夹具正文不在契约 SHA 内。 */
+export function renderProtocol({ packageDir = PKG, contractFile = path.join(packageDir, "endpoints.json") } = {}) {
+  const ctx = generationContext(fs.readFileSync(contractFile));
+  const webText = webSource(ctx);
+  if (/from\s+["']node:|import\s*\(\s*["']node:/.test(webText)) throw new Error("web 产物里出现了 node: import");
+  if (!webText.startsWith("//") || !webText.includes(GENERATED_MARKER)) throw new Error("web 产物缺「勿手改」头");
+  const meta = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
+  const protocolVersion = ctx.contract.protocolVersion;
+  const sha256 = ctx.SHA256;
+  const fixtures = readFixtures(path.join(packageDir, "fixtures"));
+  const lock = { package: meta.name, packageVersion: meta.version, protocolVersion, contractSha256: sha256 };
+  return {
+    webText, kotlinText: kotlinSource(ctx),
+    fixturesText: JSON.stringify({ protocolVersion, sha256, fixtures }, null, 2) + "\n",
+    lockText: JSON.stringify(lock, null, 2) + "\n",
+    sha256,
+  };
 }
 
-/** 输出用的相对路径：能相对 suite 就相对，否则绝对（单独安装的场景没有 suite）。 */
+/** 按字节比较；不回显文件内容。缺件和读失败都不能算同步。 */
+export function byteDrift(file, want) {
+  let actual;
+  try {
+    actual = fs.readFileSync(file);
+  } catch (err) {
+    return err.code === "ENOENT" ? "缺文件" : `读失败（${err.code}）`;
+  }
+  const expected = Buffer.from(want);
+  if (actual.equals(expected)) return null;
+  let at = 0;
+  while (actual[at] === expected[at]) at++;
+  return `字节漂移（偏移 ${at}）`;
+}
+
 const shown = (file) => (file.startsWith(`${PARENT}${path.sep}`) ? path.relative(PARENT, file) : file);
 
-const webText = webSource();
-const kotlinText = kotlinSource();
-const fixtures = readFixtures();
-const fixturesText = fixturesJson(fixtures);
-
-// ---------- 客户端 vendoring 记录（decouple-r4 §3.2-4）：`protocol.lock.json` ----------
-// 升级 = 改 lock + 重生成，一次 diff 可审：包版本 / 协议代 / 契约 sha256 三个数就能回答
-// 「这份客户端产物是从哪一版契约长出来的」。
-const PKG_META = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8"));
-const lockText =
-  JSON.stringify(
-    {
-      package: PKG_META.name,
-      packageVersion: PKG_META.version,
-      protocolVersion: contract.protocolVersion,
-      contractSha256: SHA256,
-    },
-    null,
-    2,
-  ) + "\n";
-
-/** 生成物自身的不变量：web 产物必须是纯 ESM（不是 Node 模块）。 */
-if (/from\s+["']node:|import\s*\(\s*["']node:/.test(webText)) {
-  console.error("[gen-protocol] FAIL web 产物里出现了 `node:` import（浏览器/打包器会直接失败）");
-  process.exit(2);
-}
-if (!webText.startsWith("//") || !webText.includes(GENERATED_MARKER)) {
-  console.error("[gen-protocol] FAIL web 产物缺「勿手改」头（漂移检查与判归属都靠它）");
-  process.exit(2);
-}
-
-// ---------- 写 / 检 ----------
-const same = (file, want) => {
-  try {
-    return fs.readFileSync(file, "utf8") === want;
-  } catch {
-    return false;
+function main() {
+  const { values: opts } = parseArgs({ options: {
+    check: { type: "boolean" }, write: { type: "boolean" }, selftest: { type: "boolean" },
+    "protocol-verifier": { type: "boolean" }, contract: { type: "string" }, android: { type: "string" },
+    "web-out": { type: "string" }, "web-lock": { type: "string" }, "android-lock": { type: "string" },
+    "kotlin-out": { type: "string" }, "fixtures-out": { type: "string" },
+  } });
+  if (Object.values(opts).includes("")) throw new Error("路径不能为空");
+  if (opts.selftest) return runSelftest() ? 0 : 1;
+  if (!!opts.write === !!opts.check) throw new Error("用法：node packages/protocol/bin/gen.mjs --write|--check|--selftest [--android <仓根>] [--protocol-verifier]");
+  const verifier = opts["protocol-verifier"];
+  if (verifier && ["kotlin-out", "fixtures-out", "android-lock"].some((key) => key in opts)) {
+    throw new Error("--protocol-verifier 固定安卓仓内落点，不可另传 --kotlin-out / --fixtures-out / --android-lock");
   }
-};
-/** 安卓仓缺席（只拿 pi-hub 仓 / npm tarball 解包）⇒ 安卓产物无法核对，报 77 而不是假绿。 */
-const androidReady = fs.existsSync(ANDROID);
-
-if (MODE === "write") {
-  if (WEB_OUT) {
-    fs.mkdirSync(path.dirname(WEB_OUT), { recursive: true });
-    fs.writeFileSync(WEB_OUT, webText);
-    console.log(`[gen-protocol] WROTE ${shown(WEB_OUT)}`);
-    if (WEB_LOCK_OUT) {
-      fs.writeFileSync(WEB_LOCK_OUT, lockText);
-      console.log(`[gen-protocol] WROTE ${shown(WEB_LOCK_OUT)}`);
-    }
+  const root = opts.android ? path.resolve(opts.android) : verifier
+    ? path.resolve(PARENT, "../..", "pi-hub-android")
+    : ANDROID_CANDIDATES.find((dir) => fs.existsSync(path.join(dir, "app/src/main")));
+  const web = opts["web-out"] ? path.resolve(opts["web-out"]) : WEB_DIR && path.join(WEB_DIR, "protocol.generated.js");
+  const expected = renderProtocol({ contractFile: opts.contract && path.resolve(opts.contract) });
+  const outputs = [];
+  if (web) {
+    outputs.push(["web 常量", web, expected.webText],
+      ["web lock", path.resolve(opts["web-lock"] ?? path.join(path.dirname(web), "protocol.lock.json")), expected.lockText]);
   } else {
-    console.log("[gen-protocol] SKIP web 产物（单独安装：没有 hub 仓，用 --web-out/--web-lock 指定落点）");
+    console.log("[gen-protocol] SKIP web 产物（没有 hub 仓，用 --web-out 指定落点）");
+  }
+  const androidReady = root && fs.existsSync(root);
+  if (androidReady) {
+    const files = androidProtocolFiles(root, verifier);
+    outputs.push(["安卓常量", path.resolve(opts["kotlin-out"] ?? files.kt), expected.kotlinText],
+      ["安卓夹具快照", path.resolve(opts["fixtures-out"] ?? files.fixtures), expected.fixturesText],
+      ["安卓 lock", path.resolve(opts["android-lock"] ?? files.lock), expected.lockText]);
+  } else {
+    console.log("[gen-protocol] SKIP 安卓仓缺席（用 --android 指定仓根）");
+  }
+  let drift = 0;
+  for (const [label, file, want] of outputs) {
+    if (opts.write) {
+      if (byteDrift(file, want) === null) {
+        console.log(`[gen-protocol] OK ${label} ${shown(file)}`);
+        continue;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, want);
+      console.log(`[gen-protocol] WROTE ${shown(file)}`);
+    } else {
+      const why = byteDrift(file, want);
+      if (why) drift++;
+      console.log(`[gen-protocol] ${why ? "DRIFT" : "OK"} ${label} ${shown(file)} ${why ?? ""}`.trimEnd());
+    }
+  }
+  if (drift) {
+    console.log(`[gen-protocol] FAIL（漂移 ${drift} 件：改生成器后跑 --write，别手改产物）`);
+    return 1;
   }
   if (!androidReady) {
-    console.log(`[gen-protocol] SKIP 安卓产物（安卓仓缺席：${ANDROID}）`);
-    console.log("[gen-protocol] SKIP 不是 PASS（规则 30：android 仓缺席时只写 web 产物）");
-    process.exit(77);
+    if (opts.check) console.log("[gen-protocol] SKIP（web 侧已核对；安卓目标缺席，rc=77 不是 PASS）");
+    return 77;
   }
-  fs.mkdirSync(path.dirname(KOTLIN_OUT), { recursive: true });
-  fs.writeFileSync(KOTLIN_OUT, kotlinText);
-  console.log(`[gen-protocol] WROTE ${shown(KOTLIN_OUT)}`);
-  fs.mkdirSync(path.dirname(FIXTURES_OUT), { recursive: true });
-  fs.writeFileSync(FIXTURES_OUT, fixturesText);
-  console.log(`[gen-protocol] WROTE ${shown(FIXTURES_OUT)}`);
-  fs.writeFileSync(ANDROID_LOCK_OUT, lockText);
-  console.log(`[gen-protocol] WROTE ${shown(ANDROID_LOCK_OUT)}`);
-  process.exit(0);
+  if (opts.check) console.log(`[gen-protocol] PASS（三件产物 + 两份 lock 与契约同步：sha256 ${expected.sha256.slice(0, 12)}…）`);
+  return 0;
 }
 
-// --check：逐件比对；缺文件也算漂移。
-let drift = 0;
-const report = (label, file, want) => {
-  if (!fs.existsSync(file)) {
-    console.log(`[gen-protocol] DRIFT ${label} 缺文件 ${shown(file)}`);
-    drift++;
-    return;
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  try {
+    process.exitCode = main();
+  } catch (err) {
+    console.error(`[gen-protocol] FAIL ${err.message}`);
+    process.exitCode = 2;
   }
-  if (same(file, want)) {
-    console.log(`[gen-protocol] OK ${label} ${shown(file)}`);
-    return;
-  }
-  drift++;
-  const got = fs.readFileSync(file, "utf8").split("\n");
-  const expect = want.split("\n");
-  const at = got.findIndex((line, i) => line !== expect[i]);
-  const line = at < 0 ? Math.min(got.length, expect.length) : at + 1;
-  console.log(`[gen-protocol] DRIFT ${label} ${shown(file)}（首处不同在第 ${line} 行）`);
-  console.log(`[gen-protocol]   现有：${(got[at] ?? "(文件更短)").slice(0, 120)}`);
-  console.log(`[gen-protocol]   期望：${(expect[at] ?? "(文件更长)").slice(0, 120)}`);
-};
-
-if (WEB_OUT) {
-  report("web 常量", WEB_OUT, webText);
-  if (WEB_LOCK_OUT) report("web lock", WEB_LOCK_OUT, lockText);
-} else {
-  console.log("[gen-protocol] SKIP web 产物核对（单独安装：没有 hub 仓，用 --web-out 指定落点）");
 }
-if (!androidReady) {
-  console.log(`[gen-protocol] SKIP 安卓产物（安卓仓缺席：${ANDROID}）`);
-  if (drift) {
-    console.log(`[gen-protocol] FAIL（漂移 ${drift} 件；安卓侧 SKIP 不是 PASS）`);
-    process.exit(1);
-  }
-  console.log("[gen-protocol] SKIP（web 侧已核对；安卓目标缺席，rc=77 不是 PASS）");
-  process.exit(77);
-}
-report("安卓常量", KOTLIN_OUT, kotlinText);
-report("安卓夹具快照", FIXTURES_OUT, fixturesText);
-report("安卓 lock", ANDROID_LOCK_OUT, lockText);
-
-if (drift) {
-  console.log(`[gen-protocol] FAIL（漂移 ${drift} 件：改生成器后跑 --write，别手改产物）`);
-  process.exit(1);
-}
-console.log(`[gen-protocol] PASS（三件产物 + 两份 lock 与契约同步：sha256 ${SHA256.slice(0, 12)}…）`);
-process.exit(0);
