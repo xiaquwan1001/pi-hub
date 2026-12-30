@@ -27,7 +27,8 @@ src/plugin-boundary/
     ├─ env.mjs                  子进程插件 env 组装与历史 bridge/子代理 wire env 卫生（PI_HUB* 注入）
     ├─ attach-relay.mjs         attach live-relay Unix socket 服务端（hub 吸收后默认启动，POSIX only；客户端扩展在 packages/live-relay/）
     │   └─ attach-relay-config.mjs   发现/鉴权/目录/token/帧解析
-    ├─ subagent-runs-compat.mjs 子代理插件私有落盘格式只读兼容解码（批次 B：status.json/.active-runs 布局、版本/判死/容器/失败原因/候选 sessionFile）
+    ├─ subagent-runs-compat.mjs 子代理回执候选、私有状态解码、面板读数和子会话路径基准
+    ├─ subagent-steer-compat.mjs 子代理引导命令编码（不负责授权或发送）
     ├─ rewind-pin.mjs           rewind 换叶哨兵（custom entry）编解码唯一真源（核心 attached-session 与 packages/live-relay 扩展共用）
     ├─ http.mjs                 插件面 HTTP 薄适配（GET /v1/plugins 只读清单、health 插件字段）
     └─ http-error.mjs           共享 HttpError 纯类型（registry.mjs re-export 保持身份）
@@ -41,7 +42,8 @@ src/plugin-boundary/
 | `env.mjs` | `stripBridgeEnv`/`liveSessionEnv`：无条件剥离继承的历史 bridge/子代理 wire env（不注入）；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入 | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
 | `session-liveness.mjs` | **通用宿主后台保活桥（2026-12-28）**：`installSessionLiveness(pi)` 在扩展 factory 阶段安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` v1 registry，聚合当前 sessionId 的 `isActive()` provider；经既有有序 RPC `extension_ui_request(setStatus)` 私有键（`pi-hub:session-liveness/v1`）发 `hold/clear:<sessionId>`，`BACKGROUND_LEASE_MS=60s`、每 5s 续租，`session_shutdown` 清理不覆盖既有宿主 registry。`backgroundSignal(rec, id)` 严格解码/校验来源会话。**只传递通用布尔保活信号，不读/不猜插件业务状态** | `extensions/hub-tree.js`（factory 安装）、`pi-session.mjs`（消费私有帧）、`index.mjs`（barrel） |
 | `attach-relay.mjs` | **hub 吸收后默认启用**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。`pi-hub serve` 默认启动（POSIX only），`PI_HUB_ATTACH_RELAY=0/off/false` 关闭；owner 侧扩展在 `packages/live-relay/` 同仓发行 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
-| `subagent-runs-compat.mjs` | **批次 B 私有格式只读解码**（纯读、只依赖 node 内置）：`status.json`/`.active-runs` 常量与默认 run 根、`lifecycleArtifactVersion=3` 版本门、`pid`/`bootId`/`/proc` 判死、`state` 值域与 `runState`/`recheckVerdict`、`failureReasonOf` 字段候选、workflow 容器与子项展开、`sessionIdFromStatus`（会话 id 解析器由核心注入）、`steps[].sessionFile` 原始候选提取、子代理 steer 命令名。**策略仍留核心**：sessionRoot 前缀越界拒绝、归属/血缘、缓存 TTL、limit、响应形状、`subagentChildIndex` | `subagent-runs.mjs`、`server.mjs`（经 `index.mjs`） |
+| `subagent-runs-compat.mjs` | 私有布局和版本、判活、状态、workflow 子项、归属 ID 和失败原因。`receiptRunIdCandidates` 只从工具回执提取候选；`agentPanelFields` 解码步骤、标签、计数与时间，缺失计数并非零；`stepSessionFileCandidates` 和 `stepSessionFileBase` 给出子会话路径候选与相对路径基准，**不判断是否允许访问**。保留引导命令名常量。 | `subagent-runs.mjs`、`server.mjs`（经 `index.mjs`），以及边界内编码器 |
+| `subagent-steer-compat.mjs` | `encodeSubagentSteer` 只把已校验的 run、可选子项和正文编码为一条命令，不执行、不重试。核心核对归属、活性、通道与父会话写权，单路投递，只把 `handled` 作为命令被处理的回执，不代表子任务已经执行成功。 | `server.mjs`（经 `index.mjs`） |
 | `rewind-pin.mjs` | rewind 换叶哨兵（`pi-undo-pin` custom entry `{v:1,at}`）编解码唯一真源（`REWIND_PIN_ENTRY`/`encodeRewindPinData`/`decodeRewindPinData`/`isRewindPinRecord`）；坏 pin/缺 pin 忽略保持上一 leaf 的语义由消费方沿用；不跨包依赖业务核心 | `attached-session.mjs`（经 `index.mjs`）、`packages/live-relay/src/rewind.mjs`（同包相对 import） |
 | `http.mjs` | `GET /v1/plugins` 通用 pi 资源只读清单（核心 `describePlugins` 注入；不是 per-plugin 能力/权限注册表）与 `/v1/health` 插件相关字段；路由/鉴权/CSRF 仍在 `server.mjs` | `server.mjs` |
 | `index.mjs` | 唯一 barrel；`createPluginBoundary(deps)` 绑定核心注入 `describePlugins` 后返回 `{ http }` | `server.mjs`、`pi-session.mjs`、`attached-session.mjs` |
@@ -127,7 +129,7 @@ src/plugin-boundary/
 | CLI 兜底命令字面量 `pi-session-integrity owner --json` | `src/session-owner.mjs` | 仅在 core 模块解析不到时用外部 CLI 拿同一份判定；不是模块加载，不绕过 `contracts.mjs` |
 | `attach-relay-config.mjs` import `../config-dir.mjs` | `src/plugin-boundary/attach-relay-config.mjs` | 唯一允许的相对外部依赖：纯配置目录解析（无业务规则/无平台分支） |
 | `http-error.mjs` 由核心 `registry.mjs` re-export | `src/registry.mjs` | core→boundary 单向纯类型依赖（无环），保持 `new HttpError` 的 `instanceof` 身份与既有导出名；边界不反向 import 业务核心 |
-| 子代理插件私有格式解码集中在边界 | `src/plugin-boundary/subagent-runs-compat.mjs` | 批次 B：私有布局/版本/判死/容器/失败原因/steps 候选/steer 命令名只在此模块出现（≤500 行预算内）；核心 `src/subagent-runs.mjs` 保留越界前缀拒绝、归属/血缘、缓存 TTL、limit 与响应形状，不改 `/v1/subagents*` 契约 |
+| 子代理在线读写仍需私有适配 | `src/plugin-boundary/subagent-runs-compat.mjs`、`subagent-steer-compat.mjs` | 宿主尚无等价运行清单与动作来源。核心保留文件读取、路径越界拒绝、归属/血缘、缓存 TTL、limit、排序、完整子会话索引和响应形状。未接线的重启采集仍有私有字段读取，不作为线上状态来源。回归：`test/subagents.mjs`、`test/subagents-child.mjs`、`test/subagent-steer.mjs` 及引导阴控。 |
 | `rewind-pin` 编解码集中在边界 + 扩展同包相对 import | `src/plugin-boundary/rewind-pin.mjs`；`packages/live-relay/src/rewind.mjs` | 批次 B（D27 第 5 条）：核心 `attached-session.mjs` 经 barrel 复用，owner 侧扩展用同仓相对路径 `../../../src/plugin-boundary/rewind-pin.mjs` 复用同一真源（发布包 `files` 同时含 `src/` 与 `packages/live-relay/`，不形成双写）；缺 pin/非法 pin 保持上一 leaf 语义不变 |
 | wire 字面量白名单为空 | `scripts/check-plugin-boundary.mjs` | 当前核心零命中；确需豁免时必须在脚本白名单条目写原因并在本节登记 |
 
@@ -146,7 +148,7 @@ src/plugin-boundary/
 | `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单：20 条（`ops.mjs` / `boot-config.mjs` 已删除） |
 | `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门（去插件化删除的 bridge/boot/handoff/plugin-ops 测试步骤已移出；子代理 `subagents*`/`subagent-steer`/`web-subagent` 已恢复接入） |
 
-`attach-relay.mjs` 由 `attach-relay-config.mjs` 拆分以满足单文件 ≤500 行预算；`subagent-runs-compat.mjs`（批次 B）与 `rewind-pin.mjs` 同在 ≤500 行预算内；`contracts.mjs` 是两份在役插件契约的唯一加载点
+`attach-relay.mjs` 由 `attach-relay-config.mjs` 拆分以满足单文件 ≤500 行预算；`subagent-runs-compat.mjs`、`subagent-steer-compat.mjs` 与 `rewind-pin.mjs` 同在 ≤500 行预算内；`contracts.mjs` 是两份在役插件契约的唯一加载点
 （`pi-auto-unattended` 判活契约已退役、`pi-auto-boot` 契约随去插件化退场），勿再在核心就地补实现。
 
 ## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
