@@ -35,6 +35,8 @@ import { stripJsComments, stripKotlinComments } from "./check-platform-boundary.
 const SELF = fileURLToPath(import.meta.url);
 const SCRIPT_REPO = path.resolve(path.dirname(SELF), "..");
 const ANDROID_SRC_REL = "app/src/main/java/dev/pi/hub";
+/** A4 批次4 并行入口：C 的源码目录；默认仍扫旧 app/。 */
+const COMPAT_SRC_REL = "legacy-compat/src/main/java/dev/pi/hub";
 
 /** 重复窗口口径（审计 02 §7.2）：≥8 行完全相同、跨文件、去注释+归一空白。 */
 export const WINDOW_LINES = 8;
@@ -174,7 +176,7 @@ function listAndroidKt(dir) {
  * `PI_HUB_WEB_REPO` 显式覆盖），兼容旧并排 `<root>/pi-hub-web`（自测夹具/历史套件）；
  * android = `<root>/pi-hub-android/app/src/main/java/dev/pi/hub/*.kt`。
  */
-function resolveRepos(root) {
+function resolveRepos(root, legacyCompat = false) {
   // 真 suite 根禁用旧并排回落（只读归档兄弟仓不得冒充仓内 web）；合成夹具根（--selftest）仍可回落。
   const isRealSuiteRoot = path.resolve(root) === path.dirname(SCRIPT_REPO);
   const webCandidates = [
@@ -183,7 +185,7 @@ function resolveRepos(root) {
     ...(isRealSuiteRoot ? [] : [path.join(root, "pi-hub-web")]),
   ].filter(Boolean);
   const webDir = webCandidates.find((dir) => fs.existsSync(dir) && fs.statSync(dir).isDirectory());
-  const androidDir = path.join(root, "pi-hub-android", ANDROID_SRC_REL);
+  const androidDir = path.join(root, "pi-hub-android", legacyCompat ? COMPAT_SRC_REL : ANDROID_SRC_REL);
   const web = webDir ?? null;
   const android = fs.existsSync(androidDir) && fs.statSync(androidDir).isDirectory() ? androidDir : null;
   return { web, android };
@@ -261,18 +263,18 @@ export function countDefinitions(sources, names, defRe) {
  * 跑一次判据（纯判定，不退出；命令行与 selftest 共用）。
  * @returns {{code:number, fails:string[], skips:string[], notes:string[], info:string[]}}
  */
-export function runCheck({ root, baseline = DEFAULT_BASELINE }) {
+export function runCheck({ root, baseline = DEFAULT_BASELINE, legacyCompat = false }) {
   const fails = [];
   const skips = [];
   const notes = [];
   const info = [];
-  const { web: webDir, android: androidDir } = resolveRepos(root);
+  const { web: webDir, android: androidDir } = resolveRepos(root, legacyCompat);
 
   if (!webDir) {
     skips.push(`web 侧缺源码（找不到 packages/web/*.js）：没跑不是 PASS（--root ${root}）`);
   }
   if (!androidDir) {
-    skips.push(`android 侧缺源码（找不到 pi-hub-android/${ANDROID_SRC_REL}/*.kt）：没跑不是 PASS（--root ${root}）`);
+    skips.push(`android 侧缺源码（找不到 pi-hub-android/${legacyCompat ? COMPAT_SRC_REL : ANDROID_SRC_REL}/*.kt）：没跑不是 PASS（--root ${root}）`);
   }
 
   // ---------- web ----------
@@ -651,6 +653,24 @@ export function selftest() {
     console.log(`[selftest] ${cliBadOk ? "PASS" : "FAIL"} cli-bad：rc=${cliBad.rc}（期望 1）—— 独立子进程 CLI 在重复符号注入下必红`);
     if (!cliBadOk) for (const line of `${cliBad.stdout}\n${cliBad.stderr}`.split("\n").filter(Boolean).slice(-8)) console.log(`[selftest]   ${line}`);
     results.push(cliBadOk);
+
+    // A4 批次4：--legacy-compat 扫 C 目录（复制合成 android 源码到 legacy-compat 路径）
+    const compatRoot = prepare("compat");
+    const appSrc = path.join(compatRoot, "pi-hub-android", ANDROID_SRC_REL);
+    const compatSrc = path.join(compatRoot, "pi-hub-android", COMPAT_SRC_REL);
+    fs.mkdirSync(compatSrc, { recursive: true });
+    for (const f of fs.readdirSync(appSrc)) fs.copyFileSync(path.join(appSrc, f), path.join(compatSrc, f));
+    const compatGood = runCheck({ root: compatRoot, baseline: SELFTEST_BASELINE, legacyCompat: true });
+    const compatGoodOk = compatGood.code === 0;
+    console.log(`[selftest] ${compatGoodOk ? "PASS" : "FAIL"} compat-good：rc=${compatGood.code}（期望 0）—— --legacy-compat 合成 C 样本必绿`);
+    if (!compatGoodOk) for (const line of [...compatGood.fails, ...compatGood.skips].slice(-8)) console.log(`[selftest]   ${line}`);
+    results.push(compatGoodOk);
+    append(path.join(compatSrc, "ReuseStubs.kt"), "\ninternal fun jsonString(input: String = \"\"): String = input\n");
+    const compatBad = runCheck({ root: compatRoot, baseline: SELFTEST_BASELINE, legacyCompat: true });
+    const compatBadOk = compatBad.code === 1 && compatBad.fails.some((f) => f.includes("[android:R1] 符号 jsonString 应恰定义 1 处"));
+    console.log(`[selftest] ${compatBadOk ? "PASS" : "FAIL"} compat-bad：rc=${compatBad.code}（期望 1）—— C 侧重复符号必红`);
+    if (!compatBadOk) for (const line of compatBad.fails.slice(-8)) console.log(`[selftest]   ${line}`);
+    results.push(compatBadOk);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -670,7 +690,7 @@ export function selftest() {
 
 function main(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
-    console.log("用法：node scripts/check-reuse.mjs [--root <suite 根>] [--selftest]");
+    console.log("用法：node scripts/check-reuse.mjs [--root <suite 根>] [--legacy-compat] [--selftest]");
     return 0;
   }
   const rootIndex = argv.indexOf("--root");
@@ -679,7 +699,8 @@ function main(argv) {
     return 2;
   }
   const consumed = new Set(["--root", rootIndex >= 0 ? rootIndex + 1 : -1].filter((v) => v !== -1));
-  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !["--root", "--selftest"].includes(arg) && !consumed.has(index));
+  const legacyCompat = argv.includes("--legacy-compat");
+  const unknown = argv.filter((arg, index) => arg.startsWith("--") && !["--root", "--selftest", "--legacy-compat"].includes(arg) && !consumed.has(index));
   if (unknown.length) {
     console.error(`[reuse] 用法错：无法识别的参数 ${unknown.join(" ")}`);
     return 2;
@@ -687,7 +708,7 @@ function main(argv) {
   if (argv.includes("--selftest")) return selftest() ? 0 : 1;
 
   const root = path.resolve(rootIndex >= 0 ? argv[rootIndex + 1] : path.resolve(SCRIPT_REPO, ".."));
-  const result = runCheck({ root });
+  const result = runCheck({ root, legacyCompat });
   for (const line of result.info) console.log(`[reuse] INFO ${line}`);
   for (const note of result.notes) console.log(`[reuse] NOTE ${note}`);
   for (const skip of result.skips) console.log(`[reuse] SKIP ${skip}`);
