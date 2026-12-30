@@ -52,10 +52,10 @@ export function isSessionExtensions(value) {
  * - `all`（默认）：不加 `--no-extensions`，`-e` 列出 `better-custom-provider` + hub 自带扩展；
  * - `explicit`：`--no-extensions` + 配置路径逐个 `-e`（末尾补缺的 hub 自带扩展）；
  * - `none`（`off`/`none`/空串）：只传 `--no-extensions`，不加载任何扩展（含 hub 自带；旧行为一行回退）。
- * @param {{session?: "all"|"none"|null, env?: Record<string,string|undefined>}} [opts]
+ * @param {{session?: "all"|"none"|null, cwd?:string, env?: Record<string,string|undefined>}} [opts]
  * @returns {{mode: "all"|"explicit"|"none", extensions: string[], hubExtensions: boolean}}
  */
-export function extensionPlan({ session = null, env = process.env } = {}) {
+export function extensionPlan({ session = null, cwd = null, env = process.env } = {}) {
   const hubExtensions = [HUB_TREE_EXTENSION].filter(existsFile);
   const loadsHubExtensions = (extensions) => hubExtensions.length > 0 && hubExtensions.every((p) => extensions.includes(p));
   const appendHub = (extensions) => [...extensions, ...hubExtensions.filter((p) => !extensions.includes(p))];
@@ -63,7 +63,7 @@ export function extensionPlan({ session = null, env = process.env } = {}) {
     [
       path.join(AGENT_DIR, "npm", "node_modules", "better-custom-provider", "index.ts"),
       HUB_TREE_EXTENSION,
-    ].filter((p) => existsFile(p) && (p === HUB_TREE_EXTENSION || autoPackageAllowed(p)));
+    ].filter((p) => existsFile(p) && (p === HUB_TREE_EXTENSION || autoPackageAllowed(p, cwd)));
 
   if (session === "none") {
     return { mode: "none", extensions: hubExtensions, hubExtensions: loadsHubExtensions(hubExtensions) };
@@ -120,33 +120,81 @@ const AUTO_PACKAGE_NAME = "better-custom-provider";
  * - 同包已登记为字符串/对象但未给 `extensions` 过滤 ⇒ 允许，保持既有补充与顺序；
  * - 同包登记的对象给了 `extensions` 过滤 ⇒ 按宿主资源过滤语义判断该入口是否启用
  *   （`[]` 关闭全部；普通模式包含、`!` 排除、`+` 强制包含、`-` 强制排除）。
- * 文件缺失/配置不可读或格式异常时退回原兼容行为，不影响启动。
- * 项目级 `.pi/settings.json` 目前拿不到 spawn cwd，不在本函数判断范围。
+ * - 项目级 `.pi/settings.json` 只有在传入 `cwd` 时才参与过滤；`piArgs` 的会话调用点会传
+ *   spawn cwd。项目项按宿主 identity 规则覆盖同包全局项；`autoload:false` 保持宿主的 delta 语义。
  */
-function autoPackageAllowed(extensionPath) {
+function autoPackageAllowed(extensionPath, cwd = null) {
   const packageRoot = path.dirname(extensionPath);
-  const settings = readHostSettings();
-  const entries = Array.isArray(settings?.packages) ? settings.packages : [];
-  for (const entry of entries) {
-    const source = typeof entry === "string" ? entry : entry?.source;
-    if (typeof source !== "string" || !packageSourceMatches(source, packageRoot)) continue;
-    const filter = typeof entry === "object" && entry !== null ? entry.extensions : undefined;
-    if (filter === undefined) return true;
-    return packageFilterAllows(extensionPath, packageRoot, filter);
+  const globalSettings = readSettings(path.join(AGENT_DIR, "settings.json"));
+  const projectSettings = readProjectSettings(cwd);
+  const globalEntry = findPackageEntry(globalSettings, packageRoot, AGENT_DIR);
+  const projectEntry = findPackageEntry(projectSettings, packageRoot, projectConfigBase(cwd));
+
+  if (projectEntry && projectEntry.autoload === false && globalEntry) {
+    const delta = packageDeltaState(extensionPath, packageRoot, projectEntry);
+    return delta === null ? packageEntryAllows(extensionPath, packageRoot, globalEntry) : delta;
   }
+  if (projectEntry) return packageEntryAllows(extensionPath, packageRoot, projectEntry);
+  if (globalEntry) return packageEntryAllows(extensionPath, packageRoot, globalEntry);
   return true;
 }
 
-function readHostSettings() {
+function readSettings(file) {
   try {
-    const raw = fs.readFileSync(path.join(AGENT_DIR, "settings.json"), "utf8");
-    return JSON.parse(raw.replace(/^\uFEFF/, ""));
+    const raw = fs.readFileSync(file, "utf8");
+    const settings = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    return settings && typeof settings === "object" ? settings : null;
   } catch {
     return null;
   }
 }
 
-function packageSourceMatches(source, packageRoot) {
+function readProjectSettings(cwd) {
+  if (typeof cwd !== "string" || !cwd.trim()) return null;
+  return readSettings(path.join(path.resolve(cwd), ".pi", "settings.json"));
+}
+
+function projectConfigBase(cwd) {
+  return typeof cwd === "string" && cwd.trim() ? path.join(path.resolve(cwd), ".pi") : null;
+}
+
+function findPackageEntry(settings, packageRoot, baseDir) {
+  const entries = Array.isArray(settings?.packages) ? settings.packages : [];
+  return entries.find((entry) => {
+    const source = typeof entry === "string" ? entry : entry?.source;
+    return typeof source === "string" && packageSourceMatches(source, packageRoot, baseDir);
+  }) ?? null;
+}
+
+function packageEntryAllows(extensionPath, packageRoot, entry) {
+  const filter = typeof entry === "object" && entry !== null ? entry.extensions : undefined;
+  return filter === undefined ? true : packageFilterAllows(extensionPath, packageRoot, filter);
+}
+
+/** `autoload:false` 项是宿主对同包全局项的过滤 delta；未命中时保留全局结果。 */
+function packageDeltaState(extensionPath, packageRoot, entry) {
+  const filter = typeof entry === "object" && entry !== null ? entry.extensions : undefined;
+  if (!Array.isArray(filter) || filter.length === 0) return null;
+  const allFiles = manifestExtensionFiles(packageRoot);
+  const target = allFiles.find((p) => samePath(p, extensionPath));
+  if (!target) return null;
+  let matched = false;
+  let enabled = true;
+  for (const pattern of filter.filter((p) => typeof p === "string")) {
+    const exact = isOverridePattern(pattern) && (pattern.startsWith("+") || pattern.startsWith("-"));
+    const raw = isOverridePattern(pattern) ? pattern.slice(1) : pattern;
+    const matches = exact
+      ? matchesAnyExactPattern(target, [raw], packageRoot)
+      : matchesAnyPattern(target, [raw], packageRoot);
+    if (matches) {
+      matched = true;
+      enabled = !pattern.startsWith("!") && !pattern.startsWith("-");
+    }
+  }
+  return matched ? enabled : null;
+}
+
+function packageSourceMatches(source, packageRoot, baseDir = AGENT_DIR) {
   const text = source.trim();
   if (text === `npm:${AUTO_PACKAGE_NAME}`) return true;
   if (text.startsWith(`npm:${AUTO_PACKAGE_NAME}@`)) return true;
@@ -157,7 +205,7 @@ function packageSourceMatches(source, packageRoot) {
     if (p.startsWith("file://")) p = fileURLToPath(p);
     else if (p === "~") p = os.homedir();
     else if (p.startsWith("~/")) p = path.join(os.homedir(), p.slice(2));
-    const resolved = path.resolve(AGENT_DIR, p);
+    const resolved = path.resolve(baseDir ?? AGENT_DIR, p);
     return fs.realpathSync(resolved) === fs.realpathSync(packageRoot);
   } catch {
     return false;
@@ -309,7 +357,10 @@ function samePath(a, b) {
  * @returns {string[]}
  */
 export function piArgs(opts = {}) {
-  const plan = extensionPlan({ session: isSessionExtensions(opts.extensions) ? opts.extensions : null });
+  const plan = extensionPlan({
+    session: isSessionExtensions(opts.extensions) ? opts.extensions : null,
+    cwd: opts.cwd ?? null,
+  });
   const args = ["--mode", "rpc"];
   if (plan.mode !== "all") args.push("--no-extensions");
   for (const ext of plan.extensions) args.push("-e", ext);

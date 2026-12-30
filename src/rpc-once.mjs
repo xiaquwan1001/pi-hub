@@ -15,7 +15,7 @@ export function rpcOnce(type, payload = {}, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? 20000;
   return new Promise((resolve, reject) => {
     // 同 pi-session：Windows 上 pi 是 pi.cmd，必须经 cmd.exe（见 pi-spawn.mjs）。
-    const spec = piSpawnSpec(PI_BIN, piArgs({ noSession: true, model: opts.model, thinkingLevel: opts.thinkingLevel }));
+    const spec = piSpawnSpec(PI_BIN, piArgs({ cwd: opts.cwd, noSession: true, model: opts.model, thinkingLevel: opts.thinkingLevel }));
     const child = spawn(spec.file, spec.args, {
       ...spec.options,
       cwd: opts.cwd ?? process.cwd(),

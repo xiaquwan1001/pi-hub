@@ -207,7 +207,7 @@ export class LiveSession {
      */
     this.extensionsRequested = isSessionExtensions(opts.extensions) ? opts.extensions : null;
     /** spawn 实际生效的扩展口径（snapshot 回显的真相；`start()` 用同一份 `extensionPlan` spawn）。 */
-    this.extensionsPlan = extensionPlan({ session: this.extensionsRequested });
+    this.extensionsPlan = extensionPlan({ session: this.extensionsRequested, cwd: this.cwd });
     /**
      * 会话窄令牌（通用会话窄口：探活/建会话/prompt/abort/lease）：只进子进程 env（`PI_HUB_TOKEN`），**不进 `snapshot()`/任何 API 输出**。
      * attach 的会话不 spawn ⇒ 由 `AttachedSession` 保持 null（没有子进程就没有注入面）。
@@ -331,11 +331,11 @@ export class LiveSession {
     // spawn 前先问一次指针：桌面 TUI 正开着这份会话时提前 409，而不是起一个写者去写坏文件。
     this.#assertOwnerFree();
     // per-session 扩展请求（additive）：只在本次 spawn 生效；spawn 前重新取一次计划并回显实际值。
-    const extensionPlanNow = extensionPlan({ session: this.extensionsRequested });
+    const extensionPlanNow = extensionPlan({ session: this.extensionsRequested, cwd: this.cwd });
     this.extensionsPlan = { mode: extensionPlanNow.mode, hubExtensions: extensionPlanNow.hubExtensions };
     // Pi 的 --name 是追加 session_info，不是显示提示。普通续跑不能拿索引或重启快照里的旧名覆盖原生标题。
     const name = !this.sessionFile || this.explicitName ? this.name : null;
-    const args = piArgs({ sessionId: this.id, name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
+    const args = piArgs({ cwd: this.cwd, sessionId: this.id, name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);

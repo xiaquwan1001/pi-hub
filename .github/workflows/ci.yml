@@ -119,6 +119,9 @@ jobs:
           node test/host-liveness.mjs
           node test/hub-auto-liveness.mjs
           node test/pi-spawn.mjs
+          node test/pi-args.mjs
+          node test/session-extensions.mjs
+          node test/session-extensions.mjs --selftest
           node test/lock-fallback.mjs
           node test/listen.mjs
           node test/public-url.mjs
