@@ -477,6 +477,7 @@ export const EN = {
   "modelFormat.rowMessageCount": "Messages",
   "modelFormat.rowToolThinking": "Tool calls / thinking",
   "modelFormat.rowUserMessages": "User messages",
+  "modelFormat.rowPiTurns": "Pi turns",
   // ---------- messages ----------
   "messages.toolNoOutput": "(this call produced no text output)",
   "messages.toolWaitingOutput": "Waiting for output…",

@@ -584,7 +584,7 @@ const SCENARIO_E_SETUP = `(async () => {
   const picker = document.getElementById("usage-call");
   const grid = document.getElementById("usage-stats-grid");
   const readRows = () => Object.fromEntries([...grid.children].map(row => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-  const stats = { tokens: { total: 789 }, contextUsage: null };
+  const stats = { tokens: { total: 789 }, contextUsage: null, userMessages: 3, assistantMessages: 23 };
   timeline.applyStats(stats);
   document.querySelector('#messages .turn-actions [data-act="usage"]')?.click();
   const totals = readRows();
@@ -7420,6 +7420,11 @@ function scenarioChecks(obs) {
     views?.pickerShown && views?.pickerGone && views.totals["本轮 tokens"] === "440" && !("上下文" in views.totals) &&
       views.point["本次 tokens"] === "110" && views.point["上下文"] === "100" &&
       views.session["累计 tokens"] === "987" && !("上下文" in views.session),
+    err(eSetup) || JSON.stringify(views),
+  );
+  add(
+    "场景 E（用量）：仅会话累计面板显示服务端的 Pi 轮数，不按已加载的四次调用推算",
+    views?.session?.["Pi 轮数"] === "23" && !("Pi 轮数" in views.totals) && !("Pi 轮数" in views.point),
     err(eSetup) || JSON.stringify(views),
   );
   add(
