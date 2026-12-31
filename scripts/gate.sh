@@ -426,6 +426,7 @@ case "$MODE" in
     run_step "web-search-backfill:selftest" 180 node "$HUB/test/web-search-backfill.mjs" --selftest
     # 会话搜索（简单入口 scope 收窄 + 高级正文搜索面板）：search-hits.js 纯逻辑 + 高级面板接线不变量
     run_step "web-search-hits" 180 node "$HUB/test/web-search-hits.mjs"
+    run_step "web-session-index" 180 node "$HUB/test/web-session-index.mjs"
     # 工作区自定义分组（workspace-groups-r1）：纯逻辑 + 接线 + --selftest 坏样本
     run_step "web-workspace-groups" 180 node "$HUB/test/web-workspace-groups.mjs"
     run_step "web-workspace-groups:selftest" 240 node "$HUB/test/web-workspace-groups.mjs" --selftest
