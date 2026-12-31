@@ -62,6 +62,15 @@ export async function ensureHome() {
   return homeInflight;
 }
 
+/** 直接选择时总是校验；列表对账可复用本页结果，显式刷新时再查。只缓存成功应答。 */
+const checkedDirs = new Map();
+export async function statHostDir(path, { reuse = false } = {}) {
+  if (reuse && checkedDirs.has(path)) return checkedDirs.get(path);
+  const result = await api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`);
+  checkedDirs.set(result.path, result);
+  return result;
+}
+
 /** 列主机一层目录：`GET /v1/workspace?path=<dir>&list=1`（网络/服务端错误原样抛给调用方）。 */
 export async function listHostDir(dir) {
   const target = dir || "/";

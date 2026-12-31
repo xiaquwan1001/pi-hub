@@ -1178,8 +1178,7 @@ if (process.argv.includes("--selftest")) {
   );
   check(
     "＋ 直达先校验目录，但不再 POST /v1/sessions（首次发送才建会话）",
-    (app.includes("api(`/v1/workspace?path=${encodeURIComponent(cwd)}`)")
-      || app.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(cwd)}`)')) &&
+    app.includes("await statHostDir(cwd)") && read("web/dir-browser.js").includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)') &&
       !app.slice(app.indexOf("async function prepareNewSession"), app.indexOf("export async function newSessionIn")).includes("sessions-create"),
   );
   check(
@@ -6979,6 +6978,7 @@ if (process.argv.includes("--selftest")) {
     anchoredPopup: read("web/anchored-popup.js"),
     net: read("web/net.js"),
     actions: read("web/actions.js"),
+    prefs: read("web/session-prefs.js"),
     sessions: read("web/sessions.js"),
     drawer: read("web/drawer.js"),
     html,
@@ -7000,7 +7000,8 @@ if (process.argv.includes("--selftest")) {
       !/confirmDialog|window\.confirm\(/.test(src.pluginAdmin) &&
       !/innerHTML|insertAdjacentHTML|outerHTML/.test(src.pluginAdmin) &&
       !/\/v1\//.test(src.pluginAdmin),
-    b17: /mergeWorkspaceList\(/.test(src.sessions) && /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.actions) && /mergeWorkspaceList\(/.test(src.actions),
+    b17: /mergeWorkspaceList\(/.test(src.sessions) && src.actions.includes("registerLocalWorkspacePaths([check.path])") &&
+      /SETTINGS_STORE_KEYS\.localWorkspaces/.test(src.prefs) && /mergeWorkspaceList\(/.test(src.prefs),
     b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
     b20: /bindLongPress\(\$\("session-list"\), "\.session-item, \.group-title"/.test(src.drawer) && /rowMenuTrigger\(Math\.max\(elapsed, thresholdMs\), thresholdMs\)/.test(src.anchoredPopup) && /ROW_MENU_LONG_PRESS_MS/.test(src.anchoredPopup),
     b21: /updateDecision\(input\)\.due/.test(src.panels) && /normalizeUpdateInterval\(store\(SETTINGS_STORE_KEYS\.updateInterval\)\)/.test(src.panels),
@@ -7041,7 +7042,7 @@ const N4_UI_SRC = {
   html,
   css,
   dialogs: read("web/dialogs.js"),
-  groupDialog: read("web/group-dialog.js") + "\n" + read("web/group-add-dialog.js"),
+  groupDialog: read("web/group-dialog.js") + "\n" + read("web/group-add-dialog.js") + "\n" + read("web/session-prefs.js"),
   // client-audit R1：列目录/过滤/路径拆分落在共用叶子 dir-browser.js，静态断言按承载文件拼接读。
   groupDirPicker: read("web/group-dir-picker.js") + "\n" + read("web/cwd-picker.js") + "\n" + read("web/dir-browser.js"),
   groupDirPickerOwn: read("web/group-dir-picker.js"),
@@ -7105,7 +7106,7 @@ function n4UiChecks(src) {
       gd.includes("SETTINGS_STORE_KEYS.localWorkspaces") &&
       gd.includes("removeHiddenWorkspacePaths(") &&
       gd.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
-      gd.includes("mergeWorkspaceList(state.workspaces, local, hidden)") &&
+      gd.includes("mergeWorkspaceList(state.workspaces, paths, hidden)") &&
       gd.includes("saveWorkspaceGroups(nextGroups);") &&
       gd.includes("setActiveWorkspaceGroupTab(nextActiveGroupTabAfterCreate(state.workspaceGroups));"),
   );
@@ -7525,12 +7526,12 @@ if (process.argv.includes("--selftest")) {
     { field: "picker", label: "只读判据退回 state.peeking（idle 被误拦）", needle: "N6 只读判据", mut: (t) => t.replace("const isReadOnly = () => state.attachReadOnly === true;", "const isReadOnly = () => state.peeking === true;") },
     { field: "actions", label: "压缩缺二次确认（直接 compact）", needle: "mobile-menu-r1 顶栏 ⋯", mut: (t) => t.replace(/if \(!ok\) return;\s*\n\s*await compactSession\(\);/, "await compactSession();") },
     { field: "dialogs", label: "删 rewindHere 直达接线", needle: "mobile-menu-r1 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
-    { field: "msgMenu", label: "menu 去掉 rewindHere 插入", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
+    { field: "msgMenu", label: "menu 去掉 rewindHere 插入", needle: "FIX-B F-2 消息右键", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
     { field: "dialogs", label: "选择文本错接轮次多选", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('openSelectTextModal(item?.text ?? "")', 'startTurnSelection(item)') },
     { field: "msgMenu", label: "选择文本不看薄壳（浏览器也出）", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace("if (shellMobileActive() && !customNotice) {", "if (!customNotice) {") },
     { field: "selectText", label: "选择文本弹窗渲染 HTML 而非原始 md textContent", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('body.textContent = String(text ?? "");', 'body.innerHTML = String(text ?? "");') },
-    { field: "entry", label: "user 不显示回退到此处（旧 rewindHereMenuTarget 排除 user）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('kind === REWIND_KINDS.USER || ', '') },
-    { field: "msgMenu", label: "fork 只给 assistant（user 无复制为新分支）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('canFork: item.role === "assistant" || item.role === "user",', 'canFork: item.role === "assistant",') },
+    { field: "entry", label: "user 不显示回退到此处（旧 rewindHereMenuTarget 排除 user）", needle: "FIX-B F-2 消息右键", mut: (t) => t.replace('kind === REWIND_KINDS.USER || ', '') },
+    { field: "msgMenu", label: "fork 只给 assistant（user 无复制为新分支）", needle: "FIX-B F-2 消息右键", mut: (t) => t.replace('canFork: item.role === "assistant" || item.role === "user",', 'canFork: item.role === "assistant",') },
     { field: "css", label: "选择文本弹窗丢可选中样式", needle: "mobile-menu-r1 CSS", mut: (t) => t.replace("-webkit-user-select: text;\n  user-select: text;\n  -webkit-touch-callout: default;\n}\n\nhtml.pihub-shell .select-text-body", "}\n\nhtml.pihub-shell .select-text-body") },
   ];
   for (const control of controls) {
@@ -7960,7 +7961,10 @@ if (process.argv.includes("--selftest")) {
       ZH["drawer.newChat"] === "开启新对话" && EN_TABLE["drawer.newChat"] === "New chat" &&
       ZH["drawer.newWorkspace"] === "新建工作区" && ZH["drawer.search"] === "搜索" &&
       html.includes('id="drawer-workspace-label"') && ZH["drawer.workspaces"] === "工作区" &&
-      shortcutsSrc.includes('$("btn-drawer-new-chat")') &&
+      shortcutsSrc.includes('$("drawer-quick-actions").addEventListener("click"') &&
+      shortcutsSrc.includes('$("btn-drawer-new-chat")) return newSessionIn(newSessionCwd())') &&
+      shortcutsSrc.includes('pickWorkspace(button, addWorkspace)') &&
+      shortcutsSrc.includes('const path = await prepareNewSession(picked)') &&
       shortcutsSrc.includes('$("btn-drawer-new-workspace")') &&
       shortcutsSrc.includes('$("btn-drawer-search")') &&
       shortcutsSrc.includes('input.focus()') &&
@@ -7968,13 +7972,13 @@ if (process.argv.includes("--selftest")) {
       html.includes('id="session-search"') && html.includes('id="btn-sort-workspaces"') &&
       html.includes('id="btn-mark-all-read"') && html.includes('id="workspace-group-tabs"') &&
       html.includes('id="btn-new-session-toggle"'));
-  check("FIX-B 欢迎态工作目录 chip：复用 cwd-picker，薄壳作用域显示，无新增 click 监听",
+  check("FIX-B 欢迎态工作目录 chip：复用 cwd-picker，薄壳作用域显示，原生 click 打开（按下时不抢开弹层）",
     shellWelcomeSrc.includes("welcome-cwd-chip") &&
       shellWelcomeSrc.includes("onPickCwd") &&
       shellWelcomeSrc.includes("displayPathLabel(cwd, null)") &&
-      shellWelcomeSrc.includes('pointerdown') && shellWelcomeSrc.includes('keydown') &&
-      !shellWelcomeSrc.includes('addEventListener("click"') &&
-      shortcutsSrc.includes("export async function pickWelcomeCwd") &&
+      shellWelcomeSrc.includes('cwdChip.addEventListener("click"') &&
+      !shellWelcomeSrc.includes('cwdChip.addEventListener("pointerdown"') &&
+      read("web/actions.js").includes("return pickWorkspace(opener, newSessionIn)") &&
       shortcutsSrc.includes("openCwdPickerFor({") &&
       read("web/messages.js").includes("buildShellWelcome({ onPickCwd: pickWelcomeCwd })") &&
       read("web/app.js").includes("pickWelcomeCwd: actions.pickWelcomeCwd") &&

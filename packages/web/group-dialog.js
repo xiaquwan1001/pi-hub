@@ -23,12 +23,11 @@ import {
   renameWorkspaceGroup,
 } from "./workspace-groups.js";
 import { renderDrawer, saveWorkspaceGroups } from "./sessions.js";
-import { setActiveWorkspaceGroupTab } from "./session-prefs.js";
+import { registerLocalWorkspacePaths, setActiveWorkspaceGroupTab } from "./session-prefs.js";
 import { invalidateInteractionOrder } from "./drawer-order.js";
 import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
 import {
   openAddWorkspacesDialog,
-  registerLocalWorkspacePaths,
   resetManageExistingPicker,
   selectedManageExistingPaths,
   validateWorkspaceDirs,

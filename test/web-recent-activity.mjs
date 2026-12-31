@@ -567,8 +567,9 @@ const row = (id, cwd, ms, extra = {}) => ({
       /state\.sessions = workspacesTrusted \? reconcileRefreshedSessions\(mergedSessions, incoming, serverRows, \{ activePath \}\) : mergedSessions;/.test(sessionsSrc) &&
       /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
       /groupPaths = workspaceGroupPaths\(state\.workspaceGroups\)/.test(sessionsSrc) &&
-      /state\.workspaces = mergeWorkspaceList\(serverRows, localPaths, hiddenPaths, activePath, state\.sessions, groupPaths\);/.test(sessionsSrc) &&
-      /state\.migratedWorkspaces = collectMigratedWorkspaces\(\{ serverRows, localPaths, sessions: state\.sessions, activePath, trusted: workspacesTrusted, groupPaths \}\);/.test(sessionsSrc));
+      /await localWorkspaceRows\(serverRows, pruneIndex\)/.test(sessionsSrc) &&
+      /state\.workspaces = mergeWorkspaceList\(workspaceRows, localPaths, hiddenPaths, activePath, state\.sessions, groupPaths\);/.test(sessionsSrc) &&
+      /state\.migratedWorkspaces = collectMigratedWorkspaces\(\{ serverRows: workspaceRows, localPaths, sessions: state\.sessions, activePath, trusted: workspacesTrusted, groupPaths \}\);/.test(sessionsSrc));
   check("接线：state.js 初始化 migratedWorkspaces（首屏/无数据安全）",
     /migratedWorkspaces: \[\],/.test(stateSrc));
   check("接线：显式刷新 pruneIndex 后重新读取索引并重算 workspaces/migratedWorkspaces",

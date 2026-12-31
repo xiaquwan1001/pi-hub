@@ -75,7 +75,7 @@ process.on("exit", () => {
  * 断言对象 = 一份源文本集合（`--selftest` 里换成注入过旧形状的副本再跑同一套），
  * 所以这里只吃文本、不读盘。返回 `[{ name, ok, detail }]`。
  */
-function sourceChecks({ actions, sessions, composer, sessionModelMeta, drawer, dialogs, html, css }) {
+function sourceChecks({ actions, sessions, dirBrowser, composer, sessionModelMeta, drawer, dialogs, html, css }) {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
   // 只取 newSessionIn 的函数体（`bindSessionActions` 里也有 setCreateBusy(true)，跨函数切片会假绿）
@@ -137,7 +137,7 @@ function sourceChecks({ actions, sessions, composer, sessionModelMeta, drawer, d
       !formSrc.includes("new-model") &&
       !formSrc.includes("createSessionIn") &&
       !/sessions-create|method:\s*"POST"/.test(prepareBody) &&
-      /api\(`\$\{endpointPath\("workspace"\)\}\?path=\$\{encodeURIComponent\(cwd\)\}`\)/.test(prepareBody),
+      prepareBody.includes("await statHostDir(cwd)") && dirBrowser.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)'),
   );
   check(
     "L1 resetNewDraft = 本地草稿态（sessionId=null / store cwd / switchDraft n:<cwd> / 清视图 / session-actions hidden / 关表单抽屉+聚焦）",
@@ -231,7 +231,7 @@ function sourceChecks({ actions, sessions, composer, sessionModelMeta, drawer, d
   const openBody = openSessionSrc.slice(0, openSessionSrc.indexOf("\n}\n"));
   check(
     "H4 openSession 入口同步写 state.sessionId（没有异步等待，谈不上被世代守卫丢）",
-    /^export async function openSession\(id(?:, draftKey = draftKeyOf\(id, null\))?\) \{\n  state\.sessionId = id;/.test(openBody),
+    /^export async function openSession\(id(?:, draftKey = draftKeyOf\(id, null\))?\) \{\n  closeSessionTree\(\);\n  state\.sessionId = id;/.test(openBody),
   );
   check(
     "H4 history 段与 peek 段都有 `state.sessionId === id` 守卫（切走后过期回包不落）",
@@ -258,6 +258,8 @@ const tmp = tempDir("pi-hub-wn-");
 const SESSIONS = path.join(tmp, "sessions");
 const WS_A = path.join(tmp, "ws-a");
 const WS_B = path.join(tmp, "ws-b");
+const WS_EMPTY = path.join(tmp, "ws-empty");
+fs.mkdirSync(WS_EMPTY);
 for (const dir of [WS_A, WS_B]) fs.mkdirSync(dir, { recursive: true });
 const PROJ_DIR = path.join(SESSIONS, "--tmp-pi-hub-wn--");
 fs.mkdirSync(PROJ_DIR, { recursive: true });
@@ -301,6 +303,12 @@ delete process.env.PI_HUB_TLS_KEY;
  * 只改 web/ 的副本（`--selftest` 专用），替换没命中源码也算失败（不假绿）。
  */
 const SELFTEST_PATCHES = [
+  {
+    file: "shell-welcome.js",
+    from: 'cwdChip.addEventListener("click",',
+    to: 'cwdChip.addEventListener("pointerdown",',
+    why: "SHELL 目录按钮按下时就打开选择器（短按穿透）",
+  },
   {
     file: "actions.js",
     from: "  setCreateBusy(true);\n  try {",
@@ -360,7 +368,8 @@ process.env.PI_HUB_WEB_ROOT = webRoot;
 // ---------------------------------------------------------------- 静态断言（对当前生效的那份源；selftest 里就是注入过旧形状的副本）
 const WEB_SRC = {
   actions: fs.readFileSync(path.join(webRoot, "actions.js"), "utf8"),
-  sessions: fs.readFileSync(path.join(webRoot, "sessions.js"), "utf8"),
+  dirBrowser: fs.readFileSync(path.join(webRoot, "dir-browser.js"), "utf8"),
+  sessions: ["sessions.js", "session-prefs.js"].map((file) => fs.readFileSync(path.join(webRoot, file), "utf8")).join("\n"),
   composer: fs.readFileSync(path.join(webRoot, "composer.js"), "utf8"),
   sessionModelMeta: fs.readFileSync(path.join(webRoot, "session-model-meta.js"), "utf8"),
   drawer: fs.readFileSync(path.join(webRoot, "drawer.js"), "utf8"),
@@ -1237,7 +1246,7 @@ async function probeH3(width) {
   await p.clickAt(scrimPoint.x, scrimPoint.y);
   await p.sleep(300);
   const afterScrim = JSON.parse(await p.evaluate(`(${pageSnapshot.toString()})()`));
-  return { width, opened, hit, before, after, afterScrim };
+  return { p, width, opened, hit, before, after, afterScrim };
 }
 const h3 = [];
 for (const width of [393, 430]) h3.push(await probeH3(width));
@@ -1258,6 +1267,78 @@ for (const x of h3) {
     x.afterScrim.drawerHidden === true && x.afterScrim.stubPosts === 0,
     `点 (${x.width - 20},500)：drawerHidden=${x.afterScrim.drawerHidden} posts=${x.afterScrim.stubPosts}`,
   );
+}
+
+// FIX-B：复用 H3 窄屏、真实目录与请求计数，不能靠按钮存在或手调回调判绿。
+async function probeShellDraft(p) {
+  const check = (name, ok, detail) => line("[SHELL] " + name, ok, detail);
+  const click = async (selector) => {
+    const hit = await hitTest(selector, p);
+    if (!hit.insideButton) throw new Error(selector + " 未命中：" + (hit.hit ?? hit.error));
+    await p.clickAt(hit.x, hit.y);
+  };
+  const wait = async (expression) => {
+    for (let n = 0; n < 80; n++) {
+      if (await p.evaluate(expression)) return;
+      await p.sleep(40);
+    }
+    throw new Error("未等到 " + expression);
+  };
+  const prompt = (text) => p.run(
+    'const input = document.getElementById("prompt"); input.value = ' + JSON.stringify(text) + '; input.dispatchEvent(new Event("input", { bubbles: true }));',
+  );
+  const draft = async (cwd, text) => {
+    const s = await snapshot(p);
+    const chip = await p.evaluate('document.querySelector(".welcome-cwd-chip")?.dataset.cwd');
+    check("目录、顶栏、草稿一致：" + path.basename(cwd), s.stateSessionId === null && s.drawerHidden &&
+      s.titleAttr === cwd && chip === cwd && s.draftKey === "n:" + cwd &&
+      await p.evaluate('document.getElementById("prompt").value') === text,
+      JSON.stringify({ chip, title: s.titleAttr, draft: s.draftKey }));
+  };
+  const picker = async (opener, from, to) => {
+    const at = (cwd) => wait('!document.getElementById("cwd-picker-modal").hidden && document.getElementById("cwd-picker-path").textContent === ' + JSON.stringify(cwd));
+    const hit = await hitTest(opener, p);
+    if (!hit.insideButton) throw new Error(opener + " 未命中");
+    await p.pointer([{ type: "pointerMove", x: hit.x, y: hit.y, origin: "viewport" }, { type: "pointerDown", button: 0 }]);
+    check("按下不提前开窗：" + opener, await p.evaluate('document.getElementById("cwd-picker-modal").hidden'));
+    await p.pointer([{ type: "pointerUp", button: 0 }]);
+    await at(from);
+    await click("#cwd-picker-up");
+    await at(tmp);
+    await click('.cwd-picker-item[data-name="' + path.basename(to) + '"]');
+    await at(to);
+    await click("#cwd-picker-select");
+    await wait('document.getElementById("cwd-picker-modal").hidden && !document.body.classList.contains("creating-session")');
+  };
+  await p.run('document.documentElement.classList.add("pihub-shell"); await (await import("/sessions.js")).openSession(' + JSON.stringify(SID_A1) + ');');
+  await prompt("session only");
+  await p.call(pageOpenDrawer);
+  await click("#btn-drawer-new-chat");
+  await wait('document.getElementById("drawer").hidden && !!document.querySelector(".welcome-cwd-chip")');
+  await draft(WS_A, "");
+  await prompt("A only");
+  await picker(".welcome-cwd-chip", WS_A, WS_B);
+  await draft(WS_B, "");
+  await prompt("B only");
+  await picker(".welcome-cwd-chip", WS_B, WS_A);
+  await draft(WS_A, "A only");
+  await p.call(pageOpenDrawer);
+  await picker("#btn-drawer-new-workspace", WS_A, WS_EMPTY);
+  const row = JSON.stringify('.group-new[data-cwd="' + WS_EMPTY + '"]');
+  await wait('document.querySelector(' + row + ') !== null');
+  await p.run('await (await import("/sessions.js")).refreshSessionList();');
+  check("空工作区刷新后仍可用，不切走草稿、不建会话", await p.evaluate('document.querySelectorAll(' + row + ').length === 1 && document.getElementById("prompt").value === "A only"') &&
+    (await snapshot(p)).draftKey === "n:" + WS_A && (await snapshot(p)).stubPosts === 0);
+  fs.rmdirSync(WS_EMPTY);
+  await p.run('await (await import("/sessions.js")).refreshSessionList();');
+  check("目录实际消失后刷新不再列出", await p.evaluate('!document.querySelector(' + row + ')'));
+  await p.run('await (await import("/sessions.js")).openSession(' + JSON.stringify(SID_A1) + ');');
+  check("已有会话输入不串到新草稿，切回仍在", await p.evaluate('document.getElementById("prompt").value === "session only"'));
+}
+try {
+  await probeShellDraft(h3[1].p);
+} catch (err) {
+  line("[SHELL] 目录短按与抽屉新建", false, err.message);
 }
 
 // ---------------- 收尾
@@ -1282,7 +1363,7 @@ console.log(
   ].join("\n"),
 );
 
-/** 阴性控制：注入的四组旧形状，每一组都必须至少翻红一条判据。 */
+/** 阴性控制：注入的五组旧形状，每一组都必须至少翻红一条判据。 */
 const GROUP_OF = {
   h1: /^\[H1/,
   h2: /^\[H2\].*renderDrawer|^\[H2\] 真抽屉/,
@@ -1300,6 +1381,7 @@ if (SELFTEST) {
     ["H2 按住顺延", h2Red],
     ["H3 遮罩/抽屉让位", h3Red],
     ["L 惰性新建（点 ＋ 不 POST）", lazyRed],
+    ["SHELL 目录按钮短按", red(/^\[SHELL\] 按下不提前开窗：\.welcome-cwd-chip/)],
   ];
   let missed = 0;
   for (const [name, hits] of groups) {
@@ -1309,13 +1391,13 @@ if (SELFTEST) {
   console.log(
     missed
       ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
-      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L 四组各自翻红 ⇒ 断言不恒绿）`,
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL 五组各自翻红 ⇒ 断言不恒绿）`,
   );
   process.exit(missed ? 1 : 0);
 }
 if (EXPECT_FIXED) {
-  console.log(`WEB-NEW-SESSION --expect-fixed: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L 判据全绿）"}`);
+  console.log(`WEB-NEW-SESSION --expect-fixed: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L/SHELL 判据全绿）"}`);
   process.exit(failures ? 1 : 0);
 }
-console.log(`WEB-NEW-SESSION: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L 判据全绿）"}`);
+console.log(`WEB-NEW-SESSION: ${failures ? `FAIL (${failures})` : "OK（H1/H2/H3/L/SHELL 判据全绿）"}`);
 process.exit(failures ? 1 : 0);

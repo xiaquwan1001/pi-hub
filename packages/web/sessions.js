@@ -11,7 +11,7 @@ import {
   renderHistoryMore, resetUsageView,
   saveHistoryCache,
 } from "./timeline.js";
-import { draftCwdOfKey, draftKeyOf } from "./compose.js";
+import { draftKeyOf } from "./compose.js";
 import { t } from "./i18n.js";
 // web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
 import { clearFoldMemory } from "./fold-memory.js";
@@ -53,7 +53,7 @@ import {
 } from "./drawer.js";
 
 import {
-  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl,
+  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl, localWorkspaceRows, newSessionCwd,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
   refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
@@ -234,13 +234,15 @@ export async function loadSessions({ older = false, cwd = "", missing, target } 
       // 服务端工作区表不可信（请求失败 workspaceData===null，或旧服务端 supported===false）时
       // 不做破坏性索引裁剪/占位判定：只保留下面 refreshWorkspaceSortStateForCurrentMode 的非破坏性状态更新。
       const workspacesTrusted = workspaceData !== null && workspaceData.supported !== false;
+      const localRows = workspacesTrusted ? await localWorkspaceRows(serverRows, pruneIndex) : [];
+      const workspaceRows = [...serverRows, ...localRows];
       const activePath = currentActiveWorkspacePath();
       const mergedSessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
       state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath }) : mergedSessions;
-      if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(serverRows, state.sessions, true);
+      if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(workspaceRows, state.sessions, true);
       const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), groupPaths = workspaceGroupPaths(state.workspaceGroups);
-      state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
-      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
+      state.workspaces = mergeWorkspaceList(workspaceRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
+      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows: workspaceRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
       state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
       // dispatch-r11 D4：合并后窗口可能已覆盖 total ⇒ 只有确实还有更早时才保留 truncated
       state.sessionTruncated = hasOlderSessions(state.sessionTotal, state.sessions.length) && data?.truncated === true;
@@ -699,7 +701,6 @@ export function bindSessions() {
   // renderDrawer 每次整棵重画，行级监听会跟着节点一起没掉（dispatch-r3 WN2 H2）。
   bindDrawerList();
   // 无当前会话（新会话草稿）时用上次工作区（`STORE_KEYS.cwd`，newSessionIn 校验过并写入）：重复点 ＋ 仍落回该工作区草稿
-  const newSessionCwd = () => state.session?.cwd || draftCwdOfKey(state.draftKey) || store(STORE_KEYS.cwd) || null;
   $("btn-new").addEventListener("click", () => newSessionIn(newSessionCwd()));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(newSessionCwd()));

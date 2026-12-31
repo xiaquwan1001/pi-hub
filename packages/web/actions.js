@@ -27,12 +27,12 @@ import { startSessionSelection } from "./selection.js";
 import { serializePinned, togglePinned } from "./pins.js";
 import { sessionActionIds } from "./model-actions.js";
 import { composerPanelItems } from "./model-composer-panel.js";
-import { SETTINGS_STORE_KEYS } from "./model-settings.js";
-import { mergeWorkspaceList, parsePathList, serializePathList } from "./workspaces.js";
+import { registerLocalWorkspacePaths } from "./session-prefs.js";
+import { statHostDir } from "./dir-browser.js";
 import { t } from "./i18n.js";
 import { shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
-import { bindDrawerShortcuts, pickWelcomeCwd } from "./drawer-shortcuts.js"; export { pickWelcomeCwd };
+import { bindDrawerShortcuts, pickWorkspace } from "./drawer-shortcuts.js";
 let closeAnchoredMenu, sessionMenuTarget, setSidebarCollapsed, showDrawer, closeDrawer;
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
@@ -404,17 +404,10 @@ export async function prepareNewSession(cwd) {
   if (creatingSession) throw new Error(t("actions.createBusy"));
   creatingSession = true;
   try {
-    const check = await api(`${endpointPath("workspace")}?path=${encodeURIComponent(cwd)}`);
+    const check = await statHostDir(cwd);
     if (!check.exists || !check.isDir) throw new Error(t("actions.cwdNotDir", { cwd }));
-    // B-17（U9=web 补）：校验通过的目录记入本地工作区列表（按 path 去重，已隐藏则恢复），
-    // 抽屉行由 sessions.js#loadSessions 用 workspaces.js#mergeWorkspaceList 合并且去重。
-    const path = check.path;
-    const local = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces));
-    if (!local.includes(path)) store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList([...local, path]));
-    const hidden = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces));
-    if (hidden.includes(path)) store(SETTINGS_STORE_KEYS.hiddenWorkspaces, serializePathList(hidden.filter((p) => p !== path)));
-    state.workspaces = mergeWorkspaceList(state.workspaces, parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)));
-    return path;
+    registerLocalWorkspacePaths([check.path]);
+    return check.path;
   } finally {
     creatingSession = false;
   }
@@ -448,11 +441,10 @@ export function resetNewDraft(cwd) {
   progressInvalidate();
   store(STORE_KEYS.session, "");
   store(STORE_KEYS.cwd, cwd);
-  // 薄壳新会话草稿也是「无消息」：重画以落到欢迎态（旧原生 EmptyState 口径）；浏览器维持原空区。
+  // 欢迎页目录和顶栏都读取草稿键，切换工作区时先换键再画两处。
+  switchDraft(draftKeyOf(null, cwd));
   if (shellUiActive()) renderMessages();
   else $("messages").textContent = "";
-  // 先换草稿键再画顶栏：草稿键 n:<cwd> 是草稿标题（工作区名）的唯一来源（0.88.0 回归修复）。
-  switchDraft(draftKeyOf(null, cwd));
   renderSessionTopbar();
   setSubText("");
   renderSessionCrumbs();
@@ -712,9 +704,13 @@ export async function copySessionInfo(id = state.sessionId) {
   else toast(t("actions.copySessionInfoFailed"));
 }
 
+export function pickWelcomeCwd(opener) {
+  return pickWorkspace(opener, newSessionIn);
+}
+
 export function bindSessionActions() {
   bindNewSessionDismiss();
-  bindDrawerShortcuts({ newSessionIn, prepareNewSession, setNewSessionOpen, loadSessions, renderDrawer });
+  bindDrawerShortcuts({ newSessionIn, prepareNewSession, setNewSessionOpen, renderDrawer });
   $("new-session").addEventListener("submit", async (event) => {
     event.preventDefault();
     const cwd = $("new-cwd").value.trim();
