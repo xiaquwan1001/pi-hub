@@ -35,6 +35,10 @@ const css = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
 const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
 const sidebarSrc = fs.readFileSync(path.join(WEB, "sidebar-resize.js"), "utf8");
 const dialogsSrc = fs.readFileSync(path.join(WEB, "dialogs.js"), "utf8");
+const groupTabsSrc = fs.readFileSync(path.join(WEB, "group-tabs.js"), "utf8");
+const panelsSrc = fs.readFileSync(path.join(WEB, "panels.js"), "utf8");
+const appSrc = fs.readFileSync(path.join(WEB, "app.js"), "utf8");
+const modelSettingsSrc = fs.readFileSync(path.join(WEB, "model-settings.js"), "utf8");
 
 // ---------- 1) 纯函数 ----------
 check(
@@ -139,6 +143,24 @@ check(
   "拖拽中禁选中 + col-resize cursor",
   /body\.sidebar-resizing\s*\{[^}]*cursor:\s*col-resize[^}]*user-select:\s*none/.test(wideCss),
 );
+check(
+  "最窄侧栏不溢出：工具栏行可换行承接活跃会话数气泡（不再横向顶出抽屉）",
+  /\.workspace-sort-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/.test(css) &&
+    /\.workspace-sort-row \.live-slot\s*\{[^}]*margin-left:\s*auto/.test(css),
+);
+check(
+  "工作区分组气泡可选两排：设置项 single/double + 持久键 + boot/切换应用 data-group-tabs-layout",
+  STORE_KEYS.groupTabsLayout === "pihub.groupTabsLayout" &&
+    modelSettingsSrc.includes("groupTabsLayout") &&
+    modelSettingsSrc.includes('choices: ["single", "double"]') &&
+    groupTabsSrc.includes("export function applyGroupTabsLayout()") &&
+    groupTabsSrc.includes("document.documentElement.dataset.groupTabsLayout") &&
+    panelsSrc.includes("if (row.id === \"groupTabsLayout\") applyGroupTabsLayout();") &&
+    appSrc.includes("applyGroupTabsLayout();") &&
+    /:root\[data-group-tabs-layout="double"\] \.group-tabs\s*\{[^}]*flex-wrap:\s*wrap[^}]*overflow-y:\s*auto/.test(css) &&
+    Boolean(ZH_CN["settings.groupTabsLayoutDouble"]?.trim()) && Boolean(EN["settings.groupTabsLayoutDouble"]?.trim()),
+);
+
 
 // ---------- 4) JS 接线 ----------
 check(
@@ -169,6 +191,13 @@ check(
   "薄壳不吃桌面宽度偏好（applySidebarWidth 检查 html.pihub-shell）",
   sidebarSrc.includes('document.documentElement.classList.contains("pihub-shell")'),
 );
+check(
+  "正文/输入区随侧栏宽度对称伸缩：宽屏留白按主区百分比（无固定 860px 物理上限）",
+  /\.messages\s*\{\s*padding:\s*44px max\(20px,\s*4%\) 48px;/.test(wideCss) &&
+    /\.composer\s*\{[^}]*padding-left:\s*max\(12px,\s*4%\);[^}]*padding-right:\s*max\(12px,\s*4%\);/s.test(wideCss) &&
+    !wideCss.includes("calc((100% - 860px) / 2)"),
+);
+
 check(
   "dialogs.js 绑定把手并在 applySidebarCollapsed 里按视口回放宽度",
   dialogsSrc.includes('from "./sidebar-resize.js"') &&

@@ -47,6 +47,8 @@ export const STORE_KEYS = {
   sidebarCollapsed: "pihub.sidebarCollapsed",
   /** 桌面宽屏侧栏展开宽度（px 字符串；缺省走 CSS 264px；窄屏/折叠/薄壳不读）。 */
   sidebarWidth: "pihub.sidebarWidth",
+  /** 工作区分组气泡布局：single（单排横滑）/ double（两排）；缺省 single。 */
+  groupTabsLayout: "pihub.groupTabsLayout",
   /** 抽屉里已折叠的工作区分组（JSON 数组，按 cwd 记）。 */
   collapsedGroups: "pihub.collapsedGroups",
   /** 上次自动检查更新的时间戳（24 h 一次，别每次刷新都去问 GitHub）。 */

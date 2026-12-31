@@ -274,7 +274,7 @@ function wire() {
 async function boot() {
   // 设置面（X4）先落主题/字号/语言再画首屏，避免先闪默认样式/英文用户闪中文。
   panels.applyTheme();
-  panels.applyFontScale();
+  panels.applyFontScale(); panels.applyGroupTabsLayout();
   panels.applyLocale();
   state.collapsedGroups = parseCollapsedGroups(store(STORE_KEYS.collapsedGroups));
   state.readAt = sessions.loadReadAt();

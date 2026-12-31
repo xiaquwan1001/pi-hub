@@ -1,8 +1,14 @@
 // 抽屉工作区分组切换条（只造 DOM；点击由 sessions.js 在稳定容器上委托；右键/长按由 group-dialog.js 接线）。
-import { $, state } from "./state.js";
+import { $, STORE_KEYS, store, state } from "./state.js";
 import { t } from "./i18n.js";
 import { effectiveGroupTab, workspaceGroupTabs } from "./workspace-groups.js";
 import { workspaceGroupTabIndicator } from "./model-indicator.js";
+
+/** 应用工作区分组气泡布局偏好（html[data-group-tabs-layout]；缺省/坏值回 single）。 */
+export function applyGroupTabsLayout() {
+  const layout = store(STORE_KEYS.groupTabsLayout) === "double" ? "double" : "single";
+  document.documentElement.dataset.groupTabsLayout = layout;
+}
 
 /**
  * 分组切换条（workspace-groups-r1 + web-group-ux-r1 + web-group-ux-r2）：`未分组` + 自定义组（按序）

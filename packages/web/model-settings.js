@@ -18,6 +18,7 @@ export const SETTINGS_STORE_KEYS = Object.freeze({
   localWorkspaces: "pihub.localWorkspaces",
   updateInterval: "pihub.updateInterval",
   updateAuto: "pihub.updateAuto",
+  groupTabsLayout: "pihub.groupTabsLayout",
 });
 
 /** 唯一有序设置分类表（id + 标题键；与安卓 SettingsRegistry.settingsSections 同序）。 */
@@ -148,6 +149,12 @@ export function settingsChoiceRows() {
       choices: ["0", "1", "7", "30"],
       labelKeys: { 0: "settings.unreadDays0", 1: "settings.unreadDays1", 7: "settings.unreadDays7", 30: "settings.unreadDays30" },
       normalize: (value) => String(normalizeUnreadCleanupDays(value)),
+    },
+    {
+      id: "groupTabsLayout", labelKey: "settings.groupTabsLayout", storeKey: SETTINGS_STORE_KEYS.groupTabsLayout,
+      choices: ["single", "double"],
+      labelKeys: { single: "settings.groupTabsLayoutSingle", double: "settings.groupTabsLayoutDouble" },
+      normalize: (value) => (String(value) === "double" ? "double" : "single"),
     },
     {
       id: "updateInterval", labelKey: "settings.updateInterval", storeKey: SETTINGS_STORE_KEYS.updateInterval,

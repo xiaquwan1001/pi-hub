@@ -9,6 +9,8 @@ import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
+import { applyGroupTabsLayout } from "./group-tabs.js";
+export { applyGroupTabsLayout };
 import { renderAttachments, renderSendMode } from "./composer.js";
 import { firstRunGuide, firstRunGuideView } from "./model-firstrun.js";
 import { liveSlotView, maxLiveSourceLabel } from "./model-live.js";
@@ -162,6 +164,7 @@ function renderSettingsExtras() {
       }
       if (row.id === "cacheEnabled" && next === "0") { const n = clearHistoryCaches(); toast(n ? t("settings.cacheCleared", { count: n }) : t("settings.cacheNothing")); }
       if (row.id === "unreadCleanupDays") { state.readAt = pruneReadAt(state.readAt, Date.now(), Number(next)); store(STORE_KEYS.readAt, JSON.stringify(state.readAt)); renderDrawer(); }
+      if (row.id === "groupTabsLayout") applyGroupTabsLayout();
       renderSettings();
     }, row.id);
   }

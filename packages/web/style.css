@@ -2885,6 +2885,7 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   flex: none;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 0;
   border-bottom: none;
@@ -4130,13 +4131,15 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
     padding: 10px;
   }
 
+  /* 正文/输入区左右留白按主区宽度百分比给（不再用固定 860px 上限）：
+     收窄侧栏 ⇔ 主区变宽 ⇔ 正文变宽，增大侧栏则对称变窄，不再出现单边卡上限的不对称。 */
   .messages {
-    padding: 44px max(20px, calc((100% - 860px) / 2)) 48px;
+    padding: 44px max(20px, 4%) 48px;
   }
 
   .composer {
-    padding-left: max(12px, calc((100% - 860px) / 2));
-    padding-right: max(12px, calc((100% - 860px) / 2));
+    padding-left: max(12px, 4%);
+    padding-right: max(12px, 4%);
   }
 
   .toast {
@@ -5309,6 +5312,15 @@ dialog.modal:not([open]) {
 .group-tabs[hidden] {
   display: none;
 }
+/* 工作区分组气泡两排模式（设置 → 工作区分组气泡 = 两排）：换行铺开，最多占两排，超出纵向滚动。 */
+:root[data-group-tabs-layout="double"] .group-tabs {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  overflow-y: auto;
+  white-space: normal;
+  align-content: flex-start;
+  max-height: calc(32px * 2 + 6px + 8px);
+}
 .group-tab {
   position: relative;
   flex: 0 0 auto;
@@ -5319,6 +5331,7 @@ dialog.modal:not([open]) {
   background: transparent;
   color: var(--fg-dim);
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
   /* 拖拽排序：横向拖动交给 pointer 事件，纵向仍可滚动页面；不破坏页面/抽屉滚动。 */
   touch-action: pan-y;

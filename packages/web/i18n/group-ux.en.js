@@ -16,4 +16,7 @@ globalThis.PIHUB_I18N_GROUP_UX_EN = {
   "drawer.groupRemoveAction": "Remove from group",
   "drawer.groupRemoveDone": "Removed from group",
   "drawer.groupManageNamed": "Manage group {name}",
+  "settings.groupTabsLayout": "Workspace group chips",
+  "settings.groupTabsLayoutSingle": "Single row",
+  "settings.groupTabsLayoutDouble": "Two rows",
 };

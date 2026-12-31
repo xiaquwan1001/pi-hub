@@ -16,4 +16,7 @@ globalThis.PIHUB_I18N_GROUP_UX_ZH_CN = {
   "drawer.groupRemoveAction": "移出分组",
   "drawer.groupRemoveDone": "已移出分组",
   "drawer.groupManageNamed": "管理分组「{name}」",
+  "settings.groupTabsLayout": "工作区分组气泡",
+  "settings.groupTabsLayoutSingle": "单排",
+  "settings.groupTabsLayoutDouble": "两排",
 };

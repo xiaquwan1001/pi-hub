@@ -8377,8 +8377,8 @@ const NO_PADDING_BUG_ROOT = SELFTEST
 const NO_TOP_PADDING_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "style.css",
-    "    padding: 44px max(20px, calc((100% - 860px) / 2)) 48px;",
-    "    padding: 12px max(20px, calc((100% - 860px) / 2)) 48px;",
+    "    padding: 44px max(20px, 4%) 48px;",
+    "    padding: 12px max(20px, 4%) 48px;",
   )
   : null;
 // 去掉方向判据（跳转胶囊离开贴底就常显）⇒ D3′④ 必红。
