@@ -64,7 +64,9 @@ export function syncTurnActions() {
         btn.innerHTML = iconSvg("share");
         btn.title = t("messages.turnShareTitle");
         btn.setAttribute("aria-label", t("messages.turnShare"));
-        btn.addEventListener("pointerdown", (event) => { event.preventDefault(); runMsgAction("share", item); });
+        // 按下只保留焦点；到 click 再进入多选，否则 #messages 捕获同一次 click 会反选刚选中的轮。
+        btn.addEventListener("pointerdown", (event) => event.preventDefault());
+        btn.addEventListener("click", () => { runMsgAction("share", item); });
         row.append(btn);
       }
       refs.actions = row;

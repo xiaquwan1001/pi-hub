@@ -4773,6 +4773,9 @@ dialog.modal:not([open]) {
   display: flex;
   flex-direction: column;
   width: min(520px, 42vw);
+  /* 窄屏至少给操作区留一行；四边避开薄壳系统栏，浏览器无横向注入时取 0。 */
+  min-width: min(100%, 380px);
+  padding: var(--safe-top) var(--pihub-inset-right, 0px) var(--safe-bottom) var(--pihub-inset-left, 0px);
   background: var(--bg-raise);
   border-left: 1px solid var(--line);
   box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
@@ -4781,6 +4784,7 @@ dialog.modal:not([open]) {
 
 .attach-preview-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   flex: none;
@@ -4789,7 +4793,7 @@ dialog.modal:not([open]) {
 }
 
 .attach-preview-title {
-  flex: 1;
+  flex: 1 1 8em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4799,12 +4803,22 @@ dialog.modal:not([open]) {
 
 .attach-preview-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
   align-items: center;
   gap: 6px;
-  flex: none;
+  max-width: 100%;
+}
+
+.attach-preview-actions > * {
+  min-width: 40px;
+  min-height: 40px;
 }
 
 .attach-preview-action {
+  display: inline-flex;
+  align-items: center;
   padding: 4px 8px;
   font-size: 12px;
   white-space: nowrap;
