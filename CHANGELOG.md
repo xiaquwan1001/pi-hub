@@ -1,5 +1,13 @@
 # 变更记录（pi-hub）
 
+## v0.93.15 — 2026-12-31（M1：仅 assistant 内容按报告形态隐藏）
+
+> 矩阵行 | 1 | 0.93.15 | 0.93.15 | 2.0.8 |；内嵌协议 1.24.0，协议代仍为 1，无契约变更，安卓薄壳仍为 v2.0.8。
+
+- 修复用户粘贴的报告形 JSON、`json` 代码块、示例讲解等被按 acceptance 报告形态整块隐藏：`renderMarkdown` 增加调用方角色语义，只有 assistant 正文按报告形态隐藏，user/system 条按普通内容渲染。
+- 保留 assistant 与 raw child transcript 的既有隐藏行为及 acceptance 正/阴控。
+- 新增 W1 对应回归（`markdown`、`history-tree`、`web-subagent`、`web-ui`），历史读取仍保留原文。
+
 ## v0.93.14 — 2026-12-31（A4 归档：移除旧 Compose 工程与旧对拍门）
 
 > 矩阵行 | 1 | 0.93.14 | 0.93.14 | 2.0.8 |；内嵌协议 1.24.0，协议代仍为 1，无契约变更，安卓薄壳仍为 v2.0.8。
