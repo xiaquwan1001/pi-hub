@@ -23,6 +23,7 @@ import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, c
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchNeedsBody, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
+import { externalLiveOwners } from "./external-sessions.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
 import { SUBAGENTS_STEER_COMMAND, createAttachRelayServer, createPluginBoundary, encodeSubagentSteer, relaySummaryOf } from "./plugin-boundary/index.mjs";
@@ -1168,7 +1169,7 @@ const WAITING_NONE = Object.freeze({ waiting: false, expectWakeCount: 0 });
  */
 function mergedSessions(
   registry,
-  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, uncapped = false } = {},
+  { limit, before, hideEmpty = false, query = null, cwd = "", inactiveIds = new Set(), liveLiveness = null, externalOwners = null, uncapped = false } = {},
 ) {
   // `uncapped`（只给 /v1/sessions/search 用）：返回全量去重行，不受 MAX_SESSIONS_LIMIT 切片限制。
   const cap = uncapped ? Number.MAX_SAFE_INTEGER : limit === undefined ? 200 : Math.min(limit, MAX_SESSIONS_LIMIT);
@@ -1186,11 +1187,19 @@ function mergedSessions(
   const rows = diskRows.map((entry) => {
     const session = live.get(entry.id);
     const liveObj = session ? registry.live?.get?.(entry.id) ?? null : null;
+    // 外部主人（桌面 TUI / taskboard headless）活着且在写：不在 registry 里，但会话列表要显示成
+    // live（pending 轮次 ⇒ 生成中；空闲 ⇒ 空闲），否则会一直挂「不活跃」直到用户点进去 attach。
+    const external = !session && externalOwners instanceof Map ? externalOwners.get(path.resolve(entry.file)) ?? null : null;
+    const externalLive = Boolean(external);
+    const externalPending = externalLive && entry.pending === true;
     const rowInput = session
       ? { id: entry.id, pid: session.pid ?? null, cwd: entry.cwd, status: session.status, isStreaming: session.isStreaming, isCompacting: session.isCompacting }
-      : null;
+      : externalLive
+        ? { id: entry.id, pid: external.pid ?? null, cwd: entry.cwd, status: externalPending ? "running" : "idle", isStreaming: externalPending, isCompacting: false }
+        : null;
     const liveness = rowInput ? resolveLiveness(rowInput, liveObj) : null;
     const waiting = WAITING_NONE;
+    const liveLike = Boolean(session) || externalLive;
     return {
       id: entry.id,
       name: session?.name ?? entry.name,
@@ -1202,15 +1211,15 @@ function mergedSessions(
       model: modelAlias(session?.model ?? entry.model),
       updatedAt: entry.updatedAt,
       createdAt: entry.createdAt,
-      live: Boolean(session),
-      status: session?.status ?? null,
+      live: liveLike,
+      status: session?.status ?? (externalLive ? (externalPending ? "running" : "idle") : null),
       // 只增字段：会话级不活跃标记（普通行与 live 行都有；缺省 false）。
       inactive: inactiveIds instanceof Set ? inactiveIds.has(entry.id) : false,
       // 只增字段（只有 live 行才有）：会话子进程 pid —— `pi-hub update` 列举被打断的会话时
       // 要落到名字 + pid（用户 2026-12-14 报：只报数量、明细一行都没有）。
       // parked（宿主保活，只增）：仅 liveness==="parked" 为 true（active 干活中永不为 true）。
-      ...(session ? { pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting } : {}),
-      lastStatus: rowLastStatus(session, entry.lastStatus),
+      ...(liveLike ? { pid: session?.pid ?? external?.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting } : {}),
+      lastStatus: rowLastStatus(session ?? (externalLive ? rowInput : null), entry.lastStatus),
       // 交接血缘（只增字段，没有血缘的行不出现这两个键）：平铺 + 嵌套同一份只读派生
       // （pi 的 parentSession 与 hub 的 handoffs.json 聚合）
       ...lineageForRow(entry.id),
@@ -2527,10 +2536,15 @@ export function createHubServer({
   };
   const liveRowsSnapshot = () => {
     const inactiveIds = readSessionInactiveIds();
-    return registry.list().map((snap) => liveRowOfSnapshot(snap, inactiveIds));
+    return [
+      ...registry.list().map((snap) => liveRowOfSnapshot(snap, inactiveIds)),
+      ...externalLiveRows().map(externalLiveSnapshotRow),
+    ];
   };
   /** 最近一次已广播的 liveness（对账扫描只看变化，避免每 2 s 刷屏）。 */
   const lastLiveLiveness = new Map();
+  /** 外部主人的最近一次已广播状态签名（含 cwd，供消失时补 live:false 帧）。 */
+  const lastExternalLive = new Map();
   /** 广播一帧 session_live（status 事件与 liveness 对账扫描共用同一份构造/广播口径）。 */
   const broadcastSessionLive = (ev) => {
     const live = ev.live !== false;
@@ -2544,7 +2558,7 @@ export function createHubServer({
       cwd: ev.cwd ?? "",
       live,
       status: ev.status ?? null,
-      lastStatus: live ? rowLastStatus(ev, null) : "done",
+      lastStatus: live ? ev.lastStatus ?? rowLastStatus(ev, null) : "done",
       isStreaming: Boolean(ev.isStreaming),
       isCompacting: Boolean(ev.isCompacting),
       parked: live && liveness === LIVENESS.parked,
@@ -2584,6 +2598,84 @@ export function createHubServer({
         return true;
       };
     },
+  });
+  /**
+   * 外部主人活着（不属于 registry）的 live 行（桌面 TUI / taskboard headless / peer CLI）。
+   * pending 由文件尾最后一条 message 的语义判定（与 attach 同一个 `turnPending`），不 attach 不 spawn。
+   */
+  const externalLiveRows = () => {
+    const owners = externalLiveOwners({ agentDir: AGENT_DIR });
+    if (!owners.size) return [];
+    const liveIds = new Set(registry.list().map((row) => row.id));
+    const inactiveIds = readSessionInactiveIds();
+    const out = [];
+    for (const entry of listSessions({ limit: Number.MAX_SAFE_INTEGER })) {
+      if (liveIds.has(entry.id)) continue;
+      const ext = owners.get(path.resolve(entry.file));
+      if (!ext) continue;
+      const pending = entry.pending === true;
+      out.push({
+        id: entry.id,
+        name: entry.name,
+        preview: entry.preview,
+        firstUserText: entry.preview,
+        cwd: entry.cwd,
+        cwdExists: entry.cwdExists,
+        model: entry.model,
+        updatedAt: entry.updatedAt,
+        createdAt: entry.createdAt,
+        live: true,
+        status: pending ? "running" : "idle",
+        lastStatus: pending ? "running" : (entry.lastStatus ?? "done"),
+        isStreaming: pending,
+        isCompacting: false,
+        parked: false,
+        liveness: pending ? LIVENESS.active : LIVENESS.inactive,
+        pid: ext.pid,
+        inactive: inactiveIds.has(entry.id),
+        empty: Boolean(entry.empty) && !entry.preview && !entry.name,
+        pending,
+      });
+    }
+    return out;
+  };
+  /** live_sessions / session_live 帧行（字段面受契约冻结，只挑既有键）。 */
+  const externalLiveSnapshotRow = (row) => ({
+    id: row.id,
+    cwd: row.cwd,
+    live: true,
+    status: row.status,
+    lastStatus: row.lastStatus,
+    isStreaming: Boolean(row.isStreaming),
+    isCompacting: Boolean(row.isCompacting),
+    parked: false,
+    liveness: row.liveness,
+    waiting: false,
+    expectWakeCount: 0,
+    updatedAt: row.updatedAt,
+    inactive: row.inactive === true,
+  });
+  /** /v1/sessions?live=1 的完整行（与 mergedSessions 行同形，供客户端把外部行并入列表）。 */
+  const externalLiveListRow = (row) => ({
+    id: row.id,
+    name: row.name ?? null,
+    preview: row.preview ?? null,
+    cwd: row.cwd ?? "",
+    cwdExists: row.cwdExists !== false,
+    model: row.model ?? null,
+    updatedAt: row.updatedAt,
+    createdAt: row.createdAt,
+    live: true,
+    status: row.status,
+    pid: row.pid ?? null,
+    parked: false,
+    liveness: row.liveness,
+    waiting: false,
+    expectWakeCount: 0,
+    inactive: row.inactive === true,
+    lastStatus: row.lastStatus,
+    empty: row.empty === true,
+    ...lineageForRow(row.id),
   });
   /** attach-eligible 判据（relay hello 校验与冷 hub `GET /v1/sessions/:id` 顶层 relay 同口径）：
    *  已 open 的会话必须是 AttachedSession；否则文件存在且 `readOwner`→`livePlan` 为 attach（不是 hub spawn live）；未知一律 false。 */
@@ -2646,6 +2738,40 @@ export function createHubServer({
       changed.push(id);
     }
     for (const id of [...lastLiveLiveness.keys()]) if (!registry.live.has(id)) lastLiveLiveness.delete(id);
+    // 外部主人（不在 registry）：出现/轮次状态变化/消失也发 session_live，客户端列表无需点击即可刷新。
+    const external = externalLiveRows();
+    const externalById = new Map(external.map((row) => [row.id, row]));
+    for (const row of external) {
+      if (registry.live.has(row.id)) continue;
+      const sig = `${row.liveness}|${row.status ?? ""}|${row.lastStatus ?? ""}|${row.isStreaming ? 1 : 0}|${row.inactive ? 1 : 0}|${row.cwd ?? ""}`;
+      const prev = lastExternalLive.get(row.id);
+      if (prev?.sig === sig) continue;
+      lastExternalLive.set(row.id, { sig, cwd: row.cwd ?? "" });
+      broadcastSessionLive({
+        id: row.id,
+        cwd: row.cwd ?? "",
+        live: true,
+        status: row.status ?? null,
+        lastStatus: row.lastStatus ?? null,
+        isStreaming: row.isStreaming === true,
+        isCompacting: row.isCompacting === true,
+        pid: row.pid ?? null,
+        updatedAt: row.updatedAt,
+        liveness: row.liveness,
+      });
+      changed.push(row.id);
+    }
+    for (const id of [...lastExternalLive.keys()]) {
+      if (registry.live.has(id)) {
+        lastExternalLive.delete(id);
+        continue;
+      }
+      if (externalById.has(id)) continue;
+      const prev = lastExternalLive.get(id);
+      lastExternalLive.delete(id);
+      broadcastSessionLive({ id, cwd: prev?.cwd ?? "", live: false, reason: "stop" });
+      changed.push(id);
+    }
     return changed;
   };
   const livenessTimer =
@@ -2670,7 +2796,7 @@ export function createHubServer({
   const broadcastSessionAdded = (id, reason) => {
     if (!id) return;
     const row =
-      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj) }).sessions.find((r) => r.id === id) ??
+      mergedSessions(registry, { inactiveIds: readSessionInactiveIds(), liveLiveness: (snap, obj) => livenessFor(snap, obj), externalOwners: externalLiveOwners({ agentDir: AGENT_DIR }) }).sessions.find((r) => r.id === id) ??
       { id, inactive: false, lineage: lineageFor(id) };
     // payload 直接带聚合好的血缘 + pi 会话头的父 id：客户端插行时不用再回拉一次详情。
     broadcastGlobalEvent("session_added", {
@@ -3447,7 +3573,10 @@ export function createHubServer({
           // lastActivity（被只读 RPC/lease 刷新）当成行更新时间。
           return { ...row, updatedAt: liveContentUpdatedAt(row.id, row), parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds.has(row.id) };
         });
-        return json(res, 200, { sessions: live, total: live.length, truncated: false, live: true });
+        const liveIds = new Set(live.map((row) => row.id));
+        const external = externalLiveRows().filter((row) => !liveIds.has(row.id)).map(externalLiveListRow);
+        const all = [...live, ...external];
+        return json(res, 200, { sessions: all, total: all.length, truncated: false, live: true });
       }
 
       // GET /v1/sessions?limit=&before=[&hide_empty=1][&q=][&cwd=]
@@ -3476,6 +3605,7 @@ export function createHubServer({
           cwd,
           inactiveIds: readSessionInactiveIds(),
           liveLiveness: (snap, obj) => livenessFor(snap, obj),
+          externalOwners: externalLiveOwners({ agentDir: AGENT_DIR }),
         });
         return json(res, 200, { sessions: page.sessions, total: page.total, truncated: page.truncated });
       }
@@ -3521,6 +3651,7 @@ export function createHubServer({
               uncapped: true,
               inactiveIds: readSessionInactiveIds(),
               liveLiveness: (snap, obj) => livenessFor(snap, obj),
+              externalOwners: externalLiveOwners({ agentDir: AGENT_DIR }),
             });
             const filesById = new Map();
             if (searchNeedsBody(scope)) {
@@ -3559,7 +3690,12 @@ export function createHubServer({
         }
         // live 行用内容时间（磁盘内容时间/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
         // cwdExists 由这里补上（registry 快照没有磁盘扫描字段），供 aggregateWorkspaces 产出 `exists`。
+        const registryLiveIds = new Set(liveRows.map((row) => row.id));
+        const externalWorkspaceRows = externalLiveRows()
+          .filter((row) => !registryLiveIds.has(row.id) && (!hideEmpty || row.preview || row.name))
+          .map((row) => ({ id: row.id, cwd: row.cwd, updatedAt: row.updatedAt, cwdExists: row.cwdExists, name: row.name, firstUserText: row.preview }));
         liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));
+        liveRows = liveRows.concat(externalWorkspaceRows);
         // 行只增 `inactive` 布尔（缺省 false）；inactive 的行仍留在列表里（客户端负责折叠）。
         const inactive = new Set(readInactiveState(inactiveStateFile).inactive.keys());
         return json(res, 200, aggregateWorkspaces(diskRows, liveRows, { limit, inactive }));

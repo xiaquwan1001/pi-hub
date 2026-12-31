@@ -160,7 +160,7 @@ function syncWorkspaceStat(st, path, updatedAt) {
 }
 
 function applyDelta(st, ev) {
-  const result = { changed: false, paths: new Set(), ids: new Set(), unknownPaths: [], liveZeroPaths: [] };
+  const result = { changed: false, paths: new Set(), ids: new Set(), unknownPaths: [], liveZeroPaths: [], missingIds: [] };
   const id = typeof ev?.id === "string" ? ev.id.trim() : "";
   if (!id) return result;
   const norm = normalizeLiveRow(ev);
@@ -174,6 +174,7 @@ function applyDelta(st, ev) {
     if (patchRowLive(row, norm)) result.changed = true;
   } else if (norm.live) {
     result.changed = true;
+    result.missingIds.push(id);
   }
   if (path) {
     const before = (st.workspaces ?? []).find((w) => normalizeWorkspacePath(w?.path) === path);

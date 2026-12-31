@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias, turnPending } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -50,11 +50,6 @@ export const ATTACH_PENDING_MAX_MS = 30 * 60_000;
  * 记账必须有界（不能无限吃内存）：超过上限就按 FIFO 淘汰最老的 id（只留最近 N 条）。
  */
 export const ATTACH_EMITTED_MAX = 4096;
-/**
- * 终态 stopReason：出现这些才算「这一轮真的说完了」。
- * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
- */
-const TERMINAL_STOP_REASONS = new Set(["stop", "end_turn", "endTurn", "max_tokens", "length", "content_filter", "aborted", "error"]);
 /** 桌面 rewind 成功后追加的 custom entry 类型（真源在 `plugin-boundary/rewind-pin.mjs`；不进 LLM 上下文）。 */
 export { REWIND_PIN_ENTRY };
 
@@ -83,32 +78,8 @@ export function effectiveLeafIdFromRecords(entries) {
   return leafId;
 }
 
-/** assistant 消息是否以工具调用收尾（这一轮还在等工具结果/下一次模型调用）。 */
-function hasToolCall(content) {
-  if (!Array.isArray(content)) return false;
-  return content.some((b) => b?.type === "toolCall");
-}
-
-/**
- * 一条会话消息对应的「这一轮还在不在跑」（纯函数，单测 `test/owner-attach.mjs`）：
- * - `user`：prompt 已落盘、模型还没出第一个字 ⇒ **等待中**（上游慢也不许收口）；
- * - `toolResult`：工具跑完、等下一次模型调用 ⇒ 等待中；
- * - `assistant`：带 toolCall / stopReason=toolUse ⇒ 等待中；否则按终态 stopReason 收口；
- * - 其它（不认识的消息类型）⇒ `null`（调用方保持现状，不据此改状态）。
- *
- * 为什么不能用「文件静默 1.2s」当收口判据：上游网关慢时首 token 可能几十秒才来，
- * 静默判据会把还在跑的这轮 emit 成 `settled`，手机端「思考中…」消失、会话显示已完成。
- */
-export function turnPending(message) {
-  const role = message?.role;
-  if (role === "user" || role === "toolResult") return true;
-  if (role === "assistant") {
-    if (message.stopReason === "toolUse" || hasToolCall(message.content)) return true;
-    if (message.stopReason == null) return null; // 缺字段：不知道就不知道，别猜
-    return !TERMINAL_STOP_REASONS.has(message.stopReason);
-  }
-  return null;
-}
+/** 一轮是否未收口：真源在 `sessions-index.mjs#turnPending`（磁盘行外部主人判活共用）；此处保留旧导出名。 */
+export { turnPending };
 /** attach 模式下允许的只读命令（与 `LiveSession.READ_ONLY_COMMANDS` 的只读子集同口径）。 */
 const READ_ONLY_COMMANDS = new Set([
   "get_state",

@@ -101,7 +101,8 @@ export function applyLiveFrame(ev) {
     unknownLivePaths.set(path, now + LIVE_UNKNOWN_PATH_TTL_MS);
     scheduleLiveRelist();
   }
-  if ((res.liveZeroPaths ?? []).length) scheduleLiveRelist(LIVE_CONVERGE_DELAY_MS);
+  if ((res.missingIds ?? []).length) scheduleLiveRelist();
+  else if ((res.liveZeroPaths ?? []).length) scheduleLiveRelist(LIVE_CONVERGE_DELAY_MS);
   else if (res.changed && lastLiveRelistAt > 0 && now - lastLiveRelistAt > LIVE_PERIODIC_CONVERGE_MS) {
     scheduleLiveRelist(LIVE_CONVERGE_DELAY_MS);
   }

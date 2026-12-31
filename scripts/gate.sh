@@ -454,6 +454,8 @@ case "$MODE" in
     run_step "session-rename" 300 node "$HUB/test/session-rename.mjs"
     run_step "session-inactive" 300 node "$HUB/test/session-inactive.mjs"
     run_step "session-inactive:selftest" 600 node "$HUB/test/session-inactive.mjs" --selftest
+    # 外部主人（桌面/ taskboard headless）会话活跃投影：列表 / ?live=1 / workspaces / SSE 快照与状态转换
+    run_step "external-live" 180 node "$HUB/test/external-live.mjs"
     # 会话流重连：有缺口时不回放，正常回放在 live 边界前，快照不占 seq。
     run_step "stream-gap" 120 node "$HUB/test/stream-gap.mjs"
     run_step "web-stream:selftest" 120 node "$HUB/test/web-stream.mjs" --selftest

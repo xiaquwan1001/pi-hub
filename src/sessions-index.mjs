@@ -247,6 +247,33 @@ function hasToolCall(content) {
 }
 
 /**
+ * 终态 stopReason：出现这些才算「这一轮真的说完了」。
+ * 不在集合里（尤其 `toolUse`）或带 toolCall 块 = 还在等工具/等模型 ⇒ 必须判 running。
+ */
+const TERMINAL_STOP_REASONS = new Set(["stop", "end_turn", "endTurn", "max_tokens", "length", "content_filter", "aborted", "error"]);
+
+/**
+ * 一条会话消息对应的「这一轮还在不在跑」（纯函数；attached-session 与磁盘行外部主人判活共用）：
+ * - `user`：prompt 已落盘、模型还没出第一个字 ⇒ **等待中**（上游慢也不许收口）；
+ * - `toolResult`：工具跑完、等下一次模型调用 ⇒ 等待中；
+ * - `assistant`：带 toolCall / stopReason=toolUse ⇒ 等待中；否则按终态 stopReason 收口；
+ * - 其它（不认识的消息类型）⇒ `null`（调用方保持现状，不据此改状态）。
+ *
+ * 为什么不能用「文件静默 1.2s」当收口判据：上游网关慢时首 token 可能几十秒才来，
+ * 静默判据会把还在跑的这轮 emit 成 `settled`，手机端「思考中…」消失、会话显示已完成。
+ */
+export function turnPending(message) {
+  const role = message?.role;
+  if (role === "user" || role === "toolResult") return true;
+  if (role === "assistant") {
+    if (message.stopReason === "toolUse" || hasToolCall(message.content)) return true;
+    if (message.stopReason == null) return null; // 缺字段：不知道就不知道，别猜
+    return !TERMINAL_STOP_REASONS.has(message.stopReason);
+  }
+  return null;
+}
+
+/**
  * 一条 `type=message` 记录对应的会话状态（`running` 只能由 live 状态给出，见 `mergedSessions`）。
  * @param {any} message 会话文件里的 `message` 字段
  * @returns {"done"|"aborted"|"error"}
@@ -275,7 +302,7 @@ function statusOfMessage(message) {
  * 顺便逆查最新 session_info（可能早于最后一条消息，空名表示清除）。
  */
 function parseTail(tail) {
-  let name, status, reportAtMs;
+  let name, status, reportAtMs, pending = false;
   const lines = tail.text.split("\n");
   // 尾部 64KB 从行中间切进来时，第一行必然不完整，丢掉（与 readHistory 丢弃半行同口径）。
   if (tail.truncated) lines.shift();
@@ -291,6 +318,7 @@ function parseTail(tail) {
     if (name === undefined && rec?.type === "session_info" && typeof rec.name === "string") name = rec.name.trim() || null;
     if (!status && rec?.type === "message" && rec.message) {
       status = statusOfMessage(rec.message);
+      pending = turnPending(rec.message) === true;
       if (status === "done" && rec.message.role === "assistant") {
         // Pi 条目的 timestamp 是回复写入日志的时间；message.timestamp 可能早在生成开始时就已设置。
         // 后续 session_info、模型/思考设置、扩展状态乃至单纯 touch 都不应改变这条报告的时间。
@@ -303,13 +331,13 @@ function parseTail(tail) {
   }
   // 窗口被截断却一行 message 都没解析出来（最后一条记录 >窗口）：不知道就说不知道，
   // 别把 aborted/error 画成 done（R2 用 100KB 尾记录复现过）。
-  return { name, reportAtMs, status: status ?? (tail.truncated ? null : "done") };
+  return { name, reportAtMs, pending, status: status ?? (tail.truncated ? null : "done") };
 }
 
 function readFileMeta(file, stat) {
   const cached = fileCache.get(file);
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.meta;
-  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, thinkingLevel: null, hasMessage: false, parentSessionId: null, lastStatus: "done" };
+  let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, thinkingLevel: null, hasMessage: false, parentSessionId: null, lastStatus: "done", pending: false };
   try {
     meta = parseHead(readHead(file));
     // preview 是客户端「未命名会话」的标题（**首条**用户消息，见 parseHead）：小窗口没见到用户消息时
@@ -330,6 +358,7 @@ function readFileMeta(file, stat) {
     let tail = parseTail(readTail(file, stat.size, TAIL_BYTES));
     if (!tail.status) tail = parseTail(readTail(file, stat.size, TAIL_RETRY_BYTES));
     meta.lastStatus = tail.status ?? "done";
+    meta.pending = tail.pending === true;
     meta.reportAtMs = tail.reportAtMs;
     if (tail.name !== undefined) meta.name = tail.name;
   } catch {
@@ -494,6 +523,8 @@ function scanSessions(force = false) {
         empty: isEmptyMeta({ hasMessage: meta.hasMessage, name }),
         // 行尾三态图标（进行中/完成未读/异常退出）只有 live 行能判「进行中」，磁盘行看文件尾部。
         lastStatus: meta.lastStatus ?? "done",
+        // 内部字段（不进 HTTP 行）：文件尾部最后一条消息是否还是未收口的一轮（外部主人活时用来判 active）。
+        pending: meta.pending === true,
         // 会话头 `parentSession` 解析出的父会话 id（pi 原生派生；没有/坏值 = null）
         parentSessionId: meta.parentSessionId ?? null,
         updatedAt: new Date(updatedAtMs).toISOString(),
