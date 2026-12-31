@@ -245,6 +245,10 @@ export function openMenuAt(menu, anchor) {
 export function closeAnchoredMenu() {
   const menu = anchoredMenu.el;
   if (!menu || menu.hidden) return false;
+  // 先移走焦点再隐藏：焦点若留在将 hidden 的菜单项里，Firefox 会随隐藏丢窗口焦点。
+  const active = document.activeElement;
+  const anchor = anchoredMenu.anchor;
+  if (active && menu.contains(active) && anchor?.isConnected && typeof anchor.focus === "function") anchor.focus();
   closeAnchoredPopup(menu);
   anchoredMenu.el = null;
   anchoredMenu.anchor = null;
