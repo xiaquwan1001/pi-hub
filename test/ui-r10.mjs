@@ -4,7 +4,7 @@
  *  - F2：`mergedSessions` 里 **live 且未落盘** 的行 `preview` = 该会话首条用户消息（截 160 字）；
  *        live 会话的 `firstUserText` 来自 prompt/follow-up，resume 时从会话文件头部补。
  *  - F3：`mergedSessions` 结果按 `updatedAt` 降序稳定排序（同 timestamp 用 id 兜底）；
- *        未落盘 live 行的 `lastActivity` 是实时值（不能无条件前插，也不能冻在某个时刻）。
+ *        未落盘 live 行按内容时间排序，心跳或只读活动不改变位置。
  *
  * 不 spawn pi、不联网：会话库用 `PI_CODING_AGENT_SESSION_DIR` 指到 tmp 现造，
  * live 行直接把假快照塞进 `hub.registry.live`（mergedSessions 只读 `registry.list()`）。
@@ -64,12 +64,13 @@ function writeSession(name, { id, cwd = "/tmp/proj", sessionName = null, firstUs
   return file;
 }
 
-/** 假 live 会话：mergedSessions 只读 snapshot()，所以不需要真的 pi 子进程。 */
+/** 假 live 会话：内容钟在实例上，启动时间和最近活动来自快照。 */
 function fakeLive({ id, cwd = "/tmp/proj", name = null, firstUserText = null, lastActivity, status = "idle" }) {
   return {
     id,
     closed: false,
-    fakeAt: lastActivity,
+    lastContentAt: Date.parse(lastActivity),
+    lastActivity,
     snapshot() {
       return {
         id,
@@ -78,8 +79,8 @@ function fakeLive({ id, cwd = "/tmp/proj", name = null, firstUserText = null, la
         firstUserText,
         model: { provider: "anthropic", id: "claude-sonnet-4" },
         status,
-        startedAt: new Date(Date.parse(this.fakeAt) - 5000).toISOString(),
-        lastActivity: this.fakeAt,
+        startedAt: new Date(Date.parse(lastActivity) - 5000).toISOString(),
+        lastActivity: this.lastActivity,
       };
     },
     stop() {},
@@ -306,25 +307,27 @@ try {
   }
 
   {
-    // live 行 lastActivity 是实时值：先排在最后，推进时间后必须顶到第一
+    // 只读活动不改变排序；只有内容时间推进才会顶到第一。
     const idLate = "99999999-9999-4999-8999-999999999999";
     const late = fakeLive({ id: idLate, firstUserText: "实时活动", lastActivity: new Date(T_OLD).toISOString() });
     hub.registry.live.set(idLate, late);
     const first = (await list()).rows.map((r) => r.id);
     check(
-      "F3 live 行按自身 lastActivity 落位（比所有 disk 行旧 ⇒ 排最后，不再前插）",
+      "F3 live 行按自身内容时间落位（比所有 disk 行旧 ⇒ 排最后，不再前插）",
       first[first.length - 1] === idLate,
       JSON.stringify(first),
     );
-    late.fakeAt = new Date(NOW + 1000).toISOString(); // 模拟「主机侧刚有新动作」
+    late.lastActivity = new Date(NOW + 1000).toISOString();
+    check("F3 仅更新 lastActivity 不顶到第一", (await list()).rows.at(-1)?.id === idLate);
+    late.lastContentAt = NOW + 1000;
     const second = (await list()).rows.map((r) => r.id);
     check(
-      "F3 live 行 lastActivity 取实时值（推进后同一请求口径下立刻顶到第一）",
+      "F3 live 行 lastContentAt 取实时值（推进后同一请求口径下立刻顶到第一）",
       second[0] === idLate,
       JSON.stringify(second),
     );
     checkWithBadSample(
-      "F3 实时 lastActivity 断言不是恒真",
+      "F3 实时 lastContentAt 断言不是恒真",
       (ids) => ids[0] === idLate,
       second,
       first,
