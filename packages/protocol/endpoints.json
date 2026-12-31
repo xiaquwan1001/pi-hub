@@ -356,7 +356,7 @@
         "web"
       ],
       "status": "stable",
-      "summary": "主令牌换网页会话 cookie（每 IP 10 次/分，失败延迟 250ms）"
+      "summary": "主令牌或已配对设备令牌换网页会话 cookie（每 IP 10 次/分，失败延迟 250ms；设备令牌同口径签发 operator 会话，不重复要求 TOTP；吊销/未知令牌统一 401 invalid_token）"
     },
     {
       "id": "web-session",
@@ -470,10 +470,11 @@
       "operator": false,
       "sessionToken": false,
       "clients": [
+        "web",
         "android"
       ],
       "status": "stable",
-      "summary": "用 6 位码换取设备登记（客户端自生成 token，不签名）"
+      "summary": "用 6 位码换取设备登记（客户端自生成 token，不签名；Android 薄壳 / Web 配对登录共用）"
     },
     {
       "id": "pair-request",

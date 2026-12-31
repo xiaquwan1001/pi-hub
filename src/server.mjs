@@ -2929,7 +2929,7 @@ export function createHubServer({
     const issued = webAuth.createSession({ ip, ua: req.headers["user-agent"] ?? null });
     // 配对式一次授权（Q1）：OTP 只能由主机侧 loopback+主令牌生成，兑换成功即把该浏览器会话
     // 记进 ops-auth.json（operator、默认信任、可撤销）；普通 login 表单换的 cookie 仍是只读 viewer。
-    if (reason === "otp") {
+    if (reason === "otp" || reason === "device") {
       const clientKey = createHash("sha256").update(issued.session).digest("hex");
       const granted = grantOpsClient({ configDir: CONFIG_DIR, clientKey, now: Date.now() });
       if (!granted.ok) log("web ops authorize skipped", ip ?? "unknown", granted.error ?? "unknown");
@@ -2962,6 +2962,7 @@ export function createHubServer({
     otpRedeemLimited,
     matchesPrimaryToken,
     checkTotp,
+    verifyDeviceToken: (presented) => pairing.verifyDeviceToken(presented),
     peerIp,
     readJsonBody,
     issueWebSession,

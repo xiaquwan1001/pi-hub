@@ -527,7 +527,7 @@ export const EN = {
   "modelUpdate.uptimeDaysRest": " {rest} h",
   "modelUpdate.guideTitle": "First time with pi hub? Pick a route from easiest to hardest",
   "modelUpdate.guideLocal": "① On this computer: open {url} in the browser; get the token with `pi-hub token` on the host",
-  "modelUpdate.guidePhone": "② On your phone: enter {urls} in the app; pair with `pi-hub token --pair` on the host",
+  "modelUpdate.guidePhone": "② On your phone: enter {urls} in the app; run `pi-hub token --pair` on the host and type the 6-digit code into the app login page",
   "modelUpdate.guidePhoneLoopback": "② On your phone: only loopback is listening — the fastest two routes are a USB cable (adb reverse) or Tailscale (tailscale serve --bg {url}); see tutorial §1/§3",
   "modelUpdate.guideRemote": "③ To use it from outside: Tailscale (private) or tailscale funnel (public HTTPS); see tutorial §3/§5",
   "modelUpdate.orSeparator": " or ",
@@ -567,7 +567,7 @@ export const EN = {
   "net.detailToken": "Token: {token}",
   "net.detailTokenNone": "Token: held in HttpOnly cookie",
   "net.detailError": "Last error: {error}",
-  "net.detailNoError": "Last error: none",
+  "net.detailNoError": "Last error: none", "net.detailPairing": "Paired device: {device}", "net.detailUnpaired": "Not paired",
   // ---------- workspaces ----------
   "workspaces.sortRecent": "Recent activity",
   "workspaces.sortInteraction": "Client interaction",
@@ -640,7 +640,7 @@ export const EN = {
   // ---------- login ----------
   "login.hintLead": "Paste the host token (view it with ",
   "login.hintAfterToken": "), or enter the one-time code printed by",
-  "login.hintTail": "on the host.",
+  "login.hintTail": "on the host (6-digit pairing code only inside the app).",
   "login.tutorialLead": "Cannot connect? See ",
   "login.tutorialLink": "listen address / port / pairing tutorial",
   "login.tutorialMid": "(locally you can also run",
@@ -653,7 +653,7 @@ export const EN = {
   "login.cookieMid": "session cookie, valid for",
   "login.cookieDays": "30 days",
   "login.cookieAfterDays": "by default; change it on the server with",
-  "login.cookieTail": ". The token itself is never written to localStorage.",
+  "login.cookieTail": ". The token itself is never written to localStorage.", "login.pairNeedsShell": "6-digit pairing codes work in the Pi Hub app (shell) login page; in this browser paste the host token or an 8-digit one-time code.", "login.pairRevoked": "This device pairing was revoked or expired. Pair again or enter the host token.", "login.pairFailed": "Pairing failed: {message}",
   // ---------- topbar / menu / jump / banners ----------
   "topbar.sessionActions": "Session actions",
   "topbar.compact": "Compact context",

@@ -21,10 +21,11 @@ import {
 import { t } from "./i18n.js";
 import { serverStatusView } from "./model-status-view.js";
 import { shellSecretRead, shellSecretWrite } from "./platform-shell.js";
+import { isPairingCode, readDeviceMeta } from "./pairing-client.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let applyStats, renderHistoryPreservingLive, saveHistoryCache, handleEvent, applyReplay, showLogin, start, reloadSessions;
+let applyStats, renderHistoryPreservingLive, saveHistoryCache, handleEvent, applyReplay, showLogin, start, reloadSessions, pairLogin;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
@@ -37,6 +38,7 @@ export function link(deps) {
   showLogin,
   start,
   reloadSessions,
+  pairLogin,
 } = deps);
 }
 
@@ -245,10 +247,13 @@ export function syncConnPanel() {
 /** B-22：把连接状态详情写进 #conn-detail（textContent 逐行，不拼 HTML）。 */
 export function renderConnDetail(panel, view, statusLabel = "") {
   panel.textContent = "";
+  const meta = readDeviceMeta();
+  const paired = meta?.deviceId ? (meta.deviceName ? `${meta.deviceName} (${meta.deviceId})` : meta.deviceId) : t("net.detailUnpaired");
   const lines = [
     t("net.detailStatus", { status: statusLabel || view.status }),
     t("settings.originCurrent", { origin: view.baseUrl }),
     view.token ? t("net.detailToken", { token: view.token }) : t("net.detailTokenNone"),
+    t("net.detailPairing", { device: paired }),
     view.error ? t("net.detailError", { error: view.error }) : t("net.detailNoError"),
   ];
   for (const text of lines) {
@@ -723,6 +728,8 @@ export async function login(event) {
   try {
     if (isOneTimeCode(token)) {
       await redeemCode(token);
+    } else if (isPairingCode(token)) {
+      await pairLogin(token);
     } else {
       const body = { token };
       const totp = $("login-totp")?.value.trim();
@@ -736,6 +743,8 @@ export async function login(event) {
     await start();
   } catch (err) {
     if (err.status === 429) showLogin(t("net.tooManyAttempts"));
+    else if (err.loginKey) showLogin(t(err.loginKey, { message: err.message }));
+    else if (["invalid_code", "code_used", "code_expired", "code_locked", "pair_bridge_write_failed", "device_login_failed"].includes(err.code)) showLogin(t("login.pairFailed", { message: err.message }));
     else if (err.code === "bad_totp") {
       $("login-totp-wrap").hidden = false;
       $("login-totp").focus();

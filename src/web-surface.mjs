@@ -26,7 +26,7 @@ function readSessionTtl(raw) {
 
 /**
  * ctx 全部显式注入：
- *   webAuth / otpStore / otpCreateLimited / otpRedeemLimited / matchesPrimaryToken / checkTotp /
+ *   webAuth / otpStore / otpCreateLimited / otpRedeemLimited / matchesPrimaryToken / checkTotp / verifyDeviceToken /
  *   peerIp / readJsonBody / issueWebSession / sleep / loginFailureDelayMs / token / authDisabled /
  *   bearerToken / isLocalRequest / isSecureRequest / sessionCookie / clearSessionCookie /
  *   handleWebSessionsList / handleWebSessionRevoke / json / log
@@ -39,6 +39,7 @@ export function createWebSurface(ctx) {
     otpRedeemLimited,
     matchesPrimaryToken,
     checkTotp,
+    verifyDeviceToken,
     peerIp,
     readJsonBody,
     issueWebSession,
@@ -66,7 +67,8 @@ export function createWebSurface(ctx) {
    * 命中（响应已写）返回 true；否则 false 让 server 继续走通用鉴权链。
    */
   async function handleUnauthenticated(req, res, url, parts, method, proxyIdentity) {
-    // POST /v1/web/login {token, totp?}：主令牌换 session cookie（每 IP 10 次/分；失败延迟 250 ms）
+    // POST /v1/web/login {token, totp?}：主令牌或已配对设备令牌换 session cookie
+    // （每 IP 10 次/分；失败延迟 250 ms；设备令牌同口径签发 operator 会话，不重复要求 TOTP）
     if (method === "POST" && url.pathname === "/v1/web/login") {
       const ip = peerIp(req);
       if (webAuth.rateLimited(ip)) {
@@ -74,14 +76,26 @@ export function createWebSurface(ctx) {
       }
       const body = readJsonBody(req);
       const presented = typeof body.token === "string" ? body.token : "";
-      const tokenOk = authDisabled || matchesPrimaryToken(presented, token);
-      const totpOk = tokenOk ? checkTotp(body.totp) : true;
+      const primaryOk = authDisabled || matchesPrimaryToken(presented, token);
+      let device = null;
+      if (!primaryOk && presented && typeof verifyDeviceToken === "function") {
+        const deviceVerdict = verifyDeviceToken(presented);
+        if (deviceVerdict?.ok) device = deviceVerdict.device;
+      }
+      const tokenOk = primaryOk || Boolean(device);
+      const totpOk = primaryOk ? checkTotp(body.totp) : true;
       if (!tokenOk || !totpOk) {
         webAuth.limiter.fail(ip);
         log(tokenOk ? "web login rejected (totp)" : "web login rejected", ip);
         await sleep(loginFailureDelayMs);
         if (!tokenOk) throw new HttpError(401, "invalid token", "invalid_token");
         throw new HttpError(401, "invalid TOTP code", "bad_totp");
+      }
+      if (device) {
+        webAuth.limiter.succeed(ip);
+        log("web login", ip, "device");
+        issueWebSession(req, res, { ip, reason: "device" });
+        return true;
       }
       const verdict = webAuth.login({ token: presented, ip, ua: req.headers["user-agent"] ?? null });
       if (verdict.disabled) {

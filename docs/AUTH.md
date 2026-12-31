@@ -10,7 +10,7 @@ Tailscale / WireGuard（见文末「威胁边界」）。监听地址/端口由 
 
 | 场景 | 用哪个 | 怎么开 |
 |---|---|---|
-| 个人手机上的 App | **M2** 6 位码配对 + 设备 token（默认只带 Bearer） | 电脑 banner 的配对码（或 `pi-hub token --pair`）→ 手机 `POST /v1/pair/claim` |
+| 个人手机上的 App（薄壳） | **M2** 6 位配对码 + Keystore 设备令牌 → Web 会话 Cookie | 电脑 banner 的配对码（或 `pi-hub token --pair`）→ 薄壳 Web 登录页 claim → `POST /v1/web/login` |
 | 旧版 App（至少保留一个版本） | **M2-legacy** 设备令牌 + ECDSA P-256 签名（Android Keystore） | 手机发起配对 → 主机 SSH/TTY 里 `pi-hub token --pair --approve <code>`（无终端的 agent 通道加 `--force`） |
 | 浏览器（本机或同网段手机） | **M3** 网页会话 cookie（+ CSRF），配合 **M4** 一次性登录码免抄令牌 | `pi-hub web` 打印 `http://<host>:<port>/#code=XXXX-XXXX`，浏览器输入 8 位码兑换 |
 | 已配 Tailscale Serve / Cloudflare Access 隧道 | **M6** 反向代理可信身份头 | hub 环境里设 `PI_HUB_TRUST_PROXY=1` + `PI_HUB_PROXY_SECRET=<shared secret>` |
@@ -46,7 +46,10 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim \
 
 3. 服务端只存 `tokenSha256`（`devices.json`，0600，`source:"code"`，无 `publicKeyPem`），
    码标记已用并立即从可兑换集合移除；响应不回显 token。
-4. 之后请求只带 `Authorization: Bearer <token>`。默认**不要求签名**，`x-pi-device`/`x-pi-ts`/
+4. 薄壳 Web 登录页把设备令牌存入 Keystore（`pihub.<host>.deviceToken`），并用同一令牌调
+   `POST /v1/web/login` 换 HttpOnly 会话 Cookie（同 OTP 口径登记 operator，启用 TOTP 时不重复要求 TOTP；
+   未知/吊销设备令牌统一 `401 invalid_token`）。Cookie 失效时自动用设备令牌重新换 Cookie；退出登录清本地令牌与登录标记。
+5. 设备令牌也可只带 `Authorization: Bearer <token>` 访问。默认**不要求签名**，`x-pi-device`/`x-pi-ts`/
    `x-pi-nonce`/`x-pi-sig` 等头一律忽略。
 
 码的边界：TTL 固定 5 min、单次消费、同时最多 8 个未消费码（第 9 个 `429 too_many_codes`）、

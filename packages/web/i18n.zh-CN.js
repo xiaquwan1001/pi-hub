@@ -527,7 +527,7 @@ export const ZH_CN = {
   "modelUpdate.uptimeDaysRest": " {rest} 小时",
   "modelUpdate.guideTitle": "第一次用 pi hub？从易到难挑一条接法",
   "modelUpdate.guideLocal": "① 这台电脑上：浏览器直接开 {url}，令牌用主机上的 `pi-hub token`",
-  "modelUpdate.guidePhone": "② 手机上：App 里填 {urls}；配对码在主机上跑 `pi-hub token --pair`",
+  "modelUpdate.guidePhone": "② 手机上：App 里填 {urls}；在主机上跑 `pi-hub token --pair`，把 6 位配对码输入 App 登录页",
   "modelUpdate.guidePhoneLoopback": "② 手机上：现在只监听回环 —— 最快两步是 USB 数据线（adb reverse）或 Tailscale（tailscale serve --bg {url}），详见教程 §1/§3",
   "modelUpdate.guideRemote": "③ 外网也要用：Tailscale（内网）或 tailscale funnel（公网 HTTPS），见教程 §3/§5",
   "modelUpdate.orSeparator": " 或 ",
@@ -567,7 +567,7 @@ export const ZH_CN = {
   "net.detailToken": "令牌：{token}",
   "net.detailTokenNone": "令牌：由 HttpOnly Cookie 持有",
   "net.detailError": "最后错误：{error}",
-  "net.detailNoError": "最后错误：无",
+  "net.detailNoError": "最后错误：无", "net.detailPairing": "配对设备：{device}", "net.detailUnpaired": "未配对",
   // ---------- workspaces（排序三档 / 不活跃段 / 加载更早工作区） ----------
   "workspaces.sortRecent": "最近活跃",
   "workspaces.sortInteraction": "客户端交互",
@@ -640,7 +640,7 @@ export const ZH_CN = {
   // ---------- login（登录页：令牌 / TOTP / cookie 说明） ----------
   "login.hintLead": "粘贴主机令牌（",
   "login.hintAfterToken": "可查看），或输入主机上",
-  "login.hintTail": "打印的一次性码。",
+  "login.hintTail": "打印的 6 位配对码（App 内）或 8 位一次性码。",
   "login.tutorialLead": "连不上？看",
   "login.tutorialLink": "监听地址 / 端口 / 配对教程",
   "login.tutorialMid": "（本机也能",
@@ -653,7 +653,7 @@ export const ZH_CN = {
   "login.cookieMid": "会话 cookie，默认",
   "login.cookieDays": "30 天",
   "login.cookieAfterDays": "免登录；在服务器上",
-  "login.cookieTail": "可改有效期。令牌本身不落 localStorage。",
+  "login.cookieTail": "可改有效期。令牌本身不落 localStorage。", "login.pairNeedsShell": "6 位配对码需在 Pi Hub App（薄壳）登录页使用；当前浏览器请粘贴主机令牌或 8 位一次性码。", "login.pairRevoked": "设备配对已失效或被吊销，请重新配对或输入主机令牌。", "login.pairFailed": "配对失败：{message}",
   // ---------- topbar / menu / jump / banners（静态 DOM） ----------
   "topbar.sessionActions": "会话操作",
   "topbar.compact": "压缩上下文",

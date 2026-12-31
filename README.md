@@ -195,7 +195,7 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 | 入口 | 谁用 | 怎么开 | 要点 |
 |---|---|---|---|
 | **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用，从不要求签名 |
-| **M2** 6 位码配对 + 设备 token | 旧版原生应用 | `pi-hub start`（默认已打码）或 `pi-hub token --pair` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer` |
+| **M2** 6 位码配对 + 设备 token | 安卓薄壳 Web 登录页 | `pi-hub start`（默认已打码）或 `pi-hub token --pair` | 薄壳生成 32 B token 存 Keystore，服务端只存 `sha256`；设备令牌可换 Web 会话 Cookie |
 | **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub token --pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
 | **M3** 网页会话 cookie | 浏览器和 v2 薄壳 | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
 | **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
@@ -298,14 +298,14 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` | off / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表。附件自动 TTL 回收 T5 已冻结关闭（无 env 旋钮） |
 | `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行通用会话窄口 `GET /v1/sessions`（受限只读探活形状，不回会话行）/ `POST /v1/sessions`（建/续会话）与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`（含设置/文件/导出/配对/插件/命令）；**不是** hub 的配置项 |
 
-## 旧原生客户端设备配对（6 位码）
+## 薄壳设备配对（6 位码 → Keystore 设备令牌）
 
-v2 薄壳使用网页登录，运行 `pi-hub web --no-open` 获取 8 位一次性登录码。以下流程只适用于旧端。
+安卓薄壳（v2.0.8+ 无需升级）的 Web 登录页支持 6 位配对码；普通浏览器直连仍用 `pi-hub web --no-open` 的 8 位一次性码或主令牌。
 
-手机不需要抄长期令牌，也不需要私钥/签名：**电脑屏幕上的 6 位码 + 手机自己生成的随机 token** 就完成配对。
+手机不需要抄长期令牌，也不需要私钥/签名：**电脑屏幕上的 6 位码 + 手机自己生成的随机 token** 就完成配对，并用设备令牌换 HttpOnly Web 会话 Cookie。
 
 1. 电脑：`pi-hub start` 打印 `配对码 123456（5 分钟内有效，一次性）`；码过期/用掉后 `pi-hub token --pair` 再生成一个（走本机 loopback + 主令牌，agent 也能调）。
-2. 手机（App 设置页）：填服务器地址 + 6 位码 → 配对。客户端生成 `token = base64url(SecureRandom(32 B))`（43 字符）：
+2. 手机（薄壳 Web 登录页）：连接主机后输入 6 位配对码。Web 生成 `token = base64url(SecureRandom(32 B))`（43 字符），存薄壳 Keystore，再 `POST /v1/pair/claim`：
 
 ```bash
 curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application/json' \
@@ -313,8 +313,9 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
 # → 200 {"ok":true,"deviceId":"…","deviceName":"HUAWEI ELS-AN00"}
 ```
 
-3. 服务端只存 `sha256(token)`（`devices.json`，0600；`source:"code"`，不写 publicKeyPem），码标记已用并立即作废；响应**不回显 token**。
-   之后手机只带 `Authorization: Bearer <token>` 访问 —— 默认不要求任何签名头。失败码：`400 invalid_name/invalid_platform/invalid_token/invalid_code`、
+3. 服务端只存 `sha256(token)`（`devices.json`，0600；`source:"code"`，不写 publicKeyPem），码标记已用并立即作废；响应**不回显 token**（启用 TLS 时附 `tlsFingerprint`，页面写入 `pihub.tlsPins` 并同步薄壳）。
+   客户端保存设备令牌后调 `POST /v1/web/login` 用设备令牌换 HttpOnly 会话 Cookie（同 OTP 口径给 operator 权限，不重复要求 TOTP）；以后 Cookie 失效但设备令牌仍在时自动重新换 Cookie；退出登录清本地设备令牌与登录标记。
+   设备令牌也可只带 `Authorization: Bearer <token>` 访问 —— 默认不要求任何签名头。失败码：`400 invalid_name/invalid_platform/invalid_token/invalid_code`、
    `401 invalid_code`、`409 code_used`、`410 code_expired`（超过 5 min）、`429 code_locked`（失败 5 次锁定）、`429 rate_limited`（每 IP 10 次/分）。
 4. 查看/吊销：`pi-hub token --devices`（hub 没跑时退回直读 `devices.json`，hub 按 mtime 重载）、`pi-hub token --devices --revoke <id|name>`。
    legacy（SSH 一次性批准 `pi-hub token --pair --approve <code>` + Android Keystore 私钥的 ECDSA 签名）与签名协议逐字口径见 [docs/AUTH.md](docs/AUTH.md)。

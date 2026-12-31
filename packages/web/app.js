@@ -18,8 +18,8 @@ import { closeSessionTree } from "./session-tree.js";
 import { endpointPath } from "./protocol-path.js";
 import { resetNegotiationState } from "./protocol-client.js";
 import { t, tError } from "./i18n.js";
-import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { bindTlsPinSettings, syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
-
+import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { bindTlsPinSettings, setHostTlsPins, syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
+import { clearPairedDevice, loginWithDeviceToken, pairLogin as pairLoginWithPin } from "./pairing-client.js";
 export function handleEvent(ev) {
   switch (ev.type) {
     case "live":
@@ -223,7 +223,6 @@ export function showLogin(message) {
   }
   $("login-token").focus();
 }
-
 function showApp() {
   $("boot")?.remove(); $("login").hidden = true; $("app").hidden = false;
   refreshSecureScreen(); // T7/L3-7：离开登录页 ⇒ 收起 FLAG_SECURE（设置/密码弹层进出时各自再刷新）
@@ -256,21 +255,18 @@ async function logout() {
   // 即使 csrf 过期也要清本地状态
   await net.api(endpointPath("web-logout"), { method: "POST", body: {} }).catch(() => {});
   net.stopStream(); net.stopGlobalStream();
-  state.sessionId = null; state.csrf = null; net.markAuthed(false); // 登出即时清 Keystore/sessionStorage 标记
+  state.sessionId = null; state.csrf = null; clearPairedDevice(); net.markAuthed(false); // 退出同时清 Keystore 设备令牌/登录标记
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
   $("session-actions").hidden = true; $("live-slot").hidden = true;
   panels.clearAgentBadge();
   showLogin();
 }
-
 function wire() {
   linkModules(); // 必须最先（模块里的上行回调是 let，注入前调用会抛）
   bindLoginForm(); net.bindNet(); messages.bindMessages(); timeline.bindTimeline(); sessions.bindSessions(); composer.bindComposer(); panels.bindPanels(); actions.bindSessionActions(); dialogs.bindDialogs(); bindCwdPicker(); bindShareIncoming(); syncTlsPinsToShell(); bindTlsPinSettings(); searchAdvanced.bindSearchAdvanced();
 }
-
 // ---------- 启动 ----------
-
 async function boot() {
   // 设置面（X4）先落主题/字号/语言再画首屏，避免先闪默认样式/英文用户闪中文。
   panels.applyTheme();
@@ -300,11 +296,11 @@ async function boot() {
   } catch {
     session = null;
   }
-  if (session?.ok) {
-    await start();
-    return;
-  }
+  if (session?.ok) { await start(); return; }
+  const recovered = await loginWithDeviceToken();
+  if (recovered.ok) { await start(); return; }
   net.markAuthed(false);
+  if (recovered.reason === "revoked") { showLogin(t("login.pairRevoked")); return; }
   // `pi-hub web` 打印的链接带 #code=XXXX-XXXX：直接兑换成 cookie，不要求手输。
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   const code = hash.get("code");
@@ -321,7 +317,6 @@ async function boot() {
   }
   showLogin();
 }
-
 /** 登录表单（由 app.js#wire 调用）。 */
 export function bindLoginForm() {
   $("login-form").addEventListener("submit", net.login);
@@ -329,7 +324,6 @@ export function bindLoginForm() {
     dialogs.closeAnchoredMenu(); await logout();
   });
 }
-
 /** 上行回调装配：把上层模块的函数注入下层模块（打破 import 环的唯一缝）。 */
 function linkModules() {
   linkQueue({ api: net.api, toast: net.toast, setSubText: sessions.setSubText, removeItem: messages.removeItem, renderAttachments: composer.renderAttachments });
@@ -342,6 +336,7 @@ function linkModules() {
     showLogin,
     start,
     reloadSessions: sessions.loadSessions,
+    pairLogin: (code) => pairLoginWithPin(code, { onTlsFingerprint: (fingerprint) => setHostTlsPins(location.host, fingerprint) }),
   });
   messages.link({
     pickWelcomeCwd: actions.pickWelcomeCwd,
