@@ -82,23 +82,15 @@ jobs:
           set -euo pipefail
           node scripts/check-pack-install.mjs --selftest
 
-      # platform-intent-r1 新门（A6 模型层 DOM-free + B 级行为意图 A11/A12/A14/A15）。
-      # 前 1–2 轮只记账不阻断 PR：continue-on-error: true（A6/B 级读数稳定后再闸）。B 级 4 处未抽象已抽离
-      # ⇒ behavior-intents 默认无参运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
-      # A12 入口基线已从 warn-only 收紧为棘轮（只减不增）：超硬基线 234/232/14 即 `A12-ratchet` rc=1；
-      # 本作业仍 continue-on-error（记账期），但脚本自身已会红。
-      # 只在 Linux runner 跑：web-model-layer 读本仓 packages/web（--root . 单仓检出即可真正运行，
-      # 不再因 --root .. 落到不存在的 ../pi-hub-web 而 SKIP）；behavior-intents 仍需容器仓 docs/archive/ 意图表
-      # 与并排 ../pi-hub-android（server 单仓检出缺 plans → 记账期红，非 SKIP；见 docs/archive/repo-slim-r1/REPORT.md）。
-      - name: 平台可移植性门（A6 + B 级，记账期）
+      # A6 模型层 DOM-free。
+      # 只在 Linux runner 跑：web-model-layer 读本仓 packages/web（--root . 单仓检出即可真正运行）。
+      - name: 平台可移植性门（A6，记账期）
         if: runner.os == 'Linux'
         continue-on-error: true
         run: |
           set -euo pipefail
           node scripts/check-web-model-layer.mjs --root .
           node scripts/check-web-model-layer.mjs --selftest
-          node scripts/check-behavior-intents.mjs --root ..
-          node scripts/check-behavior-intents.mjs --selftest
 
       # platform-intent-r1 新门（A7 平台 API 白名单隔离，server 侧）：src/**/*.mjs 剥注释后命中
       # child_process spawn/execFile/execSync + process.platform 的文件必须逐条理由登记在白名单里。
@@ -137,9 +129,9 @@ jobs:
           node test/boot-flag.mjs
           # 协议生成物漂移（G6）：web/安卓常量与夹具快照、两份 lock 必须与契约同步
           # 只在 Linux runner 跑：Windows checkout 会把文本转成 CRLF，逐字节比对会误报；
-          # 单仓没有 android 目录时生成器诚实返回 77（SKIP），把它当通过（安卓仓自己的 CI 再跑全量）
+          # 已检出安卓仓：缺件、缺仓或漂移均不能通过。
           if [ "$RUNNER_OS" = "Linux" ]; then
-            rc=0; node scripts/gen-protocol.mjs --check || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || exit "$rc"
+            node scripts/gen-protocol.mjs --check
           fi
           # 协议夹具（G5）：契约 errors[].code 一条一夹具 + 覆盖/归属机检；缺/坏一条必红
           node packages/protocol/fixtures.test.mjs

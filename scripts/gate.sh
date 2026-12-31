@@ -10,9 +10,7 @@
 #   → scripts/check-protocol.mjs --root <suite> → scripts/check-decouple.mjs
 #   → scripts/check-compat.mjs（解耦兼容矩阵：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本）
 #   → scripts/check-pack-install.mjs（发布形态：npm pack 的 server 包在无兄弟仓目录安装后 health 200 / 静态面 404；显式 PI_HUB_WEB_ROOT 200）
-#   → scripts/check-ui-intents.mjs --root <suite>（意图真源 ↔ 两端 intent:I-x 标记；缺 android 源码 ⇒ 77）
 #   → scripts/check-web-model-layer.mjs --root <suite>（A6：模型层 19 文件 DOM-free + Node 无 DOM 导入；+ --selftest）
-#   → scripts/check-behavior-intents.mjs --root <suite>（B 级 A11/A12/A14/A15；A12 入口基线棘轮只减不增，未抽象标记默认必红，无豁免开关）
 #   → scripts/check-platform-boundary.mjs --side server|web --root <suite>（A7 server 侧 child_process/process.platform + web 侧平台 API 对称白名单；+ --selftest）
 #   → scripts/check-reuse.mjs --root <suite>（client-audit 02 §7 通用防重复门：已收口符号唯一性 + 跨文件 ≥8 行重复窗口棘轮 + web/android 平台旁路计数棘轮；+ --selftest 阴控）
 #   → test/web-modules.mjs（模块行数/无环/无孤儿/不 import 服务端）→ scripts/build-web.mjs --check → test/protocol.mjs → packages/protocol/fixtures.test.mjs
@@ -34,9 +32,6 @@
 # 门禁分级（maintenance-slim-r2 T8 / D12，冻结解冻第一阶段，非 web-only）：
 #   H1 硬门（默认 --fast，FAIL=0/SKIP=0 才 PASS）：安全、协议对拍（含三端锁）、插件边界、构建/打包、
 #      会话/锁、i18n、web 模型/结构/平台边界；断言不弱化，本阶段不改协议 web-only 判定。
-#   H2 旧形态回归/仪式性门（降级为 ADVISORY）：仍执行并打印，但 rc!=0 记 WARN 不阻断硬门
-#      （当前：ui-intents / behavior-intents —— 绑定已归档 intent 表与原生安卓 UI）；
-#      CI 侧 behavior-intents 早已 continue-on-error，口径对齐。
 #   H3 自证/扩展：`--selftest`（各门坏样本）与 `--all`（端到端 web/冒烟）；保持可单独复跑。
 #
 # 另有两条「插件契约」判据（peek-mode-r1，fast 与 all 都跑）：
@@ -54,9 +49,8 @@ set -uo pipefail
 HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${PI_HUB_SUITE_ROOT:-$(cd "$HUB/.." && pwd)}"
 PROTOCOL_DIR="${PI_HUB_PROTOCOL_REPO:-$HUB/packages/protocol}"
-ANDROID_API="$ROOT/pi-hub-android/app/src/main/java/dev/pi/hub/Api.kt"
-# A4 批次4：旧消费者 C 的并行入口（默认旧 app/ 不变；缺 C 源码按 SKIP 77，不当 PASS）。
-LEGACY_COMPAT_API="$ROOT/pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/Api.kt"
+# android 协议消费面固定扫 legacy-compat，生成表取 protocol-verifier。
+ANDROID_API="$ROOT/pi-hub-android/legacy-compat/src/main/java/dev/pi/hub/Api.kt"
 LEGACY_COMPAT_GEN="$ROOT/pi-hub-android/protocol-verifier/src/main/kotlin/dev/pi/hub/ProtocolGenerated.kt"
 cd "$HUB" || exit 1
 
@@ -78,7 +72,6 @@ esac
 
 FAILS=0
 SKIPS=0
-ADVISORY=0
 TAIL_LINES=10
 
 pass() { echo "[gate] PASS $*"; }
@@ -103,60 +96,23 @@ run_step() {
   esac
 }
 
-# 降级门（H2 ADVISORY）：仍跑并回放尾部；非 0 只记 WARN，不阻断硬门（D12 第一阶段）。
-run_advisory_step() {
-  local name="$1" secs="$2"
-  shift 2
-  local out rc
-  out="$(timeout -k 10 "$secs" "$@" 2>&1)"
-  rc=$?
-  case "$rc" in
-    0) echo "[gate] ADVISORY-PASS $name" ;;
-    77) echo "[gate] ADVISORY-WARN $name（rc=77：环境前提缺失，不阻断硬门）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
-    124 | 137) echo "[gate] ADVISORY-WARN $name（超时 ${secs}s）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
-    *) echo "[gate] ADVISORY-WARN $name（rc=$rc）"; tail_of "$out"; ADVISORY=$((ADVISORY + 1)) ;;
-  esac
-}
-
-# check-protocol 段：android 缺席必须是 SKIP（77），不是 PASS。
-# check-protocol 的 `--strict` 由协议 lane 落盘；在那之前它会「SKIP android 但整体 rc=0」，
-# 所以这里自己再判一次文件在场 —— 两条路径都汇到同一个 77。
+# 协议消费源码和生成表必须同时在场，缺任一项不能算通过。
 step_protocol() {
   local out rc
   out="$(timeout -k 10 300 node "$HUB/scripts/check-protocol.mjs" --root "$ROOT" --strict 2>&1)"
   rc=$?
   case "$rc" in
     0)
-      if [ -f "$ANDROID_API" ]; then
-        pass "protocol（--root $ROOT，含 android 侧）"
+      if [ -f "$ANDROID_API" ] && [ -f "$LEGACY_COMPAT_GEN" ]; then
+        pass "protocol（--root $ROOT，含 legacy-compat 消费面与 protocol-verifier 生成表）"
       else
-        skip "protocol:android（缺 $ANDROID_API；缺源码不许当 PASS）"
+        skip "protocol:android（缺 $ANDROID_API 或 $LEGACY_COMPAT_GEN；缺源码不许当 PASS）"
         tail_of "$out"
       fi
       ;;
     77) skip "protocol:android（rc=77：缺 android 源码）" ;;
     124 | 137) fail "protocol（超时 300s）"; tail_of "$out" ;;
     *) fail "protocol（rc=$rc）"; tail_of "$out" ;;
-  esac
-}
-
-# A4 批次4：C（legacy-compat）真实消费并行门；同样按 --strict，缺源码 77 不当 PASS。
-step_protocol_compat() {
-  local out rc
-  out="$(timeout -k 10 300 node "$HUB/scripts/check-protocol.mjs" --root "$ROOT" --strict --legacy-compat 2>&1)"
-  rc=$?
-  case "$rc" in
-    0)
-      if [ -f "$LEGACY_COMPAT_API" ] && [ -f "$LEGACY_COMPAT_GEN" ]; then
-        pass "protocol-compat（--legacy-compat，含 C 侧与 V 生成表）"
-      else
-        skip "protocol:legacy-compat（缺 $LEGACY_COMPAT_API 或 $LEGACY_COMPAT_GEN；缺源码不许当 PASS）"
-        tail_of "$out"
-      fi
-      ;;
-    77) skip "protocol:legacy-compat（rc=77：缺 C 源码或 V 生成表）" ;;
-    124 | 137) fail "protocol-compat（超时 300s）"; tail_of "$out" ;;
-    *) fail "protocol-compat（rc=$rc）"; tail_of "$out" ;;
   esac
 }
 
@@ -231,9 +187,8 @@ case "$MODE" in
     run_step "decouple:selftest" 900 node "$HUB/scripts/check-decouple.mjs" --selftest
     run_step "compat:selftest" 600 node "$HUB/scripts/check-compat.mjs" --selftest
     run_step "pack-install:selftest" 600 node "$HUB/scripts/check-pack-install.mjs" --selftest
-    # platform-intent-r1：A6 模型层 DOM-free（3 坏 + 1 好）与 B 级门（6 坏 + 2 好）自证
+    # platform-intent-r1：A6 模型层 DOM-free（3 坏 + 1 好）自证
     run_step "web-model-layer:selftest" 300 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
-    run_step "behavior-intents:selftest" 300 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     run_step "platform-boundary:selftest" 300 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     run_step "reuse:selftest" 180 node "$HUB/scripts/check-reuse.mjs" --selftest
     run_step "plugin-boundary:selftest" 240 node "$HUB/scripts/check-plugin-boundary.mjs" --selftest
@@ -251,25 +206,16 @@ case "$MODE" in
     run_step "syntax" 120 node "$HUB/test/check-syntax.mjs"
     step_readme_counts
     step_protocol
-    step_protocol_compat
     run_step "decouple" 180 node "$HUB/scripts/check-decouple.mjs"
     # 解耦兼容矩阵（suite-decouple-ui-i18n-r1 G1 / DEC1）：契约 ↔ protocol 包 ↔ web/android lock+生成物 ↔ server 依赖声明/版本 全部对齐
     run_step "compat" 180 node "$HUB/scripts/check-compat.mjs"
     # 发布形态（同 G1）：npm pack 的 server 包在无兄弟仓目录按 npm 布局安装后 /v1/health 200、静态面明确 404；PI_HUB_WEB_ROOT 指 dist 时静态面 200
     run_step "pack-install" 300 node "$HUB/scripts/check-pack-install.mjs"
-    # 意图抽象（client-intent-r1 L2）：真源 docs/archive/client-intent-r1/INTENT.md ↔ 两端 `intent:I-x` 标记双向核对
-    # + R1 方向/槽位一致 + R2 浮动槽位独占 + R4 折叠落点判据。缺 android 源码是 77（灰），不是 PASS。
-    run_advisory_step "ui-intents" 180 node "$HUB/scripts/check-ui-intents.mjs" --root "$ROOT"
     # A6（platform-intent-r1）：web 模型层 19 文件 DOM-free + Node 无 DOM 导入 model.js；缺 packages/web ⇒ 77
     run_step "web-model-layer" 180 node "$HUB/scripts/check-web-model-layer.mjs" --root "$ROOT"
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     # 桌面宽屏侧栏拖拽宽度（纯宽度钳制 + 静态接线）；只读 packages/web
     run_step "web-sidebar-resize" 120 node "$HUB/test/web-sidebar-resize.mjs"
-    # B 级行为意图（platform-intent-r1）：A11 落点/标记窗口接线 + A12 入口基线棘轮（只减不增，超基线必红）+ A14 渲染层禁同名
-    # 纯函数 + A15 不做格原因/日期与反向标记；A 级冻结表只读不改。原 4 处未抽象（B-5 web/B-6 android/
-    # B-7 android/B-8 web）已抽离 ⇒ 默认运行即 ACCOUNT=0；未抽象标记默认必红（--allow-unabstracted 开关已删）。
-    run_advisory_step "behavior-intents" 180 node "$HUB/scripts/check-behavior-intents.mjs" --root "$ROOT"
-    run_step "behavior-intents:selftest" 180 node "$HUB/scripts/check-behavior-intents.mjs" --selftest
     # A7（platform-intent-r1 / PLAN-IMPL2）：server 侧平台 API 白名单隔离 —— src/**/*.mjs 剥注释后命中
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
     # 必须在 platform-boundary-whitelist-server.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
@@ -277,6 +223,7 @@ case "$MODE" in
     # A7-web（client-audit 03 L-W4..W7 / §4 规则 3）：web 侧平台 API 对称门 —— packages/web/*.js 剥注释后命中
     # navigator./window.matchMedia/ResizeObserver/MutationObserver/serviceWorker/history.* 的文件必须在
     # platform-boundary-whitelist-web.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
+    run_step "platform-boundary-android" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side android --root "$ROOT"
     run_step "platform-boundary-web" 180 node "$HUB/scripts/check-platform-boundary.mjs" --side web --root "$ROOT"
     run_step "platform-boundary:selftest" 180 node "$HUB/scripts/check-platform-boundary.mjs" --selftest
     # client-audit 02 §7 通用防重复门：已收口公共符号全仓定义恰 1 处 + 待收口双写定义白名单（只减不增）+
@@ -544,12 +491,12 @@ if [ "$MODE" = "all" ]; then
 fi
 
 if [ "$FAILS" -gt 0 ]; then
-  echo "[gate] FAIL（mode=$MODE FAIL=$FAILS SKIP=$SKIPS ADVISORY=$ADVISORY）"
+  echo "[gate] FAIL（mode=$MODE FAIL=$FAILS SKIP=$SKIPS）"
   exit 1
 fi
 if [ "$SKIPS" -gt 0 ]; then
-  echo "[gate] SKIP（mode=$MODE FAIL=0 SKIP=$SKIPS ADVISORY=$ADVISORY；环境前提缺失，rc=77 不是通过）"
+  echo "[gate] SKIP（mode=$MODE FAIL=0 SKIP=$SKIPS；环境前提缺失，rc=77 不是通过）"
   exit 77
 fi
-echo "[gate] PASS（mode=$MODE FAIL=0 SKIP=0 ADVISORY=$ADVISORY）"
+echo "[gate] PASS（mode=$MODE FAIL=0 SKIP=0）"
 exit 0

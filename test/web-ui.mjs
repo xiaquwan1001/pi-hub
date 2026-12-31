@@ -3903,7 +3903,7 @@ if (process.argv.includes("--selftest")) {
 function uxR1Checks(src) {
   const results = [];
   const sink = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
-  const { html: h, css: c, runFold, drawer, dialogs, sessions, messages, foldMemory, processGroup, workspaces, modelView, sessionDelete, checkIntents, app: appSrc } = src;
+  const { html: h, css: c, runFold, drawer, dialogs, sessions, messages, foldMemory, processGroup, workspaces, modelView, sessionDelete, app: appSrc } = src;
   const slice = (text, open, close) => {
     const from = text.indexOf(open);
     const to = from < 0 ? -1 : text.indexOf(close, from);
@@ -4042,7 +4042,7 @@ function uxR1Checks(src) {
       && modelView.includes("export function viewportInExpandedProcessMiddle("),
   );
   sink(
-    "B6 只认最后一轮（lastTurnItems 从最后一条 user 切片；lastTurnGroupsOf 只遍历本轮 item.refs.processGroups）",
+    "B6 只认最后一轮（lastTurnItems 从最后一条非 custom_message 的 user 切片；lastTurnGroupsOf 只遍历本轮 item.refs.processGroups）",
     groupsBody.includes("lastTurnItems(items)") && groupsBody.includes("item?.refs?.processGroups")
       && turnBody.includes("for (let i = list.length - 1; i >= 0; i -= 1)")
       && turnBody.includes('if (list[i]?.role === "user" && list[i]?.messageType !== "custom_message")')
@@ -4079,10 +4079,6 @@ function uxR1Checks(src) {
       && messages.includes("foldedAll: foldedAllNow()")
       && appSrc.includes("applyProcessFolded(!processFoldedNow())"),
   );
-  sink(
-    "B11 真源门：check-ui-intents FROZEN_SLOTS I-5 = left×center，且 selftest 保留槽位漂移必红样本",
-    checkIntents.includes('"I-5": "left×center"') && checkIntents.includes('expectCode: "slot-lock"'),
-  );
   return results;
 }
 
@@ -4099,7 +4095,6 @@ const UX_R1_BASE = {
   workspaces: read("web/workspaces.js"),
   modelView: read("web/model-view.js"),
   sessionDelete: read("web/session-delete.js"),
-  checkIntents: read("scripts/check-ui-intents.mjs"),
   app,
 };
 for (const result of uxR1Checks(UX_R1_BASE)) {
@@ -4158,11 +4153,6 @@ if (process.argv.includes("--selftest")) {
       field: "foldMemory",
       needle: "本轮后续新流式块不得自动重开",
       mutate: (text) => text.replace("  if (runCollapsed && !touched) return false;\n", ""),
-    },
-    {
-      field: "checkIntents",
-      needle: "真源门",
-      mutate: (text) => text.replace('"I-5": "left×center"', '"I-5": "bottom×start"'),
     },
   ];
   for (const control of controls) {
@@ -6073,7 +6063,7 @@ if (process.argv.includes("--selftest")) {
 //    + §0 前提 + §7 配对对照，章节 id 顺序固定（quick,s1..s6,pair）；文案可迁 i18n 但结构 id 不动；
 // ② 网页三处入口（登录提示 / 首运行弹窗 / 设置关于）都指向 `/tutorial.html`，CLI `pi-hub web --tutorial` 可达；
 // ③ 安卓 `Tutorial.kt` 场景顺序与网页共有的 4 条（局域网/Tailscale/USB/反代）同序 + 额外「手机热点」，
-//    缺 ① 回环 / ⑥ 换端口（P2 已知差异，登记审计报告；安卓侧断言由 check-ui.sh 由 AND/父会话补）。
+//    缺 ① 回环 / ⑥ 换端口（P2 已知差异，登记审计报告）。
 // 阴性控制见下（--selftest：删章节 id / 打乱 nav 锚点 / 少一处入口 ⇒ 同一份断言必红）。
 const TUTORIAL_IDS = ["quick", "s1", "s2", "s3", "s4", "s5", "s6", "pair"];
 function tutorialStructureChecks(src) {

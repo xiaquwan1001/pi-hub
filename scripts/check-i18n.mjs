@@ -23,8 +23,7 @@
  * `--strict-zero`（suite-decouple-ui-i18n-r1 G2/I18NW1）：硬编码 CJK 必须**严格为 0** ——
  *   任何文件读到 >0（哪怕不超 CJK_BASELINE）或基线里还有人没归零，一律 FAIL；不允许用「棘轮基线非 0」
  *   混过门。与 `--web` 同时给时按更严口径判（退出码 1）。
- * `--all`：当前等价 `--web`（android 键表由 `pi-hub-android/scripts/check-i18n.mjs` 自己判；本脚本
- *   不依赖 android 仓）。
+ * `--all`：当前等价 `--web`。`--shared` 单独核对 Web 与 legacy-compat 的公共键。
  *
  * 退出码：0=全部 PASS / 1=有 FAIL（含 --shared 未登记差异）/ 77=只有 SKIP（android 键表缺席的 --shared 场景）。
  * 用法：node scripts/check-i18n.mjs [--web|--all|--shared|--selftest|--strict-zero]
@@ -696,20 +695,16 @@ async function runSelftest() {
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const strictZero = flag("--strict-zero");
-/** A4 批次4 并行入口：显式 `--legacy-compat` 时 --shared 读 C 的键表；默认仍读旧 app/。 */
-const legacyCompat = flag("--legacy-compat");
-const ANDROID_STRINGS_DIR = legacyCompat
-  ? "legacy-compat/src/main/java/dev/pi/hub"
-  : "app/src/main/java/dev/pi/hub";
+const ANDROID_STRINGS_DIR = "legacy-compat/src/main/java/dev/pi/hub";
 const mode = flag("--selftest") ? "selftest" : flag("--shared") ? "shared" : flag("--web") || flag("--all") ? "web" : "web";
 
 // 仅作为命令行入口执行；被 `test/web-i18n.mjs` 等 import 时只导出纯函数/白名单（不跑门、不 process.exit）。
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
-  // P2-5：未知 flag 不再静默落回 web 门（如 --android 由 android 仓脚本负责，这里必须红）。
-  const KNOWN_FLAGS = new Set(["--web", "--all", "--shared", "--selftest", "--strict-zero", "--legacy-compat"]);
+  // 未知 flag 不得静默落回 web 门。
+  const KNOWN_FLAGS = new Set(["--web", "--all", "--shared", "--selftest", "--strict-zero"]);
   const unknown = argv.filter((a) => !KNOWN_FLAGS.has(a));
   if (unknown.length) {
-    console.error(`FAIL check-i18n: unknown flag(s) ${unknown.join(" ")}（android i18n 请用 pi-hub-android/scripts/check-i18n.mjs）`);
+    console.error(`FAIL check-i18n: unknown flag(s) ${unknown.join(" ")}（跨端键表请用 --shared）`);
     process.exit(2);
   }
   if (mode === "selftest") {

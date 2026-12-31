@@ -3,7 +3,7 @@
 [![CI](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaquwan1001/pi-hub/actions/workflows/ci.yml)
 
 pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内置模块，运行期无 npm 依赖；网页 SPA 在 `packages/web/`，协议契约/夹具/生成器在 `packages/protocol/`），一个会话一个 `pi --mode rpc` 子进程。
-它给网页客户端（`packages/web/`，T7/D10 起为**唯一第一方客户端**）与安卓薄壳（承载 web + L3 平台适配；原生 [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) 过渡期保留）当后端，替代 paseo daemon。
+它给网页客户端（`packages/web/`，T7/D10 起为**唯一第一方客户端**）与[安卓薄壳](https://github.com/xiaquwan1001/pi-hub-android)（承载 web + L3 平台适配）当后端，替代 paseo daemon。
 手机与桌面 TUI **共用同一批会话文件**（`~/.pi/agent/sessions`）：手机上聊的会话在桌面 `pi --resume` 里能看到，反之亦然。
 
 ## 组成（四仓已收薄为两端 + 内置包）
@@ -13,7 +13,7 @@ pi 会话的最小自托管后端：**HTTP + SSE**，纯 JS（Node ≥ 22.19 内
 | [pi-hub](https://github.com/xiaquwan1001/pi-hub)（本仓） | `pi-hub-server` | 服务端 + CLI `pi-hub` |
 | 内嵌 `packages/protocol/`（原独立协议仓已并入） | —（不再是独立 npm 包） | 契约真源 `endpoints.json` + 夹具 + 生成器；旧独立协议仓归档/npm 旧包 deprecate 待人工 |
 | 内嵌 `packages/web/`（原 pi-hub-web 已并入） | —（不再依赖 npm） | 网页 SPA 源码/构建在 `packages/web/`，`packages/web/dist` 随 server 发布；旧仓 [pi-hub-web](https://github.com/xiaquwan1001/pi-hub-web) 只读归档 |
-| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端发布仓：薄壳工程在 `shell/`（D18：复用公开仓，v2+ 发布薄壳；原生实现过渡保留） |
+| [pi-hub-android](https://github.com/xiaquwan1001/pi-hub-android) | —（GitHub Release 签名 APK） | 安卓客户端发布仓：薄壳工程在 `shell/`，其余模块只做协议验证 |
 
 本仓运行期不再声明独立协议 / 网页包依赖（协议与网页均已并入 `packages/`；maintenance-slim-r2 T6 / D5 与 repo-slim-r1 G1），解耦边界与版本矩阵见 [docs/PROTOCOL-COMPAT.md](docs/PROTOCOL-COMPAT.md)。
 
@@ -195,9 +195,9 @@ pi-hub update --notes     # 只看新版改了什么（--since <ver> 只看之�
 | 入口 | 谁用 | 怎么开 | 要点 |
 |---|---|---|---|
 | **M1** 主令牌 Bearer | curl / CI / 桌面脚本 | `pi-hub token` | 兜底根凭据，永远可用，从不要求签名 |
-| **M2** 6 位码配对 + 设备 token | **手机 App（默认）** | `pi-hub start`（默认已打码）或 `pi-hub token --pair` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer` |
+| **M2** 6 位码配对 + 设备 token | 旧版原生应用 | `pi-hub start`（默认已打码）或 `pi-hub token --pair` | 手机自己生成 32 B token，服务端只存 `sha256`；默认只带 `Authorization: Bearer` |
 | **M2-legacy** 设备令牌 + ECDSA 签名 | 旧版 App（保留一个版本） | `pi-hub token --pair --approve <code>` | 私钥在 Android Keystore；默认已不要求签名，`PI_HUB_REQUIRE_SIGNATURE=1` 才强制 |
-| **M3** 网页会话 cookie | 浏览器（本机/手机） | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
+| **M3** 网页会话 cookie | 浏览器和 v2 薄壳 | `POST /v1/web/login` | HttpOnly + SameSite=Strict + CSRF；默认 30 天（`PI_HUB_WEB_TTL_MS`） |
 | **M4** 一次性登录码 | 浏览器、临时设备 | `pi-hub web` | 8 位 Crockford base32、2 min、单次；主机 TTY 生成 |
 
 加分项：**M5** TOTP 二因子（`PI_HUB_TOTP_SECRET` + `pi-hub install --totp`）、**M6** 反向代理可信身份（Tailscale Serve / Cloudflare Access，
@@ -298,7 +298,9 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_ACCESS_LOG` / `PI_HUB_LOG_MAX_BYTES` | off / `0` | 访问日志、`hub.log` 轮转（`hub.log.1`）；`PI_HUB_PAIR_MAX_PENDING`（`32`）限待批准配对表。附件自动 TTL 回收 T5 已冻结关闭（无 env 旋钮） |
 | `PI_HUB_TOKEN`（**只注入子进程**） | 每次 spawn 新生成 | 会话内插件的窄令牌：只放行通用会话窄口 `GET /v1/sessions`（受限只读探活形状，不回会话行）/ `POST /v1/sessions`（建/续会话）与 `POST /v1/sessions/:id/{prompt,abort,lease}`，其它 403 `session_token_forbidden`（含设置/文件/导出/配对/插件/命令）；**不是** hub 的配置项 |
 
-## 设备配对（6 位码，默认）
+## 旧原生客户端设备配对（6 位码）
+
+v2 薄壳使用网页登录，运行 `pi-hub web --no-open` 获取 8 位一次性登录码。以下流程只适用于旧端。
 
 手机不需要抄长期令牌，也不需要私钥/签名：**电脑屏幕上的 6 位码 + 手机自己生成的随机 token** 就完成配对。
 

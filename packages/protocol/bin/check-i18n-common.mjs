@@ -35,10 +35,10 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 if (flag("-h") || flag("--help")) {
-  console.log("用法：node bin/check-i18n-common.mjs --check|--selftest [--web-root <dir>] [--android-root <dir>] [--common-dir <dir>] [--legacy-compat]");
+  console.log("用法：node bin/check-i18n-common.mjs --check|--selftest [--web-root <dir>] [--android-root <dir>] [--common-dir <dir>]");
   process.exit(0);
 }
-const KNOWN = new Set(["--check", "--selftest", "--web-root", "--android-root", "--common-dir", "--legacy-compat"]);
+const KNOWN = new Set(["--check", "--selftest", "--web-root", "--android-root", "--common-dir"]);
 for (let i = 0; i < argv.length; i++) {
   if (!KNOWN.has(argv[i])) {
     console.error(`[check-i18n-common] 未知参数 ${argv[i]}`);
@@ -47,11 +47,7 @@ for (let i = 0; i < argv.length; i++) {
   if (["--web-root", "--android-root", "--common-dir"].includes(argv[i])) i++;
 }
 const SELFTEST = flag("--selftest");
-/** A4 批次4 并行入口：显式 `--legacy-compat` 读 C 的键表；默认仍读旧 app/。 */
-const LEGACY_COMPAT = flag("--legacy-compat");
-const ANDROID_SRC_REL = LEGACY_COMPAT
-  ? ["legacy-compat", "src", "main", "java", "dev", "pi", "hub"]
-  : ["app", "src", "main", "java", "dev", "pi", "hub"];
+const ANDROID_SRC_REL = ["legacy-compat", "src", "main", "java", "dev", "pi", "hub"];
 
 const pickWebRoot = () => {
   const explicit = opt("--web-root", null);
@@ -77,11 +73,7 @@ const pickAndroidRoot = () => {
     path.join(PARENT, "..", "pi-hub-android"),
     path.join(PARENT, "..", "..", "pi-hub-android"),
   ];
-  return (
-    candidates.find((d) => fs.existsSync(path.join(d, ...ANDROID_SRC_REL))) ??
-    candidates.find((d) => fs.existsSync(path.join(d, "app", "src", "main"))) ??
-    candidates[2]
-  );
+  return candidates.find((d) => fs.existsSync(path.join(d, ...ANDROID_SRC_REL))) ?? candidates[2];
 };
 const WEB_ROOT = pickWebRoot();
 const ANDROID_ROOT = pickAndroidRoot();
@@ -324,7 +316,6 @@ async function runSelftest() {
         [
           fileURLToPath(import.meta.url),
           "--check",
-          ...(LEGACY_COMPAT ? ["--legacy-compat"] : []),
           "--web-root",
           path.join(dir, "web"),
           "--android-root",
