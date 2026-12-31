@@ -2619,6 +2619,13 @@ if (SELFTEST) {
     const nAssistant = { role: "assistant" };
     check("turnKeyOf：历史项仍用 entryId；无 key 无 entryId 才退回 idx（老数据兜底）",
       turnKeyOf([hUser, hAssistant], hAssistant) === "h-u0" && turnKeyOf([nUser, nAssistant], nAssistant) === "idx:0");
+    const notice = { role: "user", entryId: "cm-notice", messageType: "custom_message", text: "注入提醒" };
+    const preNotice = { role: "assistant", entryId: "a-pre", blocks: [] };
+    const postNotice = { role: "assistant", entryId: "a-post", blocks: [] };
+    const withNotice = [hUser, preNotice, notice, postNotice];
+    check("turnKeyOf：custom_message 切段，提醒前后 assistant 不共轮（过程组不把后段搬到提醒上方）",
+      turnKeyOf(withNotice, preNotice) === "h-u0" && turnKeyOf(withNotice, postNotice) === "cm-notice",
+      `${turnKeyOf(withNotice, preNotice)} / ${turnKeyOf(withNotice, postNotice)}`);
   }
   const echo = await import("../packages/web/echo.js");
   const a = echo.optimisticUserItem("一"), b = echo.optimisticUserItem("二");

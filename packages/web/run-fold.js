@@ -112,6 +112,7 @@ export function foldCurrentRun() {
   const turn = lastTurnItems(items);
   if (!turn.length) return 0;
   markRunCollapsed(turnKeyOf(items, turn[0]));
+  for (const it of turn) if (it?.role === "user" && it.messageType === "custom_message") markRunCollapsed(turnKeyOf(items, it));
   let folded = 0;
   for (const el of lastTurnGroupsOf(items)) {
     el.dataset.touched = "1";

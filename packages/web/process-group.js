@@ -89,9 +89,14 @@ export function refreshProcessGroupHeader(el, { foldedAll = false } = {}) {
 
 /**
  * 渲染项数组里某一条所属的一**轮**（口径 = 安卓 `buildDisplayItems` 的 `turnKey`）：
- * 往前回到最近的 `user` 条目、往后到下一个 `user` 之前；轮 key = 轮首 user 的身份
+ * 往前回到最近的 `user` 条目（含 `custom_message` 注入条）、往后到下一个 `user` 之前；
+ * 轮 key = 轮首 user 的身份
  * （历史项有 `entryId`；live user 项现在带创建时定死的 `key`（`echo.js#nextLiveUserKey`），
  * 不再退回「下标」—— prepend 更早历史会让下标整体平移、组 key 跟着变（复核 P2-3 登记债））。
+ *
+ * `custom_message` 也是过程组边界：它不是用户提问（分享/用量/回滚仍跳过），但在会话树里是
+ * 真实插入的消息条目，前后 assistant 属于不同请求轮次。若不在此切段，注入提醒之后的工具块会被
+ * 并进提醒之前的轮级过程组、整体搬到提醒上方（自动通知总在 session_handoff 下面的根因）。
  * 组 key 只认「哪一轮 + 轮内序号」，所以正文/工具再怎么增减都不会换 key。
  * @param {Array<any>} items
  * @param {any} item
@@ -103,8 +108,8 @@ export function turnKeyOf(items, item) {
   const index = list.indexOf(item);
   if (index < 0) return "";
   let start = index;
-  while (start > 0 && (list[start]?.role !== "user" || list[start]?.messageType === "custom_message")) start -= 1;
-  const head = list[start]?.role === "user" && list[start]?.messageType !== "custom_message" ? list[start] : null;
+  while (start > 0 && list[start]?.role !== "user") start -= 1;
+  const head = list[start]?.role === "user" ? list[start] : null;
   return String(head?.key ?? head?.entryId ?? `idx:${start}`);
 }
 
@@ -113,9 +118,9 @@ function turnOf(items, item) {
   const index = list.indexOf(item);
   if (index < 0) return { items: [item], key: "" };
   let start = index;
-  while (start > 0 && (list[start]?.role !== "user" || list[start]?.messageType === "custom_message")) start -= 1;
+  while (start > 0 && list[start]?.role !== "user") start -= 1;
   let end = start + 1;
-  while (end < list.length && (list[end]?.role !== "user" || list[end]?.messageType === "custom_message")) end += 1;
+  while (end < list.length && list[end]?.role !== "user") end += 1;
   return { items: list.slice(start, end), key: turnKeyOf(list, item) };
 }
 
@@ -222,7 +227,7 @@ export function placeTurnProcess(item, hooks) {
   const list = items ?? [item];
   let isTailTurn = true;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (list[i]?.role !== "user" || list[i]?.messageType === "custom_message") continue;
+    if (list[i]?.role !== "user") continue;
     isTailTurn = turnKeyOf(list, list[i]) === turn.key;
     break;
   }
