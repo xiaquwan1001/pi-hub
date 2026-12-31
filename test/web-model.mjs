@@ -271,6 +271,7 @@ const stageEndpointDeps = (dir) => {
     "locale-format.js",
     // dual-client-align-r2 w2：model-view.js import model-format.js；markdown.js import model-filelinks.js
     "model-format.js",
+    "model-session-resume.js",
     "model-filelinks.js",
     "model-status.js",
     "workspaces.js",
@@ -572,6 +573,29 @@ check("resume 恰好 12 个汉字不截断", resumeWithTitle(twelveHan) === `tit
 check("resume 超长标题保留 12 个汉字再加省略号", resumeWithTitle(twelveHan + "丙") === `title: ${twelveHan}…\npi --session s-1`);
 check("resume 纯 ASCII 保留 24 个字符", resumeWithTitle("abcdefghijklmnopqrstuvwxyz") === "title: abcdefghijklmnopqrstuvwx…\npi --session s-1");
 check("resume 不拆分组合 emoji 和扩展汉字", resumeWithTitle("一二三四五六七八九十𠀀👩‍💻继续") === "title: 一二三四五六七八九十𠀀👩‍💻…\npi --session s-1");
+
+{
+  const id = "3aa59bb2-f989-423d-9969-fd66996988ac";
+  const command = "pi --session " + id;
+  const subject = "插件会自动…";
+  const index = "title: " + subject + "\n" + command;
+  const nested = "title: title: " + index;
+  const copy = (title) => sessionResumeInfoText({ id, title });
+  check("索引再复制：三层旧标签归一，重复复制不再挤掉标题", copy(nested) === index && copy(copy(index)) === index);
+  check("只有标题行时，复制不再套标签，显示仍保留原文", copy("title: title: " + subject) === index &&
+    copy("title: " + subject) === index && sessionTitleSnippet("title: 主题") === "title: 主题");
+  check("索引再复制：短标题不带入旧命令，空标题不把旧命令当标题", copy(copy("短")) === copy("短") && copy(command) === command);
+  check("索引折成一行后另起一行追问，仍只复制标题和当前命令", ["", " ", "\n", "\r\n"].every((gap) => {
+    const preview = "title: 短" + gap + command + "\n请继续";
+    return copy(preview) === copy("短") && sessionTitle({ preview }) === "短" && sessionTitleFull({ preview }) === "短";
+  }));
+  check("先还原标题再按字素截断，12 字后的省略号不累加", copy(copy(twelveHan + "丙")) === copy(twelveHan + "丙"));
+  check("首条消息引用完整索引，摘要和悬浮标题都只取标题", [nested, nested.replace("\n", "\r\n"), nested + "\n请继续", command + "\ntitle: " + subject]
+    .every((preview) => sessionTitle({ preview }) === subject && sessionTitleFull({ firstUserText: preview }) === subject));
+  check("手动命名、普通正文和无效命令不按索引解包", sessionTitle({ name: "title: 原名", preview: nested }) === "title: 原名" &&
+    sessionTitleSnippet("title: 主题\npi --session abc") === "title: 主题" && sessionTitleFull({}, "讨论 " + index) === "讨论 title: " + subject &&
+    copy("说明 title: 主题") === "title: 说明 title: 主题\n" + command);
+}
 
 // ---------- 底部用量脚注（W1-b：一行，窄屏更短） ----------
 const STATS = {

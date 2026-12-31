@@ -4,6 +4,7 @@
 // 纯叶：不碰 DOM / state，node 可直接 import 单测（test/web-search-hits.mjs）。
 
 import { SHARED } from "./protocol.generated.js";
+import { parseSessionResumeInfo, SESSION_UUID } from "./model-session-resume.js";
 
 /** 服务端契约允许的 scope 白名单（顺序即规范序，与契约 summary 一致）。 */
 export const SEARCH_SCOPES = SHARED.sessionSearch.scopes;
@@ -70,18 +71,13 @@ export function toggleSearchScope(scopes, scope, checked) {
   return normalizeSearchScopes(next);
 }
 
-// type=search 粘贴可能删掉换行。新索引命令在末尾，旧索引命令在开头；只匹配完整索引。
-const SESSION_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const TITLE_FIRST_INDEX = /^title: [^\r\n]+(?:\r?\n)?pi +--session +(\S{36})$/i;
-const COMMAND_FIRST_INDEX = /^pi +--session +(\S{36})(?:[ \r\n]*title: *[^\r\n]*)?$/i;
-
 /** 默认范围下输入 UUID 临时只查 ID；恢复命令明确指定 ID。换词时恢复原范围。 */
 export function advancedSearchInput(raw, scopes, previousScopes = null) {
   const original = previousScopes ?? scopes;
   const text = raw.trim();
-  const command = TITLE_FIRST_INDEX.exec(text) ?? COMMAND_FIRST_INDEX.exec(text);
-  const id = command?.[1] ?? text;
-  if (SESSION_UUID.test(id) && (command || original.join() === DEFAULT_SEARCH_SCOPES.join())) {
+  const command = parseSessionResumeInfo(text);
+  const id = command?.id ?? text;
+  if (command || (SESSION_UUID.test(id) && original.join() === DEFAULT_SEARCH_SCOPES.join())) {
     return { query: id, scopes: ["id"], previousScopes: original };
   }
   return { query: raw, scopes: original, previousScopes: null };

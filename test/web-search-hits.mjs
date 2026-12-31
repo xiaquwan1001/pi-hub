@@ -80,7 +80,7 @@ check(
       mod.advancedSearchInput("正文", input.scopes, input.previousScopes).scopes === defaults;
   }));
   const ordinary = ["see " + id, "pi --session abc", id + "x", "pi --session " + id + " --extra", id + " " + id,
-    "title: " + id, index + " --extra", "see " + index, index + "\ntitle: 重复"];
+    "title: " + id, index + " --extra", "see " + index, index + "\ntitle: 重复", index.replace("\n", " ") + "\n请继续"];
   check("普通正文、错误格式和多 ID 不被截取，非默认范围仍可查 UUID 引用",
     ordinary.every((raw) => mod.advancedSearchInput(raw, defaults).query === raw &&
       mod.advancedSearchInput(raw, defaults).scopes === defaults) &&

@@ -4,6 +4,7 @@
 "use strict";
 
 import { t } from "./i18n.js";
+import { sessionIndexPreview } from "./model-session-resume.js";
 import { formatCost, formatDecimal, formatPercent } from "./locale-format.js";
 
 /** 毫秒 → 人读时长（`320ms` / `2.4s` / `1m05s`），历史回放与流式同一套口径。 */
@@ -56,11 +57,15 @@ export const SESSION_TITLE_SNIPPET_MAX = 16;
 /** 插件的 `【pi:<source>[:<kind>]】` 注入标签（handoff kickoff 等）；标题取用户侧正文，不展示标签。 */
 const LEADING_NOTIFY_TAG_RE = /^\s*【pi:[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?】\s*/;
 
+function previewTitleLine(raw) {
+  const line = sessionIndexPreview(raw).split(/[\r\n]/, 1)[0];
+  const body = line.replace(LEADING_NOTIFY_TAG_RE, "").trim() || line;
+  return body.replace(/\s+/g, " ").trim();
+}
+
 /** 首次用户侧发言 → 顶栏标题摘要：首行、压空白、去插件标签、超长截断加省略号。 */
 export function sessionTitleSnippet(raw, maxChars = SESSION_TITLE_SNIPPET_MAX) {
-  const line = String(raw ?? "").replace(/\r\n?/g, "\n").split("\n").map((s) => s.trim()).find(Boolean) ?? "";
-  const body = line.replace(LEADING_NOTIFY_TAG_RE, "").trim() || line;
-  const text = body.replace(/\s+/g, " ").trim();
+  const text = previewTitleLine(raw);
   if (!text) return "";
   const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : SESSION_TITLE_SNIPPET_MAX;
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
@@ -81,9 +86,8 @@ export function sessionTitleFull(session, firstUserText = "") {
   const name = String(session?.name ?? "").trim();
   if (name) return name;
   for (const raw of [session?.preview, session?.firstUserText, firstUserText]) {
-    const line = String(raw ?? "").replace(/\r\n?/g, "\n").split("\n").map((s) => s.trim()).find(Boolean) ?? "";
-    const body = line.replace(LEADING_NOTIFY_TAG_RE, "").trim() || line;
-    if (body) return body.replace(/\s+/g, " ").trim();
+    const line = previewTitleLine(raw);
+    if (line) return line;
   }
   return "";
 }
@@ -106,7 +110,7 @@ export function sessionTitle(session, firstUserText = "") {
 const SESSION_INDEX_TITLE_WIDTH = 12 * 2;
 
 function sessionIndexTitle(raw) {
-  const title = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const title = sessionIndexPreview(raw, { forCopy: true }).replace(/\s+/g, " ").trim();
   let remaining = SESSION_INDEX_TITLE_WIDTH;
   for (const { segment, index } of new Intl.Segmenter().segment(title)) {
     remaining -= /^[\x00-\x7f]$/.test(segment) ? 1 : 2;

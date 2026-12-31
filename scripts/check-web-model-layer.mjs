@@ -56,6 +56,7 @@ function resolveWebDir(root) {
 export const MODEL_LAYER_FILES = [
   "model.js",
   "model-format.js",
+  "model-session-resume.js",
   "model-select.js",
   "model-blocks.js",
   "model-view.js",

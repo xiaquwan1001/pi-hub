@@ -32,6 +32,7 @@ import {
 import { groupHasOlderSessions, groupOlderLabel, groupPageOf, SESSION_EXPAND_STEP, sessionPreview } from "./model-view.js";
 import { normalizePreviewHours, normalizePreviewLimit, SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { observeResize } from "./platform-observe.js";
+import { sessionIndexPreview } from "./model-session-resume.js";
 import { decorateSessionRow } from "./selection-view.js";
 import { pinnedFirst } from "./pins.js";
 import { ALL_GROUP_TAB, effectiveGroupTab, workspaceInGroupTab } from "./workspace-groups.js";
@@ -101,7 +102,7 @@ export function formatTime(iso) {
  * 标签当标题读不出任何信息，取标签后面的目标行（`# <goal>`）；手敲消息原样。
  */
 function rowTitle(row) {
-  const raw = String(row?.name || row?.preview || "").trim();
+  const raw = String(row?.name || "").trim() || sessionIndexPreview(row?.preview);
   if (!raw) return shortSessionId(row?.id);
   const tag = notifyTagOf(raw);
   return ((tag ? tag.body : raw).split("\n")[0] || raw).trim();
