@@ -42,6 +42,12 @@ export function shellDisplayTitle(text) {
   return shellUiActive() && text === "pi hub" ? "Pi" : text;
 }
 
+/** 系统深浅色：有桥返回 "dark"/"light"；无桥/老壳/异常返回 null（回退浏览器 prefers-color-scheme）。 */
+export function shellSystemTheme() {
+  const value = invoke("systemTheme", []);
+  return value === "dark" || value === "light" ? value : null;
+}
+
 /** 桥是否提供某个方法（`typeof` 能力探测；缺方法 = 老壳/浏览器，调用方走原路径）。 */
 export function shellHasMethod(name) {
   const native = bridge();

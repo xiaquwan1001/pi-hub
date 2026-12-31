@@ -50,6 +50,7 @@ import {
   THEME_CHOICES,
   updateBannerView,
 } from "./model.js";
+import { shellSystemTheme } from "./platform-shell.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -66,7 +67,14 @@ export { loadThinking } from "./session-apply.js";
 
 export function applyTheme() {
   const mode = normalizeTheme(store(STORE_KEYS.theme));
-  document.documentElement.dataset.theme = mode;
+  // 薄壳内 auto 以原生系统主题为准（旧 WebView 的 prefers-color-scheme 可能不跟随系统 uiMode）；
+  // 浏览器直连无桥返回 null，继续用 data-theme="auto" + CSS prefers-color-scheme。
+  const native = mode === "auto" ? shellSystemTheme() : null;
+  document.documentElement.dataset.theme = native ?? mode;
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pihub:system-theme", () => applyTheme());
 }
 
 export function applyFontScale() {

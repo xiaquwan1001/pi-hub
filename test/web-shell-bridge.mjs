@@ -79,6 +79,7 @@ function makeNative(overrides = {}) {
     "platformTag",
     "sdkInt",
     "languageTags",
+    "systemTheme",
     "secretRead",
     "secretWrite",
     "tlsPins",
@@ -126,11 +127,13 @@ check(
     shell.shellShareFile("a.png", "image/png", "AAAA") === false &&
     shell.shellSetSecureScreen(true) === false &&
     shell.shellTakePendingShare() === null &&
+    shell.shellSystemTheme() === null &&
     typeof shell.shellBindIncomingShare(() => {}) === "function",
 );
 
 const native = makeNative({
   secretRead: (key) => (key === "pihub.h.authed" ? "1" : ""),
+  systemTheme: () => "dark",
   tlsPins: () => "sha256/AAAA",
   shareMarkdown: () => true,
   shareFile: () => true,
@@ -151,7 +154,8 @@ check(
     shell.shellShareText("t", "title") === true &&
     shell.shellShareMarkdown("a.md", "# a") === true &&
     shell.shellShareFile("a.png", "image/png", "AAAA") === true &&
-    shell.shellSetSecureScreen(true) === true,
+    shell.shellSetSecureScreen(true) === true &&
+    shell.shellSystemTheme() === "dark",
 );
 check(
   "桥调用参数原样透传（含 setSecureScreen 布尔）",
@@ -706,10 +710,12 @@ check(
     const mainSrc = fs.readFileSync(mainPath, "utf8");
     const jsInterfaceCount = [...bridgeSrc.matchAll(/@JavascriptInterface\s+(?:public\s+)?fun\s+\w+/g)].length;
     check(
-      "E-T7-2 ShellBridge.speak done 回调 → evaluateJavascript 调 _onSpeakDone；@JavascriptInterface 仍 16（S1 不变）",
+      "E-T7-2 ShellBridge.speak done 回调 → evaluateJavascript 调 _onSpeakDone；系统主题同步桥与 @JavascriptInterface 计数（S1/L3 清单 17）",
       /activity\.tts\.speak\(text\)\s*\{\s*activity\.runOnUiThread\s*\{\s*activity\.notifySpeakDone\(\)/.test(bridgeSrc) &&
         mainSrc.includes("_onSpeakDone") &&
-        jsInterfaceCount === 16,
+        bridgeSrc.includes("fun systemTheme()") &&
+        mainSrc.includes("pihub:system-theme") &&
+        jsInterfaceCount === 17,
       `jsInterface=${jsInterfaceCount}`,
     );
   } else {
