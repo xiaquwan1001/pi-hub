@@ -563,7 +563,9 @@ export function renderDrawer() {
       // 会话行状态只由副行文字徽标（生成中/待唤醒/不活跃）与未读加粗表达。
       const body = document.createElement("div");
       body.className = "session-body";
-      const name = document.createElement("div");
+      // 原生按键激活冒泡给 onSessionListClick；血缘、复制和菜单仍是独立按钮。
+      const name = document.createElement("button");
+      name.type = "button";
       name.className = "name";
       if (searching) appendHighlightedText(name, rowTitle(row), needle); else name.textContent = rowTitle(row);
       const line = document.createElement("div");
