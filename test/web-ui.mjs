@@ -2476,8 +2476,9 @@ function wgChecks({ html, css, app }) {
     app.includes('$("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")))'),
   );
   check(
-    "live-slot 数字仍来自 /v1/settings（applyLiveLimit 只落活跃数，上限进 title/设置）",
+    "live-slot 上限和已用槽位来自 /v1/settings；薄壳有快照时按活跃清单计数",
     (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
+      app.includes("const count = shell ? state.liveSessions?.length ?? used : used;") &&
       /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = shell \? slotView\.text : String\(count\)/.test(app),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
@@ -2604,7 +2605,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       field: "app",
-      needle: "数字仍来自 /v1/settings",
+      needle: "上限和已用槽位来自 /v1/settings",
       mutate: (text) =>
         text.replace(
           'const view = await api(endpointPath("settings-get"));',

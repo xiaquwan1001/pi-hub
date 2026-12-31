@@ -259,6 +259,7 @@ async function logout() {
   state.sessionId = null; state.csrf = null; clearPairedDevice(); net.markAuthed(false); // 退出同时清 Keystore 设备令牌/登录标记
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
+  state.liveSessions = null; state.liveSlotLimit = null;
   $("session-actions").hidden = true; $("live-slot").hidden = true;
   panels.clearAgentBadge();
   showLogin();
@@ -358,6 +359,7 @@ function linkModules() {
     clearAgentBadge: panels.clearAgentBadge,
     loadThinking: panels.loadThinking,
     refreshLiveSettings: panels.refreshLiveSettings,
+    renderLiveSlot: panels.renderLiveSlot,
     refreshSubagents: panels.refreshSubagents,
     newSessionIn: actions.newSessionIn,
     setNewSessionOpen: actions.setNewSessionOpen,

@@ -260,6 +260,7 @@ async function makeHarness(webRoot) {
     switchDraft: composer.switchDraft,
     loadThinking: asyncNoop,
     refreshLiveSettings: noop,
+    renderLiveSlot: noop,
     newSessionIn: noop,
     setNewSessionOpen: noop,
     closeDrawer: noop,

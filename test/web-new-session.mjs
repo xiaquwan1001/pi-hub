@@ -311,6 +311,12 @@ const SELFTEST_PATCHES = [
     why: "SHELL 欢迎页不拉活跃数，必须先打开会话才显示",
   },
   {
+    file: "app.js",
+    from: "    renderLiveSlot: panels.renderLiveSlot,",
+    to: "    renderLiveSlot: () => {},",
+    why: "SHELL 只在取设置时绘制徽标，不跟随活跃清单变化",
+  },
+  {
     file: "shell-welcome.js",
     from: 'cwdChip.addEventListener("click",',
     to: 'cwdChip.addEventListener("pointerdown",',
@@ -834,6 +840,37 @@ async function checkWelcomeSlot(p, shell) {
   `));
   line(shell ? "[SHELL] 欢迎抽屉首次显示活跃数和上限" : "[WEB] 欢迎抽屉仍不请求或显示活跃数",
     view.welcome && (shell ? view.gets === 1 && view.visible && view.text === "0/7" : !view.gets && !view.visible), JSON.stringify(view));
+  if (!shell) return;
+  // 首屏检查后再模拟上限与 live 帧。夹具的 Hub 没有活进程，显式刷新应收敛到 0。
+  const live = await p.call(async ({ id, cwd }) => {
+    const { applyLiveStreamFrame: push, refreshSessionList } = await import("/sessions.js");
+    const { applyLiveLimit } = await import("/panels.js");
+    const slot = document.getElementById("live-slot");
+    const read = () => {
+      const text = slot.textContent;
+      return !slot.hidden && slot.title.includes(text) && slot.getAttribute("aria-label")?.includes(text)
+        && slot.classList.contains("full") === (text === "1/1") ? text : "inconsistent";
+    };
+    const settings = { effective: { value: 1, source: "env" }, live: { count: 0 } };
+    const row = { type: "session_live", id, cwd, live: true, status: "idle" };
+    applyLiveLimit(settings);
+    push(row);
+    push(row);
+    const opened = read();
+    applyLiveLimit(settings); // 在途设置旧响应不得覆盖刚刚收到的增量
+    const afterSettings = read();
+    push({ ...row, live: false });
+    const closed = read();
+    push({ type: "live_sessions", sessions: [row, row] });
+    const reconnected = read();
+    await refreshSessionList();
+    const refreshed = read();
+    const gets = performance.getEntriesByName(new URL("/v1/settings", location.href).href).length;
+    return JSON.stringify({ opened, afterSettings, closed, reconnected, refreshed, gets });
+  }, { id: SID_A1, cwd: WS_A });
+  line("[SHELL] 欢迎抽屉计数跟随增量、重连与刷新，不按帧取设置",
+    live.opened === "1/1" && live.afterSettings === "1/1" && live.closed === "0/1" &&
+      live.reconnected === "1/1" && live.refreshed === "0/1" && live.gets === view.gets, JSON.stringify(live));
 }
 /** 每段探针用干净页面：同一份夹具（已知 cwd 的会话 + POST 桩 + 点击记录器）。 */
 async function probePage(width, shell = false) {
@@ -1385,7 +1422,7 @@ console.log(
   ].join("\n"),
 );
 
-/** 阴性控制：注入的五组旧形状，每一组都必须至少翻红一条判据。 */
+/** 阴性控制：注入的旧形状每组都必须至少翻红一条判据。 */
 const GROUP_OF = {
   h1: /^\[H1/,
   h2: /^\[H2\].*renderDrawer|^\[H2\] 真抽屉/,
@@ -1404,6 +1441,7 @@ if (SELFTEST) {
     ["H3 遮罩/抽屉让位", h3Red],
     ["L 惰性新建（点 ＋ 不 POST）", lazyRed],
     ["SHELL 欢迎抽屉计数", red(/^\[SHELL\] 欢迎抽屉首次显示活跃数/)],
+    ["SHELL 活跃计数同步", red(/^\[SHELL\] 欢迎抽屉计数跟随增量/)],
     ["SHELL 目录按钮短按", red(/^\[SHELL\] 按下不提前开窗：\.welcome-cwd-chip/)],
   ];
   let missed = 0;
@@ -1414,7 +1452,7 @@ if (SELFTEST) {
   console.log(
     missed
       ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
-      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL 六组各自翻红 ⇒ 断言不恒绿）`,
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL ${groups.length} 组各自翻红 ⇒ 断言不恒绿）`,
   );
   process.exit(missed ? 1 : 0);
 }
