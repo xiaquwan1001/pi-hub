@@ -69,6 +69,7 @@ export const MODEL_LAYER_FILES = [
   "locale-format.js",
   "markdown.js",
   "session-entries.js",
+  "model-session-tree.js",
   "compose.js",
   // platform-intent-r1 B-5/B-8：附件点击分派与桌面快捷键匹配的命名纯函数（渲染层只调用）。
   "model-attachments.js",

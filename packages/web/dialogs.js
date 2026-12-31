@@ -21,7 +21,8 @@ import { REWIND_BUSY_HINT } from "./rewind-pending.js";
 import { cancelInlineEdit, startInlineEdit } from "./inline-edit.js";
 import { bindMsgContextMenu, linkMsgMenu } from "./msg-menu.js";
 // rewind-any-point-r1（N6）：任意点位回退弹层 + 直达二次确认（走既有 rewindSessionAt → /tree，不 /fork）。
-import { confirmRewindEntry } from "./rewind-picker.js";
+import { commitRewind, confirmRewindEntry } from "./rewind-picker.js";
+import { bindSessionTree } from "./session-tree.js";
 import { bindSelectTextModal, openSelectTextModal } from "./select-text.js";
 // T7 切换前置：朗读优先走薄壳 TTS 桥（`speak/stopSpeak`），无桥保持 `window.speechSynthesis`；分享 markdown 走分享桥。
 import { shellHasMethod, shellOnSpeakDone, shellSpeak, shellStopSpeak } from "./platform-shell.js";
@@ -695,4 +696,5 @@ export function bindDialogs() {
   // D11（dispatch-r14 W-MULTI）：多选工具条按钮 + 分享预览面板 + 轮次多选单击捕获（app.js 的 wire 不改）
   bindSelection();
   bindSelectTextModal();
+  bindSessionTree(commitRewind);
 }

@@ -14,6 +14,7 @@ import { nextLiveUserKey, planUserEcho } from "./echo.js";
 import { applyUiNotify, handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
 import { applySessionDeleted } from "./session-delete.js";
 import { bindCwdPicker } from "./cwd-picker.js";
+import { closeSessionTree } from "./session-tree.js";
 import { endpointPath } from "./protocol-path.js";
 import { resetNegotiationState } from "./protocol-client.js";
 import { t, tError } from "./i18n.js";
@@ -210,7 +211,7 @@ export function handleEvent(ev) {
   }
 }
 export function showLogin(message) {
-  $("boot")?.remove(); $("app").hidden = true;
+  closeSessionTree(); $("boot")?.remove(); $("app").hidden = true;
   // 更新横幅现在是 `<body>` 直接子节点（不再继承 `#app` 的 hidden）：退出登录时得自己收起来，
   // 否则登录页上方会挂着一条「有新版本」提示
   $("update-banner").hidden = true;
@@ -367,8 +368,7 @@ function linkModules() {
     openGroupManageDialog: dialogs.openGroupManageDialog, openAddWorkspacesDialog: dialogs.openAddWorkspacesDialog,
   });
   drawer.link({
-    openSession: sessions.openSession,
-    newSessionIn: actions.newSessionIn,
+    openSession: sessions.openSession, newSessionIn: actions.newSessionIn,
     toggleGroupMenu: dialogs.toggleGroupMenu,
     toggleSessionMenu: dialogs.toggleSessionMenu,
     toggleSessionSelection: dialogs.toggleSessionSelection, cleanPlaceholders: sessions.cleanupPlaceholderReferences,

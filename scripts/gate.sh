@@ -336,6 +336,8 @@ case "$MODE" in
     # 弹层生命周期 + History 返回键语义（client-audit 02 R3/R4、03 W1-W4）：14 弹层单入口接线 + Esc/popstate 行为 + 阴控
     run_step "web-modal-history" 180 node "$HUB/test/web-modal-history.mjs"
     run_step "web-modal-history:selftest" 240 node "$HUB/test/web-modal-history.mjs" --selftest
+    # 会话树、同会话回退及草稿保护（假 DOM / fetch）
+    run_step "web-rewind" 120 node "$HUB/test/web-rewind.mjs"
     # 内容编辑草稿 P0（client-audit draft-semantics-p0）：message-edit/rewind-edit 跨刷新/跨会话恢复 + 独立 20 条配额 + 阴控
     run_step "web-draft-edits" 180 node "$HUB/test/web-draft-edits.mjs"
     run_step "web-draft-edits:selftest" 240 node "$HUB/test/web-draft-edits.mjs" --selftest
@@ -521,7 +523,6 @@ if [ "$MODE" = "all" ]; then
   # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
   run_step "web-render" 300 node "$HUB/test/web-render.mjs"
   # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
-  run_step "web-rewind" 120 node "$HUB/test/web-rewind.mjs"
   run_step "web-drafts" 300 node "$HUB/test/web-drafts.mjs"
   run_step "web-drafts:selftest" 300 node "$HUB/test/web-drafts.mjs" --selftest
   # 新建会话「按一次没反应/必须按两次」（dispatch-r3 WN2）：真 Firefox + 真抽屉，缺 Firefox ⇒ 77

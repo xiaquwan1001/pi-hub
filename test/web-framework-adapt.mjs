@@ -204,13 +204,13 @@ function staticChecks(src) {
       escCloses.every((call) => escRegion.indexOf(call) >= 0) &&
       escRegion.indexOf("closePiConfigPanel()") < escRegion.indexOf("closeSettings()"),
   );
-  const migratedDialogs = ["usage-stats", "pi-config-panel", "share-preview"];
+  const migratedDialogs = ["usage-stats", "pi-config-panel", "share-preview", "session-tree"];
   const migratedOk = migratedDialogs.every((id) =>
     new RegExp(`<dialog id="${id}" class="modal" aria-labelledby="${id === "pi-config-panel" ? "pi-config" : id}-title">`).test(src.html),
   );
   const dialogTags = src.html.match(/<dialog\b/g) ?? [];
   add(
-    "W-1 原生 <dialog> 渐进迁移：3 个低风险弹层为 <dialog class=modal aria-labelledby>（closed=无 open）；settings 等仍为 section.modal role/aria-modal/hidden（不整体改语义）",
+    "W-1 原生 <dialog> 渐进迁移：4 个弹层为 <dialog class=modal aria-labelledby>（closed=无 open）；settings 等仍为 section.modal role/aria-modal/hidden（不整体改语义）",
     migratedOk &&
       dialogTags.length === migratedDialogs.length &&
       /<section id="settings" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>/.test(src.html) &&

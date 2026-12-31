@@ -990,7 +990,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
 {
   const modelSrc = readModelLayer();
   // 会话操作直达条：只剩**本会话级**的 2 个键 + 槽位徽标（WT 起分叉/回滚在每轮末尾，导出/分享在 ⋯）
-  check("会话操作条只留本会话级用量键（压缩移入 ⋯ 单入口）", html.includes('id="act-usage"') && !html.includes('id="act-compact"'));
+  check("会话操作条保留用量和会话树（压缩移入 ⋯ 单入口）", html.includes('id="act-tree"') && html.includes('id="act-usage"') && !html.includes('id="act-compact"'));
   check("用量键接线 + ⋯ 压缩入口点击 confirmDialog 二次确认后才 compact", app.includes('$("act-usage").addEventListener') && app.includes('$("btn-compact").addEventListener') && /confirmDialog\(\{[\s\S]{0,160}?actions\.compactConfirm/.test(app) && /if \(!ok\) return;\s*\n\s*await compactSession\(\);/.test(app));
   check("操作条默认 hidden、开会话后显示（B-10 sessionActionIds 项表驱动）", /<div id="session-actions" class="session-actions"[^>]*hidden/.test(html) && (/\$\("session-actions"\)\.hidden = false/.test(app) || /\$\("session-actions"\)\.hidden = sessionActionIds\(Boolean\(id\)\)\.length === 0/.test(app)));
   // 每轮末尾操作行
@@ -1240,7 +1240,7 @@ if (process.argv.includes("--selftest")) {
   check("当前会话按「真删成功」判定（409 持锁不踢人）", app.includes("const deletedIds = new Set();") && app.includes("Boolean(state.sessionId) && deletedIds.has(state.sessionId)") && !app.includes("ids.includes(state.sessionId)"));
   check("部分失败提示写明「工作区入口未移除、目录/其它文件未动」", app.includes('t("dialogs.deletedSomeFailed", { done, failed })') && ZH["dialogs.deletedSomeFailed"] === "已删除 {done} 个会话，{failed} 个失败（可能被其它进程持锁；工作区入口未移除，工作区目录及其中的其它文件未动）");
   check("「未分类」组不显示删除项（没有真实 cwd）", app.includes('$("btn-group-delete").hidden = !groupMenuCwd'));
-  check("直达条只留会话级用量键（压缩在 ⋯；分叉/回滚只在每轮末尾）", html.includes('id="act-usage"') && !/id="act-(compact|fork|rewind|export|share)"/.test(html));
+  check("直达条只留用量与会话树（压缩在 ⋯；分叉/回滚只在每轮末尾）", html.includes('id="act-tree"') && html.includes('id="act-usage"') && !/id="act-(compact|fork|rewind|export|share)"/.test(html));
   check("活跃清单/子代理面板接入统一锚定定位器（外部点击可关）", app.includes('[$("menu"), $("group-menu"), $("session-menu"), $("live-menu"), $("agent-panel")]'));
 }
 
@@ -1824,7 +1824,7 @@ if (process.argv.includes("--selftest")) {
       read("web/rewind-entry.js").includes("attachRewind,") &&
       read("web/rewind-points.js").includes("return streaming && !attachRewind ? { ...base, needsAbort: true } : base;") &&
       read("web/rewind-picker.js").includes("await abortRunAndWait({ id: sessionId })") &&
-      read("web/rewind-picker.js").includes("fillEditor: true") &&
+      read("web/rewind-picker.js").includes("fillEditor = true") &&
       (read("web/inline-edit.js").match(/attachRewind: state\.attachRewind === true/g) ?? []).length >= 2 &&
       read("web/dialogs.js").includes("if (state.streaming === true && state.attachRewind !== true) {"));
   check("applyPeek 幂等：已有流不再起第二条（两路 SSE 会让 seq 去重见双源）", peekFn.includes("if (!state.stream) connectStream();") && !/if \(peek\?\.live\) connectStream\(\);/.test(peekFn));
@@ -1897,8 +1897,8 @@ function wtChecks({ html, css, actions, messages }) {
 
   // ① 顶栏会话条：只剩本会话级两键；分叉/回滚/导出/分享都不再常驻
   check(
-    "顶栏会话条只剩本会话级用量键（压缩移入 ⋯ 单入口）",
-    barIds.length === 1 && barIds[0] === "act-usage" && !barHtml.includes("act-compact"),
+    "顶栏会话条只剩本会话级用量键和会话树（压缩移入 ⋯ 单入口）",
+    barIds.join(",") === "act-usage,act-tree" && !barHtml.includes("act-compact"),
     `bar=[${barIds.join(",")}]`,
   );
   check(
@@ -3921,6 +3921,7 @@ function uxR1Checks(src) {
   const openSessionBody = slice(sessions, "export async function openSession(", "// ---------- 抽屉搜索");
   const foldRunBody = slice(runFold, "export function foldCurrentRun()", "export function bindRunFold()");
   const refreshBody = slice(runFold, "export function refreshRunFoldRow()", "export function positionRunFoldRow()");
+  const turnBody = slice(modelView, "export function lastTurnItems(", "export function viewportInExpandedProcessMiddle(");
   const groupsBody = slice(runFold, "export function lastTurnGroupsOf(", "export function refreshRunFoldRow()");
   const posBody = slice(runFold, "export function positionRunFoldRow()", "export function foldCurrentRun()");
 
@@ -4042,9 +4043,9 @@ function uxR1Checks(src) {
   sink(
     "B6 只认最后一轮（lastTurnItems 从最后一条 user 切片；lastTurnGroupsOf 只遍历本轮 item.refs.processGroups）",
     groupsBody.includes("lastTurnItems(items)") && groupsBody.includes("item?.refs?.processGroups")
-      && modelView.includes("for (let i = list.length - 1; i >= 0; i -= 1)")
-      && modelView.includes('if (list[i]?.role === "user")')
-      && modelView.includes("return list.slice(start);"),
+      && turnBody.includes("for (let i = list.length - 1; i >= 0; i -= 1)")
+      && turnBody.includes('if (list[i]?.role === "user" && list[i]?.messageType !== "custom_message")')
+      && turnBody.includes("return list.slice(start);"),
   );
   sink(
     "B7 点击原子折叠当前轮全部过程组：标记本轮 + touched + rememberFold + setDetailsOpen(false) + 补偿通道 + 刷新",
@@ -7395,7 +7396,7 @@ function n6UiChecks(src) {
     add(
       "N6 回退确认走 /tree：rewind-picker.js confirmDialog 确认后调 rewindSessionAt（不 /fork）；actions 发 `/tree <entryId>` + 刷新历史",
       /import \{[^}]*rewindSessionAt[^}]*\} from "\.\/actions\.js"/.test(src.picker) &&
-        /rewindSessionAt\(\{ id: sessionId, entryId: anchor, fillEditor: true \}\)/.test(src.picker) &&
+        src.picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor, canSubmit: allowed })") &&
         src.picker.includes("confirmDialog({") &&
         src.picker.includes(".then(async (ok) =>") &&
         !/\/fork/.test(n6StripComments(src.picker)) &&
@@ -7442,7 +7443,7 @@ function n6UiChecks(src) {
     src.platformShell.includes("export function shellMobileActive()") &&
       src.platformShell.includes('classList?.contains("pihub-shell")') &&
       src.msgMenu.includes('from "./platform-shell.js"') &&
-      src.msgMenu.includes("shellMobileActive()") &&
+      src.msgMenu.includes("if (shellMobileActive() && !customNotice) {") &&
       src.msgMenu.includes('{ act: "selectText", label: t("dialogs.selectText") }') &&
       src.dialogs.includes('if (act === "selectText") {') &&
       src.dialogs.includes("openSelectTextModal(item?.text ?? \"\")") &&
@@ -7533,7 +7534,7 @@ if (process.argv.includes("--selftest")) {
     { field: "dialogs", label: "删 rewindHere 直达接线", needle: "mobile-menu-r1 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
     { field: "msgMenu", label: "menu 去掉 rewindHere 插入", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
     { field: "msgMenu", label: "旧 selectTurn 回归", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('{ act: "share", label: t("dialogs.share") },', '{ act: "share", label: t("dialogs.share") }, { act: "selectTurn", label: t("dialogs.selectTurn") },') },
-    { field: "msgMenu", label: "选择文本不看薄壳（浏览器也出）", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace("if (shellMobileActive()) {", "if (true) {") },
+    { field: "msgMenu", label: "选择文本不看薄壳（浏览器也出）", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace("if (shellMobileActive() && !customNotice) {", "if (!customNotice) {") },
     { field: "selectText", label: "选择文本弹窗渲染 HTML 而非原始 md textContent", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('body.textContent = String(text ?? "");', 'body.innerHTML = String(text ?? "");') },
     { field: "entry", label: "user 不显示回退到此处（旧 rewindHereMenuTarget 排除 user）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('kind === REWIND_KINDS.USER || ', '') },
     { field: "msgMenu", label: "fork 只给 assistant（user 无复制为新分支）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('canFork: item.role === "assistant" || item.role === "user",', 'canFork: item.role === "assistant",') },

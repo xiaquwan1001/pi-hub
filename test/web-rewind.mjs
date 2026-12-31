@@ -1442,7 +1442,7 @@ function rewindEntryChecks(h) {
       picker.includes("rewindLandingOfKind(itemKind)") &&
       picker.includes("const resolvedLanding = landing === REWIND_LANDING.BEFORE || landing === REWIND_LANDING.AT ? landing : rewindLandingOfKind(itemKind);") &&
       picker.includes("confirmDialog({") && !picker.includes("openRewindPicker") &&
-      picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor: true })"),
+      picker.includes("fillEditor = true") && picker.includes("rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor, canSubmit: allowed })"),
   );
   check(
     "RE-static：messages.js 系统通知/custom_message 渲染为注入条（用 rewind.pickerKindCustomMessage 键，custom 键留给自定义条目）",
@@ -1453,6 +1453,136 @@ function rewindEntryChecks(h) {
     blocks.includes('m?.role === "user" || m?.role === "custom"') && blocks.includes('messageType: custom ? "custom_message" : undefined') &&
       !blocks.includes("customMessageText"),
   );
+}
+
+// 会话树：同现有回退假 DOM / fetch，共用真实菜单接线、提交、历史刷新和草稿判据。
+async function treeChecks(h) {
+  const { buildSessionTree, sessionTreeRows, sessionTreeTarget } = await import(path.join(h.webRoot, "model-session-tree.js"));
+  const { closeTopModal, isModalOpen } = await import(path.join(h.webRoot, "modal-focus.js"));
+  const { t } = await import(path.join(h.webRoot, "i18n.js"));
+  const msg = (id, parentId, role, content, fields) => ({ type: "message", id, parentId, message: { role, content, ...fields } });
+  const entries = [
+    msg("start", null, "user", "Start"), msg("base", "start", "assistant", "Shared"),
+    msg("a", "base", "user", "Try A"), msg("ac", "a", "assistant", [{ type: "toolCall", id: "x", name: "read" }]),
+    msg("ar", "ac", "toolResult", "file", { toolName: "read", toolCallId: "x" }),
+    msg("aa", "ar", "assistant", [{ type: "thinking", thinking: "not in preview" }, { type: "text", text: "Plan A" }]),
+    msg("b", "base", "user", "Try B"), msg("bb", "b", "assistant", "Plan B"),
+    { type: "label", targetId: "aa", label: "Bookmark", id: "lab", parentId: "aa" },
+    { type: "custom_message", id: "cc", parentId: "ac", content: "Another path", display: true },
+  ];
+  let leafId = "bb";
+  const tree = buildSessionTree({ entries, leafId });
+  const rows = sessionTreeRows(tree);
+  const find = (id) => rows.find((r) => r.id === id);
+  const all = sessionTreeRows(tree, { mode: "all" });
+  check("Tree 当前枝优先、旁枝按拓扑而非文件顺序，隐藏工具不丢子树", rows.map((r) => r.id).join() === "start,base,b,bb,a,aa,cc" &&
+    find("b").connector === "├─" && find("a").connector === "└─" && find("aa").depth === 2 && find("bb").current && !find("a").active);
+  check("Tree 只搜原文摘要、标签和 ID，搜索穿透默认过滤", sessionTreeRows(tree, { query: "book Plan" })[0]?.id === "aa" &&
+    sessionTreeRows(tree, { query: "ar read" }).some((r) => r.id === "ar") && !sessionTreeRows(tree, { query: "not in preview" }).length &&
+    sessionTreeTarget(tree, find("aa")).preview === "Plan A");
+  check("Tree 所有节点保留工具分支、概览显示分叉点和分支末尾", all.length === entries.length &&
+    sessionTreeRows(tree, { mode: "branches" }).map((r) => r.id).join() === "base,b,bb,a,aa,cc");
+  check("Tree 真实落点：用户和 custom_message 之前，工具结果及回答之后；兄弟枝不能补齐工具结果",
+    sessionTreeTarget(tree, find("start")).landingId === null && sessionTreeTarget(tree, find("a")).landingId === "base" &&
+    sessionTreeTarget(tree, find("cc")).landingId === "ac" && sessionTreeTarget(tree, find("cc")).warning &&
+    sessionTreeTarget(tree, all.find((r) => r.id === "ac")).warning && !sessionTreeTarget(tree, find("aa")).warning);
+  check("Tree /entries 无可信展示标记，通知不显示正文且不按正文命中", !sessionTreeRows(tree, { query: "Another path" }).length &&
+    sessionTreeTarget(tree, find("cc")).preview === "" && !find("cc").point.textPreview);
+  const damaged = buildSessionTree({ entries: [...entries, msg("broken", "absent", "user", "?"), msg("loop", "loop", "assistant", "?"),
+    msg("dup", null, "user", "?"), msg("dup", "base", "assistant", "?")], leafId: "loop" });
+  check("Tree 环/缺父/重号不造假根；服务端明确 null 没有当前枝", damaged.incomplete && !damaged.located && damaged.ordered.length === entries.length &&
+    !sessionTreeRows(buildSessionTree({ entries, leafId: null })).some((r) => r.active));
+  const deep = Array.from({ length: 15000 }, (_, i) => msg(String(i), i ? String(i - 1) : null, "user", "x"));
+  const long = sessionTreeRows(buildSessionTree({ entries: deep, leafId: "14999" }));
+  check("Tree 万级单链无递归溢出/逐条回溯，单子链不逐条缩进", long.length === deep.length && long.at(-1).depth === 0 && long.at(-1).current);
+
+  const $ = h.node, list = $("tree-list"), panel = $("session-tree");
+  const open = () => fire($("act-tree"), "click");
+  const click = (target) => fire(panel, "click", { target: $(target) });
+  const row = (text) => list.children.find((btn) => btn.children[1].children[1].textContent === text);
+  const select = (text) => fire(panel, "click", { target: { closest: () => row(text) } });
+  const snapshot = () => ({ status: 200, body: { entries, leafId } });
+  const serve = (url, opts) => {
+    if (url.endsWith("/entries")) return snapshot();
+    if (!isCommandUrl(url)) return okRoute(url);
+    const entryId = JSON.parse(opts.body).text.slice(6);
+    const before = entryId === "a" || entryId === "cc";
+    leafId = entryId === "cc" ? "ac" : before ? "base" : entryId;
+    return { status: 200, body: { ok: true, command: "tree", entryId, leafId, landing: before ? "before" : "at", text: entryId === "cc" ? "Another path" : before ? "Try A" : null } };
+  };
+  seed(h);
+  h.state.attachReadOnly = h.state.attachRewind = false;
+  route = serve;
+  $("prompt").value = "/tree";
+  await h.composer.send();
+  check("Tree /tree 无参数本地打开，不依赖命令表，不发送消息，不创建会话", isModalOpen("session-tree") && $("prompt").value === "" &&
+    requests.length === 1 && requests[0].url === "/v1/sessions/s1/entries" && row("Plan B")?.getAttribute("aria-current") === "true");
+  select("Plan A");
+  check("Tree 点旁枝只预览，返回不写，清掉预览文本", requests.length === 1 && $("tree-detail").textContent.includes("Plan A") &&
+    $("tree-jump").textContent === t("tree.jumpAt") && closeTopModal() && !list.children.length && !$("tree-detail").textContent && !commandRequests().length);
+  $("prompt").value = "keep";
+  open(); await flush();
+  $("tree-search").value = "bookmark"; fire($("tree-search"), "input");
+  check("Tree 搜索结果只有匹配节点且无隐式提交", list.children.length === 1 && !!row("Plan A") && $("tree-jump").hidden);
+  select("Plan A"); click("tree-jump"); click("tree-jump"); await flush();
+  check("Tree 确认只提交一次，刷新历史，不改 session/草稿，不 fork、不 prompt", commandRequests().length === 1 &&
+    bodyOf(commandRequests()[0]).text === "/tree aa" && historyRequests().length === 1 && h.state.sessionId === "s1" &&
+    $("prompt").value === "keep" && !forkRequests().length && !promptRequests().length && !isModalOpen("session-tree"));
+  open(); await flush();
+  check("Tree 重开按新 leaf 标亮，旧枝仍能跳回", row("Plan A")?.getAttribute("aria-current") === "true" && !!row("Plan B"));
+  select("Plan B"); click("tree-jump"); await flush();
+  check("Tree 往返两枝不丢弃旧枝", leafId === "bb" && bodyOf(commandRequests().at(-1)).text === "/tree bb");
+  $("prompt").value = "";
+  open(); await flush(); select("Try A");
+  check("Tree 提问明确标注跳到之前", $("tree-jump").textContent === t("tree.jumpBefore"));
+  click("tree-jump"); await flush();
+  check("Tree 空草稿按服务端原文回填，发送仍须手动", leafId === "base" && $("prompt").value === "Try A" && !promptRequests().length);
+  seed(h, { streaming: true });
+  h.state.attachReadOnly = true;
+  open(); await flush(); select("Plan A"); click("tree-jump");
+  check("Tree 只读可预览，不能中止生成或换叶", $("tree-jump").hidden && requests.length === 1 && !!row("Plan A"));
+  h.state.attachReadOnly = false;
+  select("cc");
+  check("Tree 悬挂工具告警、流式会先停止，确认前零写入", $("tree-note").textContent.includes(t("rewind.pickerWarnDangling")) &&
+    $("tree-jump").textContent === t("tree.confirmStop") && requests.length === 1);
+  route = (url, opts) => { if (url.endsWith("/abort")) h.state.streaming = false; return serve(url, opts); };
+  click("tree-jump"); await flush();
+  check("Tree 确认后按顺序 abort → /tree，非 abort 的跳转不误停", requests[1]?.url.endsWith("/abort") && requests[2]?.url.endsWith("/command"));
+  check("Tree 选中通知可跳到之前，但服务端返回的通知正文不回填", leafId === "ac" && !$("prompt").value);
+  seed(h); route = serve;
+  open(); await flush(); select("Plan B"); click("tree-jump"); closeTopModal(); await flush();
+  check("Tree 等待提交期间关闭面板不再换叶", !commandRequests().length && leafId === "ac");
+  seed(h, { streaming: true });
+  h.state.attachRewind = true;
+  route = serve;
+  open(); await flush(); select("Plan B"); click("tree-jump"); await flush();
+  check("Tree 桌面转发可回退时不另发 abort", !requests.some((q) => q.url.endsWith("/abort")) && commandRequests().length === 1);
+  h.state.attachRewind = false;
+  seed(h); route = (url, opts) => isCommandUrl(url) ? { status: 409, body: { error: { code: "busy", message: "busy" } } } : serve(url, opts);
+  open(); await flush(); select("Plan A"); click("tree-jump"); await flush();
+  check("Tree 服务端拒绝后保留面板，明确失败，无历史替换及重试", isModalOpen("session-tree") && !$("tree-status").hidden &&
+    !historyRequests().length && commandRequests().length === 1 && !forkRequests().length);
+  closeTopModal();
+  seed(h); route = (url, opts) => url.includes("/history") ? { status: 403, body: { error: { code: "forbidden", message: "blocked" } } } : serve(url, opts);
+  open(); await flush(); select("Plan A"); click("tree-jump"); await flush();
+  check("Tree 已换叶但历史刷新失败，不用跳转成功覆盖错误", !isModalOpen("session-tree") && $("toast").textContent.includes("blocked") && commandRequests().length === 1);
+  seed(h); route = serve;
+  open(); await flush(); select("Plan B"); h.state.sessionId = "s2"; click("tree-jump"); await flush();
+  check("Tree 切会话后旧选择不会发给新会话", requests.length === 1);
+  closeTopModal();
+  seed(h);
+  let finish;
+  route = () => new Promise((resolve) => { finish = resolve; });
+  open(); await flush(); closeTopModal(); finish(snapshot()); await flush();
+  check("Tree 关闭后迟到响应不会重新画旧树", !isModalOpen("session-tree") && !list.children.length);
+  route = () => ({ status: 403, body: { error: { code: "forbidden", message: "blocked" } } });
+  open(); await flush();
+  check("Tree 请求失败明确显示错误，不回退为活动历史假树", !$("tree-status").hidden && !list.children.length && !historyRequests().length);
+  route = () => ({ status: 200, body: { entries: deep.slice(0, 212), leafId: "205" } });
+  click("tree-refresh"); await flush();
+  check("Tree 刷新后直接定位当前页，翻页仅在本地，DOM 有界", list.children.length === 12 && !$("tree-pages").hidden &&
+    (click("tree-prev"), list.children.length === 100) && requests.length === 3);
+  closeTopModal();
 }
 
 // ---------- 主流程 ----------
@@ -1473,6 +1603,7 @@ async function runScenario(webRoot) {
   await w8(h);
   await w9(h);
   await w10(h);
+  await treeChecks(h);
   pureChecks(h);
   rewindAnyChecks(h.rewindAny);
   rewindEntryChecks(h);
@@ -1486,7 +1617,7 @@ function report(results) {
     if (!r.ok) failures++;
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name}${r.ok ? "" : ` — ${r.detail}`}`);
   }
-  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10", "pure", "RW-pure", "静态"];
+  const groups = ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10", "Tree", "pure", "RW-pure", "静态"];
   const counts = groups.map((g) => `${g}=${results.filter((r) => r.name.startsWith(g)).length}`).join(" ");
   console.log(`\n总数 ${results.length} 条（${counts}）· 失败 ${failuresOf(results).length} 条`);
 }

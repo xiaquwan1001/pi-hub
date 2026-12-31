@@ -1,6 +1,6 @@
 // 「回退到此处」（mobile-menu-r1）二次确认：消息右键/长按菜单点击后走统一 confirmDialog，
 // 确认才调 `actions.js#rewindSessionAt`（`POST /command {text:"/tree <entryId>"}`，不 /fork）。
-// 不再有独立「回退到任意点位」选择器弹层；旧分支保留、批量点位列表由服务端会话树语义承担。
+// 「会话树」在面板内展示预览和确认键；与直达确认共用同一条提交路径。
 // 纯判据（landing before/at、streaming/readOnly/缺 entryId 拦截）仍走 `rewind-points.js`，
 // 本模块只做确认框与网络接线（可 node/假 DOM 单测）。
 // 保留 `session-entries.js` 纯契约模块（跨端夹具 entries-delete 仍消费）于 import 图内，无 UI 弹层。
@@ -58,17 +58,30 @@ export function confirmRewindEntry(entryId, { itemKind = null, landing = null, w
     cancelLabel: t("rewind.confirmCancel"),
   }).then(async (ok) => {
     if (!ok) return;
+    const outcome = await commitRewind(sessionId, anchor);
+    if (!outcome || outcome.refreshFailed) return;
+    toast(outcome?.unchanged === true ? t("rewind.alreadyAt") : t("rewind.done"));
+  });
+  return plan.needsAbort === true ? { action: "confirm", needsAbort: true } : { action: "confirm" };
+}
+
+/** 仅供明确确认后的操作。等待停止期间关闭面板或切会话，不再换叶。 */
+const submitting = new Set();
+export async function commitRewind(sessionId, anchor, { stillOpen = () => true, fillEditor = true } = {}) {
+  const allowed = () => sessionId && state.sessionId === sessionId && !isReadOnly() && stillOpen();
+  if (submitting.has(sessionId) || !allowed()) return;
+  submitting.add(sessionId);
+  try {
     if (state.streaming === true && state.attachRewind !== true) {
       const idle = await abortRunAndWait({ id: sessionId });
       if (!idle) { toast(REWIND_BUSY_HINT); return; }
     }
-    if (state.sessionId !== sessionId) return;
-    const id = await rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor: true });
-    if (!id) return;
-    const outcome = lastRewindOutcome();
-    toast(outcome?.unchanged === true ? t("rewind.alreadyAt") : t("rewind.done"));
-  });
-  return plan.needsAbort === true ? { action: "confirm", needsAbort: true } : { action: "confirm" };
+    if (!allowed()) return;
+    const id = await rewindSessionAt({ id: sessionId, entryId: anchor, fillEditor, canSubmit: allowed });
+    if (id) return lastRewindOutcome();
+  } finally {
+    submitting.delete(sessionId);
+  }
 }
 
 /**

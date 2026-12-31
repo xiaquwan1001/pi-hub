@@ -44,6 +44,7 @@ const DEFAULT_ENTRY_TYPES = new Set(["message", "custom_message", "compaction", 
 const SETTINGS_ENTRY_TYPES = new Set(["label", "model_change", "thinking_level_change", "context_edit", "custom", "session_info"]);
 const ALL_ENTRY_TYPES = new Set([...DEFAULT_ENTRY_TYPES, ...SETTINGS_ENTRY_TYPES]);
 const SETTINGS_KIND_BY_TYPE = Object.freeze({
+  __proto__: null,
   label: REWIND_KINDS.LABEL,
   model_change: REWIND_KINDS.MODEL_CHANGE,
   thinking_level_change: REWIND_KINDS.THINKING_LEVEL_CHANGE,
@@ -247,8 +248,8 @@ function fieldTextOf(entry, field) {
   return "";
 }
 
-/** 单行预览（首行、≤TEXT_PREVIEW_MAX；按 kind 取字段，缺则退正文；系统条取标签后的正文）。 */
-function previewOf(entry, kind) {
+/** 树和单行预览共用正文提取；不展示思考块、工具参数、图片或 custom.data。 */
+export function rewindPreviewText(entry, kind) {
   const field = PREVIEW_FIELDS[kind];
   let text = field ? fieldTextOf(entry, field) : "";
   if (!text) text = textOfEntry(entry);
@@ -256,11 +257,11 @@ function previewOf(entry, kind) {
     const tag = notifyTagOf(text);
     text = tag ? tag.body || tag.tag : text;
   }
-  const line =
-    String(text)
-      .split(/\r?\n/)
-      .map((part) => part.trim())
-      .find((part) => part.length > 0) ?? "";
+  return text;
+}
+
+function previewOf(entry, kind) {
+  const line = rewindPreviewText(entry, kind).trimStart().split(/\r?\n/, 1)[0].trimEnd();
   return line.length > TEXT_PREVIEW_MAX ? `${line.slice(0, TEXT_PREVIEW_MAX)}…` : line;
 }
 
@@ -269,7 +270,7 @@ function previewOf(entry, kind) {
  * 都要有路径上 `role==="toolResult"` 条目的 `toolCallId` 与之对应（同 server `warnings` 规则）。
  * @returns {boolean}
  */
-function danglingToolCallOnPath(entries, entryId) {
+export function danglingToolCallOnPath(entries, entryId) {
   const path = activeEntryPath(entries, entryId);
   const results = new Set();
   for (const entry of path) {
@@ -293,6 +294,16 @@ function turnIndexFor(entries, entryId) {
     if (entry?.type === "message" && entry?.message?.role === "user") turns += 1;
   }
   return Math.max(1, turns);
+}
+
+/** 单点描述不回溯路径，供整棵树一次性建索引；工具配对只在选中具体落点时检查。 */
+export function rewindPointInfo(entry, includeAllEntries) {
+  const classified = classifyEntry(entry, includeAllEntries);
+  if (!classified) return null;
+  const toolName = classified.kind === REWIND_KINDS.TOOL_RESULT
+    ? String(entry?.message?.toolName ?? "")
+    : classified.role === "assistant" ? toolCallsOf(entry)[0]?.name ?? "" : "";
+  return { ...classified, toolName, textPreview: previewOf(entry, classified.kind) };
 }
 
 /**
@@ -319,29 +330,18 @@ export function rewindPoints(entriesOrMessages, leafId, opts = {}) {
   const addPoint = (entry, onActivePath) => {
     if (!entry || typeof entry.id !== "string" || !entry.id || seen.has(entry.id)) return;
     if (!pointTypes.has(entry.type)) return;
-    const classified = classifyEntry(entry, includeAllEntries);
+    const classified = rewindPointInfo(entry, includeAllEntries);
     if (!classified) return;
     seen.add(entry.id);
-    const toolCalls = classified.role === "assistant" ? toolCallsOf(entry) : [];
     const warning =
       classified.landing === REWIND_LANDING.AT && danglingToolCallOnPath(list, entry.id)
         ? REWIND_WARNING_DANGLING
         : null;
-    const toolName =
-      classified.kind === REWIND_KINDS.TOOL_RESULT
-        ? String(entry?.message?.toolName ?? "")
-        : toolCalls.length
-          ? toolCalls[0].name
-          : "";
     const point = {
       entryId: entry.id,
-      kind: classified.kind,
-      role: classified.role,
-      landing: classified.landing,
+      ...classified,
       onActivePath,
       isCurrentLeaf: entry.id === leaf,
-      toolName,
-      textPreview: previewOf(entry, classified.kind),
       turnIndex: turnIndexFor(list, entry.id),
     };
     if (warning) point.warning = warning;

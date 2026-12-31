@@ -15,6 +15,7 @@ import { firstUserTextFromItems, historyPageQuery, oldestEntryId, sessionTitle }
 import { sessionResumeInfoText } from "./model-format.js";
 import { planLiveEntryIds } from "./rewind-pending.js";
 import { planRewindEditorFill } from "./rewind-points.js";
+import { closeSessionTree } from "./session-tree.js";
 import { historyTsFloor } from "./model-view.js";
 import { drawProgress, progressInvalidate, renderHistoryMore, renderHistoryPreservingLive, resetUsageView, saveHistoryCache } from "./timeline.js";
 import { renderMessages } from "./messages.js";
@@ -188,8 +189,7 @@ export async function reconcileLiveEntryIds({ id = state.sessionId } = {}) {
   }
 }
 
-let lastRewindFailure = "";
-let lastRewindOutcomeState = null;
+let lastRewindFailure = "", lastRewindOutcomeState = null;
 /** 上一次回退失败的服务端原因（空串 = 成功或尚未调用）。 */
 export function lastRewindError() { return lastRewindFailure; }
 export function lastRewindOutcome() { return lastRewindOutcomeState; }
@@ -199,11 +199,11 @@ export function lastRewindOutcome() { return lastRewindOutcomeState; }
  * 幂等 `unchanged:true` 不重复刷新历史；`fillEditor` 时按 TUI 口径给空 composer 回填被回退原文（不自动发送）。
  * @returns {Promise<string|null>} 成功 = 当前会话 id；`null` = 失败（已 `showError`）。
  */
-export async function rewindSessionAt({ id = state.sessionId, entryId = "", fillEditor = false } = {}) {
+export async function rewindSessionAt({ id = state.sessionId, entryId = "", fillEditor = false, canSubmit = () => true } = {}) {
   if (!id) return null;
   const anchor = String(entryId ?? "");
   if (!anchor) { showError(t("actions.rewindNoEntryId")); return null; }
-  if (!(await waitForModel(id))) return null;
+  if (!(await waitForModel(id)) || !canSubmit()) return null;
   const selected = explicitModel(id);
   let data = null;
   try {
@@ -238,7 +238,7 @@ export async function rewindSessionAt({ id = state.sessionId, entryId = "", fill
   try {
     await refreshHistoryAfterRewind(id);
   } catch (err) {
-    // 换叶已在服务端生效：历史刷新失败只提示，不让用户重试（重试同一锚点会因已不在活动分支而 400）
+    outcome.refreshFailed = true; // 确认层不再用成功提示覆盖这个错误。
     toast(t("actions.rewindRefreshFailed", { message: err.message }));
   }
   return state.sessionId === id ? id : null;
@@ -425,6 +425,7 @@ export async function prepareNewSession(cwd) {
 export function resetNewDraft(cwd) {
   stopStream();
   stopLease();
+  closeSessionTree();
   state.sessionId = null;
   resetSessionModelUi({ expanded: true });
   state.items = [];
@@ -620,6 +621,7 @@ function promptDialog({ message, value = "" } = {}) {
 export async function resetSessionView() {
   stopStream();
   stopLease();
+  closeSessionTree();
   state.sessionId = null; closeAttachmentOverlays();
   $("session-actions").hidden = sessionActionIds(false).length === 0;
   resetSessionModelUi({ expanded: true });

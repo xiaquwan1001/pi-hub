@@ -16,6 +16,7 @@ import { t } from "./i18n.js";
 // web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
 import { clearFoldMemory } from "./fold-memory.js";
 import { endpointPath } from "./protocol-path.js";
+import { closeSessionTree, syncTreeAction } from "./session-tree.js";
 import {
   defaultModelOptionLabel, FIRST_PAGE_LIMIT, hasOlderSessions, historyPageQuery, historyToItems, lastSessionCursor, mergeNewestPage,
   mergeSessionPages, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
@@ -458,6 +459,7 @@ export function applyPeek(peek) {
   // 注意只停当前会话流：全局流（`/v1/events`）始终保留，只读会话也能实时收到全局帧。
   state.peeking = !peek?.follow; state.attachReadOnly = peek?.attachReadOnly === true;
   state.attachRewind = peek?.attachRewind === true;
+  syncTreeAction();
   renderSessionTopbar();
   if (peek?.follow) {
     // 已经有流就不再起第二条：becomeLive 在已实时时只收提示行（两路 SSE 会让 seq 去重看到双源）
@@ -485,6 +487,7 @@ export function becomeLive() {
 }
 
 export async function openSession(id, draftKey = draftKeyOf(id, null)) {
+  closeSessionTree();
   state.sessionId = id;
   resetUsageView();
   // 切换会话先清空上一会话的模型/强度快照：否则历史先回来时会拿旧 state.session.model 回填

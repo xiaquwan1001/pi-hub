@@ -63,7 +63,7 @@
                队列计数/已删提示等临时文案仍走 #session-sub-text；有父链时在该行前置血缘面包屑。 -->
           <span id="session-sub" class="sub"><span id="session-crumbs" class="crumbs" hidden></span><label id="session-model-meta" class="session-model-meta" for="composer-model-toggle" hidden></label><span id="session-runtime" class="session-runtime"></span><span id="session-sub-text"></span></span>
         </div>
-        <!-- 会话操作（压缩 / 用量 + 子代理徽标）：**只放本会话级**的键。
+        <!-- 会话操作（用量 / 会话树 + 子代理徽标）：**只放本会话级**的键。
              分叉 / 回滚是「某一轮」的动作 ⇒ 只在每轮回答末尾那行出现（对齐安卓 TurnActions.kt）；
              导出 / 分享是低频且语义重叠 ⇒ 收进右上角 ⋯。
              活跃会话数/上限与设置是**全局**的 ⇒ 在侧边栏（设置 = 搜索行右侧、活跃数气泡 = 工具栏行右端，见下方抽屉）；
@@ -75,6 +75,7 @@
                未点亮扇区弱化（style 的 opacity），点亮 = .lit；条数由 stats.contextUsage.percent 按 25/50/75/100 基线算。
                currentColor 跟随 .act 的主题色；SVG aria-hidden 避免重复朗读，无障碍名仍在 button 的 aria-label/title。 -->
           <button id="act-usage" class="act" type="button" data-i18n-attr="aria-label:topbar.usage;title:topbar.usage"><svg class="usage-pie" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path class="usage-pie-seg" d="M 8 8 L 8.593 1.226 A 6.8 6.8 0 0 1 14.774 7.407 Z" data-seg="0"/><path class="usage-pie-seg" d="M 8 8 L 14.774 8.593 A 6.8 6.8 0 0 1 8.593 14.774 Z" data-seg="1"/><path class="usage-pie-seg" d="M 8 8 L 7.407 14.774 A 6.8 6.8 0 0 1 1.226 8.593 Z" data-seg="2"/><path class="usage-pie-seg" d="M 8 8 L 1.226 7.407 A 6.8 6.8 0 0 1 7.407 1.226 Z" data-seg="3"/></svg></button>
+          <button id="act-tree" class="act" type="button" aria-controls="session-tree" aria-haspopup="dialog" data-i18n-attr="aria-label:tree.title;title:tree.title"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 7v10m0-1c0-7 12-1 12-9"/><circle cx="6" cy="4.5" r="2.5"/><circle cx="6" cy="19.5" r="2.5"/><circle cx="18" cy="4.5" r="2.5"/></svg></button>
           <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
           <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
         </div>
@@ -775,6 +776,38 @@
     </dialog>
 
 
+
+    <!-- 会话树：选中只预览；显式确认才提交。浏览和确认共用一个返回栈条目。 -->
+    <dialog id="session-tree" class="modal" aria-labelledby="session-tree-title">
+      <div class="modal-card tree-card">
+        <header class="tree-tools">
+          <h2 id="session-tree-title" data-i18n="tree.title"></h2>
+          <button id="tree-current" type="button" class="btn" data-i18n="tree.locate"></button>
+          <button id="tree-refresh" type="button" class="btn" data-i18n="tree.refresh"></button>
+          <button id="tree-close" type="button" class="icon-btn" data-i18n-attr="aria-label:common.close;title:common.close">×</button>
+        </header>
+        <div class="tree-tools">
+          <input id="tree-search" type="search" autocomplete="off" spellcheck="false" data-i18n-attr="placeholder:tree.search;aria-label:tree.search" />
+          <select id="tree-mode" data-i18n-attr="aria-label:tree.filter">
+            <option value="chat" data-i18n="tree.chat"></option>
+            <option value="branches" data-i18n="tree.branches"></option>
+            <option value="all" data-i18n="tree.all"></option>
+          </select>
+        </div>
+        <div id="tree-status" role="status" hidden></div>
+        <div id="tree-list" role="group" data-i18n-attr="aria-label:tree.title"></div>
+        <div class="tree-tools" id="tree-pages" hidden>
+          <button type="button" class="btn" id="tree-prev" data-i18n="tree.prev"></button>
+          <span id="tree-range"></span>
+          <button type="button" class="btn" id="tree-next" data-i18n="tree.next"></button>
+        </div>
+        <footer class="tree-preview">
+          <div id="tree-detail" hidden></div>
+          <div id="tree-note" role="status"></div>
+          <button id="tree-jump" class="btn primary" type="button" hidden></button>
+        </footer>
+      </div>
+    </dialog>
 
     <!-- 顶栏展示会话累计；回答操作行展示所选轮次与逐次请求。 -->
     <dialog id="usage-stats" class="modal" aria-labelledby="usage-stats-title">

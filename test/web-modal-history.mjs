@@ -7,7 +7,7 @@
  *   openModal(id) / closeModal(id) / closeTopModal() / isModalOpen(id) / registerModalCloser(id, closer)；
  *   open 压 history.pushState({modal, modalToken})，popstate 关栈顶（{fromHistory:true}），
  *   UI 关闭时 history.back() 回收条目；Esc（dialogs.js）统一先落 closeTopModal。
- *   渐进迁移：4 个低风险弹层（first-run/usage-stats/session-entries/pi-config-panel）改原生 <dialog>，
+ *   渐进迁移：4 个弹层（usage-stats/share-preview/session-tree/pi-config-panel）改原生 <dialog>，
  *   仍经本单入口（openModal 调 showModal() / closeModal 调 close() / cancel 走 closeTopModal()）；
  *   背景主容器 inert/aria-hidden + Tab 圈定（W2）；anchored-popup.js 的 Popover 渐进增强（F2）。
  *
@@ -46,13 +46,14 @@ const MODAL_IDS = [
   "ops-panel",
   "pi-config-panel",
   "usage-stats",
+  "session-tree",
   "share-preview",
   "share-card",
   "select-text-modal",
 ];
 
 /** 已渐进迁移到原生 <dialog> 的弹层（W1）：仍由 modal-focus.js 单入口控制 showModal/close/cancel。 */
-const NATIVE_DIALOG_IDS = ["usage-stats", "pi-config-panel", "share-preview"];
+const NATIVE_DIALOG_IDS = ["usage-stats", "pi-config-panel", "share-preview", "session-tree"];
 const DIALOG_TITLE_IDS = { "pi-config-panel": "pi-config-title" };
 
 let failures = 0;
@@ -137,9 +138,9 @@ function staticChecks(src) {
   const missingClose = MODAL_IDS.filter((id) => !sourceCode.includes(`closeModal("${id}"`));
   const missingRegister = MODAL_IDS.filter((id) => !sourceCode.includes(`registerModalCloser("${id}"`));
   add(
-    "S2 11 个弹层 id 均在 index.html（3 个原生 <dialog> + 8 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
-    MODAL_IDS.length === 11 &&
-      NATIVE_DIALOG_IDS.length >= 3 &&
+    "S2 12 个弹层 id 均在 index.html（4 个原生 <dialog> + 8 个 section.modal）且全部接 openModal/closeModal/registerModalCloser",
+    MODAL_IDS.length === 12 &&
+      NATIVE_DIALOG_IDS.length === 4 &&
       missingInHtml.length === 0 &&
       missingOpen.length === 0 &&
       missingClose.length === 0 &&
@@ -158,7 +159,7 @@ function staticChecks(src) {
     }
   }
   add(
-    "S3 11 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
+    "S3 12 个弹层根元素 hidden 只在 modal-focus.js 内切换（业务模块无 $(\"id\").hidden =）",
     directHidden.length === 0,
     directHidden.join(","),
   );
@@ -237,7 +238,7 @@ function staticChecks(src) {
     .filter(([, code]) => stripComments(code).includes(".showModal(") || stripComments(code).includes('createElement("dialog")'))
     .map(([name]) => name);
   add(
-    "S9 原生 <dialog>：3 个迁移弹层带 aria-labelledby/aria-label + showModal/close/cancel 接线；无裸 <dialog>/showModal 绕过 modal-focus；section.modal 均有可访问名",
+    "S9 原生 <dialog>：4 个迁移弹层带 aria-labelledby/aria-label + showModal/close/cancel 接线；无裸 <dialog>/showModal 绕过 modal-focus；section.modal 均有可访问名",
     dialogHtmlOk &&
       nativeClosedOk &&
       dialogStyleOk &&

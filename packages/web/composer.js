@@ -26,6 +26,7 @@ import { endpointPath } from "./protocol-path.js";
 import { clearPromptMessageId, newIdempotencyKey, promptMessageId } from "./protocol-client.js";
 import { t, tError } from "./i18n.js";
 import { copyText } from "./clipboard.js";
+import { openSessionTree, syncTreeAction } from "./session-tree.js";
 import {
   nativeHelpText, nativeModelListText, resolveDefaultModel, slashArgumentCandidates,
   slashCandidates, slashCompletionAt, slashSourceLabel, planSlashSend, statsUsageRows,
@@ -165,13 +166,11 @@ export function switchDraft(nextKey) {
 /** 执行态 UI（F9）：发送键始终可见可点（跑着也能发=排队），额外多出停止键；只改 `hidden`。 */
 export function setStreamingUi(busy) {
   state.streaming = busy;
+  syncTreeAction();
   $("btn-send").hidden = false;
   $("btn-stop").hidden = !busy;
 }
 
-// ---------- UI 对话框（扩展 UI 桥） ----------
-
-// 实现拆到 ui-request.js（composer.js 行数红线）；这里重导出，app.js 的 composer.renderUiRequest 调用面不变。
 export { renderUiRequest } from "./ui-request.js";
 
 // ---------- 发送 / 附件 ----------
@@ -341,7 +340,6 @@ export async function send() {
   const input = $("prompt");
   const text = input.value.trim();
   if (!text && !state.images.length && !state.docs.length) return;
-  // 发送单飞锁：连点发送键 / 连按 Enter 只放行第一个 send()；锁在流程结束（含失败）后于 finally 释放。
   if (sendInFlight) return;
   sendInFlight = true;
   try {
@@ -350,6 +348,11 @@ export async function send() {
     const switching = modelChangeFor(sourceId);
     // 斜杠命令（D22 §3.2）：在「建会话 / 加乐观气泡」之前按命令表分流；带图/附件不当命令（不发命令请求）。
     const hasAttachments = state.images.length > 0 || state.docs.length > 0;
+    if (!hasAttachments && text === "/tree") {
+      if (!sourceId) return openSessionTree();
+      input.value = ""; saveDraft(sentDraftKey, ""); hideSlash(); autosize();
+      return openSessionTree();
+    }
     const slashPlan = text && !hasAttachments ? planSlashSend(text, await loadCommands()) : planSlashSend(text, [], { hasAttachments });
     if (!(await waitForModel(sourceId, switching))) return;
     if (state.sessionId !== sourceId || state.draftKey !== sentDraftKey) return;
@@ -635,10 +638,7 @@ export async function loadCommands() {
 export function hideSlash() {
   state.slash = { open: false, items: [], active: 0, from: -1, to: -1 };
   const box = $("slash");
-  if (box) {
-    box.hidden = true;
-    box.textContent = "";
-  }
+  if (box) { box.hidden = true; box.textContent = ""; }
   const ta = $("prompt"); ta?.setAttribute("aria-expanded", "false"); ta?.removeAttribute?.("aria-activedescendant");
 }
 
