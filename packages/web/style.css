@@ -454,36 +454,6 @@ body.creating-session .group-new {
   background: var(--accent);
 }
 
-/* 连接状态点位于左侧固定抽屉上方（仍可点开连接详情）：画成细环，避免与会话运行态实心绿点混淆。 */
-.drawer-status {
-  flex: none;
-  display: flex;
-  align-items: center;
-  padding: 10px 10px 0;
-}
-.drawer-status > #conn-dot {
-  flex: none;
-  cursor: pointer;
-  opacity: 0.8;
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--fg-dim);
-}
-.drawer-status > #conn-dot.off {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px #4b5563;
-}
-.drawer-status > #conn-dot.busy {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-}
-
-/* 窄屏抽屉是浮层，左上角被 fixed 的 ☰ 占着，状态点与搜索框同口径让位 48px。 */
-@media (max-width: 899px) {
-  .drawer-status {
-    padding-left: 48px;
-  }
-}
-
 /* 会话操作（align 安卓会话页顶部动作）：web-layout-r1 §2 A 起并进 `.topbar` 右侧图标区
    （原来自己一条夹在顶栏与「更早」条之间 ⇒ 正文白少吃一行）。只放**本会话级**的键
    （压缩 / 用量）；分叉、回滚在每轮回答末尾，导出/分享在 ⋯ 里。
@@ -551,6 +521,8 @@ body.creating-session .group-new {
      hidden 时显式 display:none（否则 inline-flex 显式 display 会盖过 UA hidden 规则）。 */
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 28px;
   margin: 0;
   font-size: 11px;
   color: var(--fg-dim);
@@ -2898,7 +2870,7 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   flex: none;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   padding: 0;
   border-bottom: none;
@@ -4126,11 +4098,6 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
     display: flex;
   }
 
-  body.sidebar-collapsed .drawer-status {
-    justify-content: center;
-    padding: 10px 0 0;
-  }
-
   #login:not([hidden]) ~ #drawer {
     display: none !important;
   }
@@ -4648,6 +4615,37 @@ dialog.modal:not([open]) {
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 13px;
+}
+
+/* 连接状态（原左上角独立状态点并入设置面板）：状态点 + 状态文案 + 只读详情行。 */
+.settings-conn-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-conn-line #conn-dot {
+  flex: none;
+  cursor: default;
+  opacity: 0.85;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-dim);
+}
+.settings-conn-line #conn-dot.off {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #4b5563;
+}
+.settings-conn-line #conn-dot.busy {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.settings-conn-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-conn-detail .live-menu-empty {
+  padding: 0;
+  font-size: 12px;
 }
 
 /* 插件总览（#settings-plugins）：主机已安装/已加载资源只读清单行。 */
@@ -6162,11 +6160,7 @@ html.pihub-shell .topbar #session-actions #act-usage,
 html.pihub-shell .topbar #session-actions #agent-slot {
   display: none;
 }
-html.pihub-shell .topbar .title-row #session-status-dot,
-html.pihub-shell .topbar #conn-dot {
-  display: none;
-}
-html.pihub-shell .drawer-status {
+html.pihub-shell .topbar .title-row #session-status-dot {
   display: none;
 }
 html.pihub-shell .topbar #session-actions #act-compact {

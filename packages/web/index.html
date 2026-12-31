@@ -275,11 +275,6 @@
 
     <!-- 会话抽屉：搜索 / 分组 / 新建 -->
     <aside id="drawer" class="drawer" hidden>
-      <!-- 连接状态点（点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动）：放在左侧固定抽屉上方，
-           不再混进会话顶栏会话动作区。 -->
-      <div class="drawer-status">
-        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
-      </div>
       <!-- 桌面折叠态（W1-c）：56px 图标栏，展开态的抽屉内容整体收起。
            窄屏永远看不到它（抽屉语义不变）。 -->
       <div class="rail">
@@ -434,10 +429,6 @@
       <button id="btn-live-settings" type="button" data-i18n="settings.liveMenuAdjust"></button>
     </div>
 
-    <!-- 连接状态详情弹层（dual-client-align-r2 B-22，R-6）：点 #conn-dot 打开，panels.js#toggleConnDetail
-         用 openMenuAt 定位、net.js#renderConnDetail 逐行 textContent 写入（地址/掩码 token/最后错误/状态）。 -->
-    <div id="conn-detail" class="menu conn-detail" hidden></div>
-
 
     <!-- 子代理面板（r7 V2）：点徽标从 /v1/subagents?agents=1 现取，逐条显示 label / agent /
          状态 / 时长 / 工具次数 / 失败原因。旧服务端没有 agents 字段 ⇒ 「无法枚举」，不报错不空面板。 -->
@@ -585,6 +576,16 @@
             <select id="settings-default-level" disabled></select>
             <p class="hint small" id="settings-default-effective"></p>
             <p class="hint small" id="settings-default-status" role="status"></p>
+          </div>
+        </details>
+        <details class="settings-section" open>
+          <summary class="settings-label" data-i18n="settings.connection"></summary>
+          <div class="settings-section-body">
+            <div class="settings-conn-line">
+              <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
+              <span id="settings-conn-status" class="hint small"></span>
+            </div>
+            <div id="conn-detail" class="settings-conn-detail"></div>
           </div>
         </details>
         <details class="settings-section" open>

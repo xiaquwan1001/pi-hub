@@ -202,27 +202,44 @@ export async function refreshStats({ clear = false } = {}) {
 
 /** B-22 连接详情「最后错误」：showError 记下的最近一条错误横幅文案（不额外发请求）。 */
 let lastConnError = "";
+let connClass = "dot off";
+let connTitle = "";
 
-export function setConn(cls, title) {
-  const dot = $("conn-dot");
-  dot.className = `dot ${cls}`;
-  dot.title = title;
-  // T14：薄壳抽屉顶栏的状态点跟随同一连接状态（无该元素/浏览器直连时 display:none，无副作用）。
-  const drawerDot = $("drawer-conn-dot");
-  if (drawerDot) drawerDot.className = `dot ${cls}`;
-}
-
-/** B-22：连接状态详情视图（状态色由 #conn-dot 当前 class 推导；web 令牌走 HttpOnly Cookie，不暴露明文）。 */
+/** B-22：连接状态详情视图（状态色由连接状态推导；web 令牌走 HttpOnly Cookie，不暴露明文）。 */
 export function connStatusView() {
-  const cls = $("conn-dot")?.className ?? "dot off";
-  const checking = /\bbusy\b/.test(cls);
+  const checking = /\bbusy\b/.test(connClass);
   return serverStatusView({
-    serverOk: !checking && !/\boff\b/.test(cls),
+    serverOk: !checking && !/\boff\b/.test(connClass),
     checking,
     error: lastConnError || null,
     token: "",
     baseUrl: typeof location !== "undefined" ? location.origin : "",
   });
+}
+
+export function setConn(cls, title) {
+  connClass = `dot ${cls}`;
+  connTitle = String(title ?? "");
+  const dot = $("conn-dot");
+  if (dot) {
+    dot.className = connClass;
+    dot.title = connTitle;
+  }
+  // T14：薄壳抽屉顶栏的状态点跟随同一连接状态（无该元素/浏览器直连时 display:none，无副作用）。
+  const drawerDot = $("drawer-conn-dot");
+  if (drawerDot) drawerDot.className = connClass;
+  syncConnPanel();
+}
+
+/** 把连接状态同步进设置面板（原左上角独立状态点 / 弹层已并入设置面板）。 */
+export function syncConnPanel() {
+  if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
+  const status = $("settings-conn-status");
+  if (status) status.textContent = connTitle || t("topbar.disconnected");
+  const panel = $("conn-detail");
+  if (panel && typeof panel.append === "function" && typeof document.createElement === "function") {
+    renderConnDetail(panel, connStatusView(), connTitle || t("topbar.disconnected"));
+  }
 }
 
 /** B-22：把连接状态详情写进 #conn-detail（textContent 逐行，不拼 HTML）。 */
@@ -644,6 +661,7 @@ export function showError(message) {
   lastConnError = String(message ?? "");
   $("error-banner-text").textContent = message;
   $("error-banner").hidden = false;
+  syncConnPanel();
 }
 
 export function hideError() {

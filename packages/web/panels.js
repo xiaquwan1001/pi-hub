@@ -1,7 +1,7 @@
 // 面板与外围：设置面、存活上限、更新提示、首次运行向导、子代理面板、主题与字号。
 
 import { $, state, store, STORE_KEYS } from "./state.js";
-import { api, connStatusView, renderConnDetail, toast } from "./net.js";
+import { api, syncConnPanel, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
 import { bindSessionDefaults, loadSessionDefaults, renderSessionDefaults } from "./session-defaults.js";
@@ -186,6 +186,7 @@ export function renderSettings() {
   $("settings-cache").textContent = stats.count ? t("settings.cacheStats", { count: stats.count, bytes: formatBytes(stats.bytes) }) : t("settings.cacheEmpty");
   renderSettingsExtras();
   renderSettingsPlugins();
+  syncConnPanel();
   applyMaxLiveOperatorGate();
 }
 
@@ -234,7 +235,8 @@ export function applyLiveLimit(view) {
   const slot = $("live-slot");
   if (slot) {
     slot.hidden = !state.sessionId;
-    slot.textContent = cap > 0 ? slotView.text : `${slotView.text.split("/")[0]}/${capLabel}`;
+    // 窄侧边栏工具栏一行内只展示活跃会话数（上限仍在设置面板 / title 里），省横向空间。
+    slot.textContent = String(count);
     slot.title = t("settings.liveSlotTitle", { count, cap: capLabel, source: maxLiveSourceLabel(view.effective.source) });
     slot.setAttribute("aria-label", t("settings.liveSlotAria", { count, cap: capLabel }));
     slot.classList.toggle("full", slotView.full);
@@ -646,15 +648,6 @@ export async function checkUpdateNotice() {
   }
 }
 
-/** B-22（R-6）：点连接状态点开只读详情弹层（地址 / 掩码 token / 最后错误 / 状态色）。 */
-function toggleConnDetail() {
-  const dot = $("conn-dot"); const panel = $("conn-detail");
-  if (!dot || !panel) return;
-  if (anchoredMenu.anchor === dot && !panel.hidden) { closeAnchoredMenu(); return; }
-  renderConnDetail(panel, connStatusView(), dot.title);
-  openMenuAt(panel, dot);
-}
-
 // ---------- 首次运行向导（新手友好） ----------
 
 /** 首次运行弹一次「从易到难怎么连」（地址只取 /v1/reach 实测候选，不猜局域网 IP）。 */
@@ -726,7 +719,6 @@ export function bindPanels() {
     $("update-banner-more").textContent = full.hidden ? t("panels.expandChanges") : t("panels.collapse");
   });
   $("first-run-close").addEventListener("click", dismissFirstRun);
-  $("conn-dot").addEventListener("click", toggleConnDetail);
   // 槽位徽标 = 活跃会话清单（哪几个活着），清单底部再给「调整上限」一个低频入口
   $("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")));
   // 子代理徽标 = 本会话子代理面板（V2）：点开现取，不做后台轮询

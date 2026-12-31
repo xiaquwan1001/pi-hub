@@ -150,7 +150,7 @@ export const ZH_CN = {
   "settings.localeFollow": "跟随系统",
   "settings.localeZhCn": "简体中文",
   "settings.localeEn": "English",
-  "settings.origin": "服务端地址",
+  "settings.connection": "连接状态", "settings.origin": "服务端地址",
   "settings.originCurrent": "当前：{origin}",
   "settings.originSwitch": "切换",
   "settings.originHint": "网页由服务端托管，切换地址会跳到新源并重新登录。",

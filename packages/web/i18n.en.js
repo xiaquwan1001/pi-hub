@@ -149,7 +149,7 @@ export const EN = {
   "settings.localeFollow": "Follow system",
   "settings.localeZhCn": "简体中文",
   "settings.localeEn": "English",
-  "settings.origin": "Server address",
+  "settings.connection": "Connection status", "settings.origin": "Server address",
   "settings.originCurrent": "Current: {origin}",
   "settings.originSwitch": "Switch",
   "settings.originHint": "The web UI is hosted by the server; switching address jumps to the new origin and asks you to log in again.",

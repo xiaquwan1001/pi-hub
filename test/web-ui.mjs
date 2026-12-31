@@ -204,19 +204,16 @@ check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[
   const statusDotAt = titleBlock.indexOf('id="session-status-dot"');
   const titleAt = titleBlock.indexOf('id="session-title"');
   const statusBeforeTitle = statusDotAt >= 0 && titleAt > statusDotAt && titleBlock.includes('class="title-row"');
-  const drawerHtml = html.slice(html.indexOf('<aside id="drawer"'), html.indexOf("</aside>"));
-  const connAt = drawerHtml.indexOf('id="conn-dot"');
-  const headAt = drawerHtml.indexOf('<div class="drawer-head"');
-  const statusBarAt = drawerHtml.indexOf('<div class="drawer-status">');
-  const connAboveHead = statusBarAt >= 0 && connAt > statusBarAt && connAt < headAt;
-  const connNotInTopbar = !topbarHtml.includes('id="conn-dot"');
+  const settingsHtml = html.slice(html.indexOf('<section id="settings"'), html.indexOf("</section>", html.indexOf('<section id="settings"')));
+  const connInSettings = settingsHtml.includes('id="conn-dot"') && settingsHtml.includes('id="conn-detail"') && settingsHtml.includes('id="settings-conn-status"');
+  const connNotInDrawer = !html.slice(html.indexOf('<aside id="drawer"'), html.indexOf("</aside>")).includes('id="conn-dot"');
+  const noStandaloneConn = !html.includes('<div class="drawer-status">') && !html.includes('id="conn-detail" class="menu');
   check(
-    "顶栏运行态点 #session-status-dot 在标题行内、标题左边；连接点 #conn-dot 在左侧抽屉上方（搜索框之上，仍可点开连接详情）",
-    statusBeforeTitle && connAboveHead && connNotInTopbar &&
-      read("web/net.js").includes('const dot = $("conn-dot")') &&
-      read("web/panels.js").includes('$("conn-dot").addEventListener("click", toggleConnDetail)') &&
-      /\.drawer-status\s*\{[^}]*display:\s*flex/.test(css),
-    `statusDot=${statusBeforeTitle} connAboveHead=${connAboveHead} connNotInTopbar=${connNotInTopbar}`,
+    "顶栏运行态点 #session-status-dot 在标题行内、标题左边；连接状态点与详情并入设置面板（无独立视图/弹层）",
+    statusBeforeTitle && connInSettings && connNotInDrawer && noStandaloneConn &&
+      read("web/net.js").includes('export function syncConnPanel()') &&
+      read("web/panels.js").includes("syncConnPanel();"),
+    `statusDot=${statusBeforeTitle} connInSettings=${connInSettings} connNotInDrawer=${connNotInDrawer} noStandalone=${noStandaloneConn}`,
   );
   check(
     "顶栏运行状态由 session-apply.js#renderSessionTopbar 统一驱动（标题/运行态点/副标题）；status 事件不再改连接点",
@@ -544,7 +541,7 @@ check("HTML 有常驻错误横幅 + 关闭按钮", html.includes('id="error-bann
 const appSection = html.slice(html.indexOf('<section id="app"'), html.indexOf("<!-- 会话抽屉"));
 check("常驻错误横幅在 .app 之外（body 直下，脱离 fixed 层叠上下文）", appSection.indexOf('id="error-banner"') < 0 && html.includes('id="error-banner"'));
 check("横幅仍排在消息区之后（不挡输入框/发送键）", html.indexOf('id="error-banner"') > html.indexOf('id="messages"'));
-check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n(?:  lastConnError = [^\n]+\n)?  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
+check("showError 只无条件显示（不挂 3.2s 定时器）", /function showError\(message\) \{\n(?:  lastConnError = [^\n]+\n)?  \$\("error-banner-text"\)\.textContent = message;\n  \$\("error-banner"\)\.hidden = false;\n(?:  syncConnPanel\(\);\n)?\}/.test(app) && !/showError[\s\S]{0,200}setTimeout/.test(app));
 check("保留手动关闭", app.includes('$("error-banner-close").addEventListener("click", hideError)') && /function hideError\(\)/.test(app));
 for (const [fn, key, zhMsg] of [
   ["exportSession", "actions.exportFailed", "导出失败：{message}"],
@@ -1042,7 +1039,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "保存走 POST /v1/settings",
     /api\((?:endpointPath\("settings-set"\)|"\/v1\/settings"), \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app),
   );
-  check("槽位徽标显示 count/cap（B-14 liveSlotView）并可点开活跃会话清单", (/slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) || /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = cap > 0 \? slotView\.text :/.test(app)) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
+  check("槽位徽标只显示活跃会话数（B-14 liveSlotView；上限仍走 title）并可点开活跃会话清单", /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = String\(count\)/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
   check(
     "活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转",
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
@@ -2480,9 +2477,9 @@ function wgChecks({ html, css, app }) {
     app.includes('$("live-slot").addEventListener("click", () => toggleLiveMenu($("live-slot")))'),
   );
   check(
-    "live-slot 数字仍来自 /v1/settings（applyLiveLimit 落 count/cap）",
+    "live-slot 数字仍来自 /v1/settings（applyLiveLimit 只落活跃数，上限进 title/设置）",
     (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
-      (/slot\.textContent = `\$\{count\}\/\$\{capLabel\}`/.test(app) || /const slotView = liveSlotView\(count, cap\)/.test(app)),
+      /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = String\(count\)/.test(app),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
   check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
@@ -7016,7 +7013,7 @@ if (process.argv.includes("--selftest")) {
     b18: /drawerSearchState\(/.test(src.sessions) && /import \{ drawerSearchState \} from "\.\/model-search\.js"/.test(src.sessions),
     b20: /bindLongPress\(\$\("session-list"\), "\.session-item, \.group-title"/.test(src.drawer) && /rowMenuTrigger\(Math\.max\(elapsed, thresholdMs\), thresholdMs\)/.test(src.anchoredPopup) && /ROW_MENU_LONG_PRESS_MS/.test(src.anchoredPopup),
     b21: /updateDecision\(input\)\.due/.test(src.panels) && /normalizeUpdateInterval\(store\(SETTINGS_STORE_KEYS\.updateInterval\)\)/.test(src.panels),
-    b22: /id="conn-detail"/.test(src.html) && /serverStatusView\(/.test(src.net) && /renderConnDetail\(panel, connStatusView\(\)/.test(src.panels) && /\$\("conn-dot"\)\.addEventListener\("click", toggleConnDetail\)/.test(src.panels),
+    b22: /id="conn-detail"/.test(src.html) && /serverStatusView\(/.test(src.net) && /renderConnDetail\(panel, connStatusView\(\)/.test(src.net) && /export function syncConnPanel\(\)/.test(src.net) && /syncConnPanel\(\);/.test(src.panels),
     b23: /firstRunGuide\(reach\)/.test(src.panels) && /firstRunGuideView\(reach\)/.test(src.panels) && /import \{ firstRunGuide, firstRunGuideView \} from "\.\/model-firstrun\.js"/.test(src.panels),
   });
   const w1Good = w1Wiring(w1Src);

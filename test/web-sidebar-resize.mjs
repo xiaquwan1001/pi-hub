@@ -144,9 +144,11 @@ check(
   /body\.sidebar-resizing\s*\{[^}]*cursor:\s*col-resize[^}]*user-select:\s*none/.test(wideCss),
 );
 check(
-  "最窄侧栏不溢出：工具栏行可换行承接活跃会话数气泡（不再横向顶出抽屉）",
-  /\.workspace-sort-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/.test(css) &&
-    /\.workspace-sort-row \.live-slot\s*\{[^}]*margin-left:\s*auto/.test(css),
+  "最窄侧栏工具栏保持一行：功能键与活跃会话数气泡不换行（气泡只显示活跃数并留最小点击宽）",
+  /\.workspace-sort-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*nowrap/.test(css) &&
+    /\.workspace-sort-row \.live-slot\s*\{[^}]*margin-left:\s*auto/.test(css) &&
+    panelsSrc.includes("slot.textContent = String(count)") &&
+    /\.live-slot\s*\{[^}]*min-width:\s*28px/.test(css),
 );
 check(
   "工作区分组气泡可选两排：设置项 single/double + 持久键 + boot/切换应用 data-group-tabs-layout",
