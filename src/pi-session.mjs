@@ -546,6 +546,8 @@ export class LiveSession {
     if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
     if (out.emit) {
       if (out.emit.type === "user_message") {
+        // 插件直接投递的 user 不一定经过 HTTP prompt。
+        this.noteUserText(out.emit.text);
         // 对外 user_message 只在 message_end(user) 发出：先解析 pi 落盘的正式 entryId（短重试/缓冲），
         // 超时降级为无 entryId 旧行为；同一条 user 只发一次（message_start 不再发）。
         this.#holdUserMessage(out.emit, rec);

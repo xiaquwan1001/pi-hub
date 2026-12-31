@@ -69,7 +69,7 @@ const EMPTY_A1 = writeSession(1, { cwd: "/tmp/empty-a" });
 const EMPTY_A2 = writeSession(2, { cwd: "/tmp/empty-a" });
 const NAMED_B = writeSession(3, { cwd: "/tmp/empty-b", name: "空但我改过名" });
 const REAL_A = writeSession(4, { cwd: "/tmp/empty-a", messages: [userMsg("真问题"), asstMsg("真回答")] });
-const EMPTY_C = writeSession(5, { cwd: "/tmp/empty-c" });
+const EMPTY_C = writeSession(5, { cwd: "/tmp/empty-c", messages: [userMsg("【pi:restart:resume】继续")] });
 
 const { listSessions } = await import("../src/sessions-index.mjs");
 const { createHubServer } = await import("../src/server.mjs");
@@ -79,6 +79,7 @@ const { createHubServer } = await import("../src/server.mjs");
   const rows = listSessions({ limit: 50, force: true });
   const byId = new Map(rows.map((row) => [row.id, row]));
   check("索引层：没有 message 记录的文件 ⇒ empty:true", byId.get(EMPTY_A1)?.empty === true);
+  check("索引层：只有重启通知可有标题，但不算聊过", byId.get(EMPTY_C)?.preview === "【pi:restart:resume】继续" && byId.get(EMPTY_C)?.empty === true);
   check("索引层：真会话 ⇒ empty:false", byId.get(REAL_A)?.empty === false);
   checkWithBadSample(
     "索引层：命名过的空会话不算空（用户确实建过）",

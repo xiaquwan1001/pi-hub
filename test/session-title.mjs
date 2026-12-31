@@ -76,13 +76,23 @@ const named = writeSession(2, { name: "登录 bug 排查", turns: [FIRST, SECOND
 // 03 首条是空白 / 只有空格的消息：跳过空文本，取第一条非空用户消息。
 const spaced = writeSession(3, { turns: ["   ", SECOND] });
 
+const goal = "检查通知排序";
+const kickoff = `【pi:handoff:kickoff】 # ${goal}\n[交接] 来自父会话\n\n交接正文`;
+const reminder = "注意用量";
+const task = writeSession(4, { cwd: PROJECT, turns: [kickoff, reminder] });
+const reversed = writeSession(5, { turns: [reminder, kickoff] });
+
 const { listSessions } = await import("../src/sessions-index.mjs");
+const { LiveSession } = await import("../src/pi-session.mjs");
+const { AttachedSession } = await import("../src/attached-session.mjs");
 const { createHubServer } = await import("../src/server.mjs");
+const { sessionTitle } = await import("../packages/web/model-format.js");
 
 // ---------- 1) 索引层：标题 = 首条用户消息 ----------
 {
   const rows = listSessions({ limit: 50, force: true });
   const byId = new Map(rows.map((row) => [row.id, row]));
+  check("顺序反转时仍取首条，不给 kickoff 或提醒特殊优先级", byId.get(reversed.id)?.preview === reminder && byId.get(task.id)?.preview === kickoff);
   check("索引层：三轮对话的 preview = 首条用户消息", byId.get(conv.id)?.preview === FIRST, JSON.stringify(byId.get(conv.id)?.preview));
   checkWithBadSample(
     "索引层：preview 不是「最后一轮用户消息」",
@@ -94,6 +104,21 @@ const { createHubServer } = await import("../src/server.mjs");
   check("索引层：命名会话 name 保留 + preview 仍是首条", byId.get(named.id)?.name === "登录 bug 排查" && byId.get(named.id)?.preview === FIRST, JSON.stringify(byId.get(named.id)));
   check("索引层：首条是空白时取第一条非空用户消息", byId.get(spaced.id)?.preview === SECOND, JSON.stringify(byId.get(spaced.id)?.preview));
 }
+
+for (const Session of [LiveSession, AttachedSession]) {
+  const opts = { id: task.id, cwd: PROJECT, sessionFile: task.file, owner: {} };
+  const live = new Session(opts);
+  check(`${Session.name}：后续提醒不覆盖首条 user`,
+    live.noteUserText(kickoff) && !live.noteUserText(reminder) && live.firstUserText === kickoff);
+  const blank = new Session({ ...opts, sessionFile: spaced.file });
+  check(`${Session.name}：跳过空白，不跳过有内容的 user`, blank.adoptFirstUserText() && blank.firstUserText === SECOND);
+  const resumed = new Session(opts);
+  check(`${Session.name}：重新打开仍取首条 user`, resumed.adoptFirstUserText() && resumed.firstUserText === kickoff);
+}
+
+const injected = new LiveSession({ id: uuid(6), cwd: PROJECT, noToken: true });
+injected.onStdout(JSON.stringify({ type: "message_end", message: userMsg(kickoff) }) + "\n");
+check("绕过 HTTP 直接投递的 user 也按到达顺序取首条", !injected.noteUserText(reminder) && injected.snapshot().firstUserText === kickoff);
 
 // ---------- 2) 回归点：追加新一轮用户消息后，标题不变 ----------
 {
@@ -126,6 +151,9 @@ try {
   const body = await (await fetch(`${base}/v1/sessions?limit=50`, { headers: { cookie } })).json();
   const row = body.sessions.find((r) => r.id === conv.id);
   check("路由层：/v1/sessions 的 preview = 首条用户消息（客户端标题数据源）", row?.preview === FIRST, JSON.stringify(row?.preview));
+  const query = await (await fetch(`${base}/v1/sessions?hide_empty=1&q=${encodeURIComponent(goal)}`, { headers: { cookie } })).json();
+  const found = query.sessions.find((s) => s.id === task.id);
+  check("列表可按首条消息搜索，网页标题显示首行而非后续提醒", found?.preview === kickoff && sessionTitle(found) === `# ${goal}`);
 } finally {
   await hub.close?.();
   fs.rmSync(tmp, { recursive: true, force: true });

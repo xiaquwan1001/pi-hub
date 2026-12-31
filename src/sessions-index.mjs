@@ -5,6 +5,7 @@ import { sessionNameAt } from "./session-names.mjs";
 // 额外会话库根在**扫描时**合并：env（老 unit 兼容）∪ settings.json（运行时读）。
 // 不用 config.mjs 的 import 时常量当唯一真源——那样改 settings 就得重启 hub 才生效（r9）。
 import { extraSessionDirs } from "./settings.mjs";
+import { workingStateOf } from "./auto-status.mjs";
 import { SYSTEM_NOTIFY_TAG_RE } from "./queue-ops.mjs";
 import { attachmentsOf, stripAttachmentTail } from "./attachments.mjs";
 
@@ -148,18 +149,26 @@ export function isSystemNotifyText(text) {
   return typeof text === "string" && SYSTEM_NOTIFY_TAG_RE.test(text);
 }
 
+/** 标题不是「聊过」的证据。首条是通知时，空闲会话按与磁盘列表相同的有界索引判空。 */
+export function hasLiveContent(row) {
+  if (typeof row?.name === "string" && row.name.trim()) return true;
+  if (typeof row?.firstUserText !== "string" || !row.firstUserText.trim()) return false;
+  if (!isSystemNotifyText(row.firstUserText) || workingStateOf(row)) return true;
+  if (!row.sessionFile) return false;
+  try {
+    return readFileMeta(row.sessionFile, fs.statSync(row.sessionFile)).hasMessage;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * live 会话是否「有内容/真在干活」：有首条用户提问、有名字，或正在生成/压缩。
  * 刚建的空会话（无提问/无名字、idle）不算活跃：重启快照与恢复计划都跳过它，
  * 避免 hub 重启把一个空会话恢复成只有系统提示的「活跃会话」。
  */
 export function isMeaningfulLiveSession(row) {
-  if (!row || typeof row !== "object") return false;
-  if (typeof row.firstUserText === "string" && row.firstUserText.trim()) return true;
-  if (typeof row.name === "string" && row.name.trim()) return true;
-  if (row.isStreaming === true || row.isCompacting === true) return true;
-  const status = row.status;
-  return status === "running" || status === "thinking" || status === "compacting";
+  return workingStateOf(row) || hasLiveContent(row);
 }
 
 /**
@@ -215,12 +224,10 @@ function parseHead(text) {
               .map((b) => b.text)
               .join("\n");
       const trimmed = text.trim();
-      // 系统/插件通知（【pi:...】）走 user 通道但不是用户提问：不算「聊过」也不当标题。
+      // 标题只认第一条非空 user，不按正文或标签挑选。是否聊过独立判定。
+      if (trimmed && !meta.preview) meta.preview = trimmed.slice(0, PREVIEW_MAX);
       if (trimmed && isSystemNotifyText(trimmed)) continue;
       meta.hasMessage = true;
-      // 标题只用**首条**非空用户消息（用户 2026-12-12 报障：未命名会话的标题变成了每轮最新那句话的开头，
-      // 列表标题每轮都在变）。头部窗口里后续 user 消息一律不覆盖已记下的首条；纯空白不算一句。
-      if (trimmed && !meta.preview) meta.preview = trimmed.slice(0, PREVIEW_MAX);
     }
   }
   return meta;
@@ -340,9 +347,8 @@ function readFileMeta(file, stat) {
   let meta = { id: null, cwd: null, name: null, createdAt: null, preview: null, model: null, thinkingLevel: null, hasMessage: false, parentSessionId: null, lastStatus: "done", pending: false };
   try {
     meta = parseHead(readHead(file));
-    // preview 是客户端「未命名会话」的标题（**首条**用户消息，见 parseHead）：小窗口没见到用户消息时
-    // 读一次大窗口。只在缺 preview 时付出额外 I/O，结果仍按 mtime+size 缓存。
-    if (!meta.preview) {
+    // 只看到通知时已有标题，但后续消息可能在小窗口之外，仍需重试判空。
+    if (!meta.preview || !meta.hasMessage) {
       const big = parseHead(readHead(file, HEAD_RETRY_BYTES));
       if (big.preview) meta.preview = big.preview;
       meta.name = big.name;
@@ -400,6 +406,12 @@ function isEmptyMeta(meta) {
   return !meta?.hasMessage && !meta?.name;
 }
 
+/** 与列表同口径，续接与 attach 从已投影的活动路径取首条。 */
+export function firstUserPreview(messages) {
+  const first = messages.find((m) => m.role === "user" && typeof m.text === "string" && m.text.trim());
+  return first ? first.text.trim().slice(0, PREVIEW_MAX) : null;
+}
+
 /**
  * 单个会话文件里首条用户消息的文本（截断 `PREVIEW_MAX`）；文件不存在/坏行/还没有用户消息 → null。
  * 续会话（resume）时 `LiveSession` 用它补 `firstUserText`：pi 不会重放首条用户消息。
@@ -410,10 +422,7 @@ export function readFilePreview(file) {
   try {
     // 与 readHistory 同源解析（按树活动路径取首条 user 消息）：老线性文件结果与 parseHead 一致，
     // 树文件不会把旁支上的 user 消息当成标题（与列表 preview 的 parseHead 口径相比，这里更严格）。
-    const first = readHistory(file).find(
-      (m) => m.role === "user" && typeof m.text === "string" && m.text.trim() && !isSystemNotifyText(m.text),
-    );
-    return first ? first.text.trim().slice(0, PREVIEW_MAX) : null;
+    return firstUserPreview(readHistory(file));
   } catch {
     return null;
   }

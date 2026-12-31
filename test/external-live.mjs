@@ -48,7 +48,7 @@ const ownerProc = spawn("sleep", ["120"], { stdio: "ignore" });
 const OWNER_PID = ownerProc.pid;
 const OWNER_START = core.procStartTime(OWNER_PID);
 
-function writeFixture(id, { pending = true } = {}) {
+function writeFixture(id, { pending = true, text = `fixture ${id}` } = {}) {
   const projDir = path.join(SESSIONS, `--${CWD.replace(/^[/\\]/, "").replace(/[/\\]/g, "-")}--`);
   fs.mkdirSync(projDir, { recursive: true });
   const ts = new Date().toISOString();
@@ -59,7 +59,7 @@ function writeFixture(id, { pending = true } = {}) {
       id: "m-1",
       parentId: null,
       timestamp: ts,
-      message: { role: "user", content: [{ type: "text", text: `fixture ${id}` }] },
+      message: { role: "user", content: [{ type: "text", text }] },
     },
   ];
   if (!pending) {
@@ -112,7 +112,8 @@ const ID_ACTIVE = "ext-active";
 const ID_IDLE = "ext-idle";
 const ID_PLAIN = "ext-plain";
 const ID_VIEWER = "ext-viewer";
-const fileActive = writeFixture(ID_ACTIVE, { pending: true });
+const kickoff = "【pi:handoff:kickoff】 # 首轮任务";
+const fileActive = writeFixture(ID_ACTIVE, { pending: true, text: kickoff });
 const fileIdle = writeFixture(ID_IDLE, { pending: false });
 const filePlain = writeFixture(ID_PLAIN, { pending: true });
 const fileViewer = writeFixture(ID_VIEWER, { pending: true });
@@ -174,6 +175,7 @@ try {
   const byId = new Map((list.body.sessions ?? []).map((r) => [r.id, r]));
   const active = byId.get(ID_ACTIVE);
   const idle = byId.get(ID_IDLE);
+  check("外部会话首轮等待回答时，首条 user 已显示为列表摘要", active?.preview === kickoff && active?.empty === false);
   const plain = byId.get(ID_PLAIN);
   const viewer = byId.get(ID_VIEWER);
   check(

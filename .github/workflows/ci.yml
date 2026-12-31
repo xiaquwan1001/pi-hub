@@ -127,6 +127,8 @@ jobs:
           node test/public-url.mjs
           node test/reach.mjs
           node test/project-session-dir.mjs
+          node test/session-title.mjs
+          node test/empty-session.mjs
           node test/cli-serve.mjs
           node test/cli-ask-guard.mjs
           node test/help-surface.mjs

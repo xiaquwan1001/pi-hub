@@ -19,7 +19,7 @@ import {
   ensureToken,
   readToken,
 } from "./config.mjs";
-import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, customMessageContentText, danglingToolCallWarnings, findSession, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
+import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, customMessageContentText, danglingToolCallWarnings, findSession, hasLiveContent, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchNeedsBody, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
 import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
@@ -1224,7 +1224,7 @@ function mergedSessions(
       // （pi 的 parentSession 与 hub 的 handoffs.json 聚合）
       ...lineageForRow(entry.id),
       // 只增字段：`empty` = 这条会话没真的聊过（磁盘没有 message 记录、live 也没首条提问、没命名）
-      empty: Boolean(entry.empty) && !entry.preview && !session?.name && !livePreview(session),
+      empty: Boolean(entry.empty) && !externalPending && !hasLiveContent(session),
     };
   });
   for (const [id, session] of live) {
@@ -1238,7 +1238,7 @@ function mergedSessions(
     const waiting = WAITING_NONE;
     const contentMs = contentUpdatedAtMs(session.sessionFile ?? liveObj?.sessionFile, liveObj?.lastContentAt);
     const liveUpdatedAt = contentMs > 0 ? new Date(contentMs).toISOString() : (typeof session.startedAt === "string" ? session.startedAt : null);
-    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !livePreview(session) && !session.name, ...lineageForRow(id) });
+    rows.push({ id, name: session.name, preview: livePreview(session), cwd: session.cwd, cwdExists: workspaceDirExists(session.cwd), model: modelAlias(session.model), updatedAt: liveUpdatedAt, createdAt: session.startedAt, live: true, status: session.status, pid: session.pid ?? null, parked: liveness === LIVENESS.parked, liveness, ...waiting, inactive: inactiveIds instanceof Set ? inactiveIds.has(id) : false, lastStatus: rowLastStatus(session, null), empty: !hasLiveContent(session), ...lineageForRow(id) });
   }
   // 全局降序：排序必须在去重之前，同一 id 多行时才保留「先到（更新）」那行作为排序位。
   sortSessionRows(rows);
@@ -2633,7 +2633,7 @@ export function createHubServer({
         liveness: pending ? LIVENESS.active : LIVENESS.inactive,
         pid: ext.pid,
         inactive: inactiveIds.has(entry.id),
-        empty: Boolean(entry.empty) && !entry.preview && !entry.name,
+        empty: entry.empty && !pending,
         pending,
       });
     }
@@ -3686,13 +3686,13 @@ export function createHubServer({
         let liveRows = registry.list();
         if (hideEmpty) {
           diskRows = diskRows.filter((row) => !row.empty);
-          liveRows = liveRows.filter((row) => row.firstUserText || row.name);
+          liveRows = liveRows.filter(hasLiveContent);
         }
         // live 行用内容时间（磁盘内容时间/内容钟/startedAt）而不是 lastActivity，与 /v1/sessions 同口径。
         // cwdExists 由这里补上（registry 快照没有磁盘扫描字段），供 aggregateWorkspaces 产出 `exists`。
         const registryLiveIds = new Set(liveRows.map((row) => row.id));
         const externalWorkspaceRows = externalLiveRows()
-          .filter((row) => !registryLiveIds.has(row.id) && (!hideEmpty || row.preview || row.name))
+          .filter((row) => !registryLiveIds.has(row.id) && (!hideEmpty || !row.empty))
           .map((row) => ({ id: row.id, cwd: row.cwd, updatedAt: row.updatedAt, cwdExists: row.cwdExists, name: row.name, firstUserText: row.preview }));
         liveRows = liveRows.map((row) => ({ ...row, updatedAt: liveContentUpdatedAt(row.id, row), cwdExists: workspaceDirExists(row.cwd) }));
         liveRows = liveRows.concat(externalWorkspaceRows);

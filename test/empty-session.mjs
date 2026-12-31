@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * 空会话 × 系统通知（hub 活跃判定修正）：
- *   1) `【pi:...】` 系统通知（如重启续接提示）走 user 通道，但不算「聊过」：不设 hasMessage/preview；
- *   2) `readFilePreview` 也跳过它（续会话不把系统条当首条用户消息）；
+ *   1) 只有系统通知的会话仍算空，不能靠标题判断是否聊过；
+ *   2) 标题按首条非空 user 消息取，不按内容筛选，列表与续会话同口径；
  *   3) 空会话（无提问/无名字且未在生成）不进重启快照、不恢复（reason=empty）；
  *   4) 阴性控制：真实用户消息 / 有名字 / 正在生成仍算数。
  *
@@ -74,14 +74,13 @@ const sessionRec = (id, cwd = "/w") => ({ type: "session", id, cwd, timestamp: T
 const userMsg = (id, text) => ({ type: "message", id, timestamp: TS, message: { role: "user", content: [{ type: "text", text }] } });
 
 // 1) 只有系统通知（重启续接）的会话仍算空会话
-const notifyFile = writeFile("notify.jsonl", [
-  sessionRec("s-notify"),
-  userMsg("u1", "【pi:restart:resume】hub 重启/更新打断了上一轮执行，请检查盘上最新进度并继续。"),
-]);
-// 2) 系统通知 + 真实提问：跳过通知，标题取真实提问
-writeFile("notify-then-real.jsonl", [
+const notice = "【pi:restart:resume】hub 重启/更新打断了上一轮执行，请检查盘上最新进度并继续。";
+const notifyFile = writeFile("notify.jsonl", [sessionRec("s-notify"), userMsg("u1", notice)]);
+// 2) 后续提问只改变空会话状态，不改变标题。
+const mixedFile = writeFile("notify-then-real.jsonl", [
   sessionRec("s-notify-real"),
   userMsg("u1", "【pi:restart:resume】继续"),
+  { type: "custom", data: "x".repeat(65536) }, // 后续真实消息在首个索引窗口以外
   userMsg("u2", "帮我看下这个报错"),
 ]);
 // 3) 普通真实提问（阴性控制）
@@ -91,22 +90,17 @@ const rows = listSessions({ limit: 100 });
 const byId = new Map(rows.map((r) => [r.id, r]));
 
 check(
-  "仅系统通知的会话 ⇒ empty=true 且 preview=null",
-  byId.get("s-notify")?.empty === true && byId.get("s-notify")?.preview === null,
+  "仅系统通知的会话 ⇒ empty=true，仍有首条 user 摘要",
+  byId.get("s-notify")?.empty === true && byId.get("s-notify")?.preview === notice,
   JSON.stringify({ empty: byId.get("s-notify")?.empty, preview: byId.get("s-notify")?.preview }),
 );
 check(
-  "系统通知 + 真实提问 ⇒ empty=false 且标题取真实提问（不被通知占位）",
-  byId.get("s-notify-real")?.empty === false && byId.get("s-notify-real")?.preview === "帮我看下这个报错",
+  "系统通知 + 真实提问 ⇒ empty=false，标题仍是首条 user",
+  byId.get("s-notify-real")?.empty === false && byId.get("s-notify-real")?.preview === "【pi:restart:resume】继续",
   JSON.stringify({ empty: byId.get("s-notify-real")?.empty, preview: byId.get("s-notify-real")?.preview }),
 );
 check("阴性控制：真实提问会话 empty=false / preview 正确", byId.get("s-real")?.empty === false && byId.get("s-real")?.preview === "普通提问正文");
-check("readFilePreview 跳过系统通知（返回 null）", readFilePreview(notifyFile) === null, String(readFilePreview(notifyFile)));
-check(
-  "readFilePreview 跳过系统通知取后续真实提问",
-  readFilePreview(path.join(PROJECT, "notify-then-real.jsonl")) === "帮我看下这个报错",
-  String(readFilePreview(path.join(PROJECT, "notify-then-real.jsonl"))),
-);
+check("续会话取首条 user，不按标签跳过", readFilePreview(notifyFile) === byId.get("s-notify")?.preview && readFilePreview(mixedFile) === "【pi:restart:resume】继续");
 
 // 4) 重启快照跳过空会话；有名字/正在生成的保留
 const LIVE = [
@@ -120,6 +114,12 @@ check(
   snap.length === 2 && snap.some((r) => r.sessionId === "named") && snap.some((r) => r.sessionId === "streaming") && !snap.some((r) => r.sessionId === "empty-idle"),
   JSON.stringify(snap.map((r) => r.sessionId)),
 );
+
+const resumed = snapshotLiveSessions({ list: () => [
+  { id: "only-notice", sessionFile: notifyFile, firstUserText: readFilePreview(notifyFile), status: "idle" },
+  { id: "also-chat", sessionFile: mixedFile, firstUserText: readFilePreview(mixedFile), status: "idle" },
+] });
+check("有标题不代表需要重启恢复：只有通知时跳过，后续有对话时保留", resumed.length === 1 && resumed[0].sessionId === "also-chat");
 
 // 5) planResume 跳过旧版快照里的空会话（reason=empty）；阴性控制：有标题仍进候选
 const legacy = [

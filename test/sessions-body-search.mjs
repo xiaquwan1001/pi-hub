@@ -430,7 +430,9 @@ try {
   console.log("--- negative controls (content boundaries) ---");
   {
     const notify = await search(qs({ q: "notifytoken", scope: "title,text,thinking,tool" }));
-    check("阴性：`【pi:…】` 系统通知不算正文（任何 scope 都不命中）", notify.body.total === 0 && notify.body.hits.length === 0, JSON.stringify(notify.body.hits));
+    check("通知作为首条 user 仅命中标题", hitIds(notify.body).join() === "s-notify" && notify.body.hits[0].bestRole === "title", JSON.stringify(notify.body.hits));
+    const notifyBody = await search(qs({ q: "notifytoken", scope: "text,thinking,tool" }));
+    check("阴性：`【pi:…】` 系统通知仍不算正文", notifyBody.body.total === 0 && notifyBody.body.hits.length === 0, JSON.stringify(notifyBody.body.hits));
     const attachTail = await search(qs({ q: "attachtoken" }));
     check("阴性：附件尾注路径不参与匹配", attachTail.body.total === 0, JSON.stringify(attachTail.body.hits));
     const attachBody = await search(qs({ q: "看图" }));

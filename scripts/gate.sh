@@ -441,7 +441,8 @@ case "$MODE" in
     # 判活回收 × 交棒血缘联动：active 不杀 / idle 兜底回收 / settled 即时释放 / 周期 reaper / handedOffTo + 阴控
     run_step "liveness-reclaim" 300 node "$HUB/test/liveness-reclaim.mjs"
     run_step "liveness-reclaim:selftest" 600 node "$HUB/test/liveness-reclaim.mjs" --selftest
-    # 空会话 × 系统通知（【pi:...】不算聊过；重启快照/恢复跳过空会话）+ selftest 坏样本
+    # 标题按首条 user 取；系统通知是否算聊过、重启是否恢复另判。
+    run_step "session-title" 60 node "$HUB/test/session-title.mjs"
     run_step "empty-session" 180 node "$HUB/test/empty-session.mjs"
     run_step "empty-session:selftest" 300 node "$HUB/test/empty-session.mjs" --selftest
     # 会话状态唯一投影（session-ops-panel-r1 Phase 1）：真值表（working/parked/inactive/handedOff/closed/attached/external/empty）

@@ -26,7 +26,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
-import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias, turnPending } from "./sessions-index.mjs";
+import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, firstUserPreview, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias, turnPending } from "./sessions-index.mjs";
 import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
@@ -238,7 +238,6 @@ export class AttachedSession {
       throw new HttpError(404, `session file not found: ${this.sessionFile}`, "unknown_session");
     }
     this.log("attach mode", this.id, `owner pid ${this.owner.pid}`, this.sessionFile);
-    this.adoptFirstUserText();
     const messages = this.#refreshProjection();
     // 续接已有历史：与 LiveSession.adoptCounters 同口径，按活动路径种入 turnIndex/messageIndex。
     // 否则计数从 0 起，attach 后新落盘记录会从 L1:1 起与历史首条 assistant 撞号。
@@ -275,10 +274,7 @@ export class AttachedSession {
     // isStreaming 的语义改成「这一轮还没收口」，不再用「最近 1.5 s 有增长」：
     // 上游慢时文件长时间不增长，但这一轮明确还在跑（尾部是 user / toolResult / 带 toolCall 的 assistant）。
     this.state.isStreaming = this.pendingTurn || this.resyncPendingLostAt > 0;
-    if (!this.firstUserText) {
-      const first = messages.find((m) => m.role === "user" && m.text);
-      if (first) this.firstUserText = first.text.slice(0, PREVIEW_MAX);
-    }
+    this.adoptFirstUserText(messages);
     return messages;
   }
 
@@ -538,6 +534,7 @@ export class AttachedSession {
       // 图片/附件只有路径文本，没有二进制通道；协议 additive `attachments[]` 由同一投影函数给出
       // （attach 转发落盘的 `[附件] path` 尾注与桌面写者落盘的内联 image 块都走 `attachmentsOf`）。
       const ev = { type: "user_message", text: textOf(m), ts, source: "attach" };
+      this.noteUserText(ev.text);
       // D3：attach 的 user_message 也带已有 `rec.id` 作正式 entryId（展示/选择器/对账用；仍 attached_read_only）；
       // 老数据缺 rec.id 时不写（不伪造）。
       if (recId) ev.entryId = recId;
@@ -794,12 +791,10 @@ export class AttachedSession {
     return true;
   }
 
-  adoptFirstUserText() {
+  adoptFirstUserText(messages) {
     if (this.firstUserText) return false;
-    const first = readHistory(this.sessionFile).find((m) => m.role === "user" && m.text);
-    if (!first) return false;
-    this.firstUserText = first.text.slice(0, PREVIEW_MAX);
-    return true;
+    this.firstUserText = firstUserPreview(messages ?? readHistory(this.sessionFile));
+    return Boolean(this.firstUserText);
   }
 
   touch() {
