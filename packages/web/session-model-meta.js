@@ -10,7 +10,7 @@ import { shellUiActive } from "./platform-shell.js";
 import { clearModelChoice, explicitModel, modelChangeFor, switchLiveModel, waitForModel } from "./session-model-choice.js";
 import {
   defaultModelOptionLabel, defaultThinkingOptionLabel, matchModelValue, modelOptionValue, modelValueCandidates,
-  pickSessionModel, resolveDefaultModel, thinkingLevelLabel, thinkingOptionValue,
+  pickSessionModel, resolveDefaultModel, thinkingChipChoices, thinkingLevelLabel, thinkingOptionValue,
 } from "./model.js";
 
 /** 模型/强度选择器展开态：首次发送后收起（新草稿仍展开；点顶栏模型/强度标签可再展开）。 */
@@ -113,7 +113,40 @@ export function renderThinkingOptions(levels, selectedLevel = null) {
     select.append(option);
   }
   select.value = value;
+  renderThinkingChips(thinkingChipChoices(list, effective, { hasSession, defaultLevel: state.defaultLevel }));
   refreshPickerLabels();
+}
+
+/** 推理强度分段 chips（＋面板薄壳）：原生 radio + label，方向键/焦点由浏览器提供；点击回写 #thinking-select 并触发原 change 监听。 */
+function renderThinkingChips(choices) {
+  const host = $("thinking-chips");
+  if (!host || typeof host.querySelectorAll !== "function") return;
+  host.textContent = "";
+  host.setAttribute("role", "radiogroup");
+  host.setAttribute("aria-label", t("composer.thinking"));
+  (choices?.levels ?? []).forEach((level, index) => {
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.className = "chip-input";
+    input.name = "thinking-level-chips";
+    input.id = `thinking-chip-${index}`;
+    input.value = level;
+    input.dataset.value = level;
+    input.checked = level === choices.selected;
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      const select = $("thinking-select");
+      if (!select) return;
+      select.value = level;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const chip = document.createElement("label");
+    chip.className = "chip" + (level === choices.selected ? " active" : "");
+    chip.setAttribute("for", input.id);
+    chip.dataset.value = level;
+    chip.textContent = thinkingLevelLabel(level);
+    host.append(input, chip);
+  });
 }
 
 /** 顶栏会话模型 + 思考强度（唯一展示位；只读当前会话真源，不跟其它会话/选择器缓存串台）。 */
@@ -155,6 +188,8 @@ export function applyThinkingLevel(level) {
     }
     select.value = value;
   }
+  const levels = state.levels?.length ? state.levels : state.defaultLevels;
+  renderThinkingChips(thinkingChipChoices(levels, state.level, { hasSession: Boolean(state.sessionId), defaultLevel: state.defaultLevel }));
   renderSessionModelMeta();
 }
 

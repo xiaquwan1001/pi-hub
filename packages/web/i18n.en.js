@@ -37,7 +37,7 @@ export const EN = {
   "drawer.searchPlaceholder": "Search workspaces/sessions…",
   // P2-4（dispatch-r16）：drawer.searchClear 预留键（与 zh-CN 同键），随 dialogs 翻译批次消费。
   "drawer.searchClear": "Clear search",
-  "drawer.newSessionWorkspace": "New session (choose workspace)",
+  "drawer.newSessionWorkspace": "New session (choose workspace)", "drawer.newChat": "New chat", "drawer.newWorkspace": "New workspace", "drawer.search": "Search", "drawer.workspaces": "Workspaces", "drawer.workspaceAdded": "Workspace added: {path}",
   "drawer.refresh": "Refresh sessions",
   "drawer.markAllRead": "Mark all as read",
   "drawer.markAllRead.done": "All marked as read",

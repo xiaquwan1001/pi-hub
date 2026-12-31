@@ -9,6 +9,7 @@ import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
+import { shellUiActive } from "./platform-shell.js";
 import { applyGroupTabsLayout } from "./group-tabs.js";
 export { applyGroupTabsLayout };
 import { renderAttachments, renderSendMode } from "./composer.js";
@@ -245,9 +246,11 @@ export function applyLiveLimit(view) {
   const slotView = liveSlotView(count, cap);
   const slot = $("live-slot");
   if (slot) {
-    slot.hidden = !state.sessionId;
+    // 薄壳对齐旧端「工作区 0/N」：无会话也显示计数，且带上限；浏览器直连保持原口径。
+    const shell = shellUiActive();
+    slot.hidden = !state.sessionId && !shell;
     // 窄侧边栏工具栏一行内只展示活跃会话数（上限仍在设置面板 / title 里），省横向空间。
-    slot.textContent = String(count);
+    slot.textContent = shell ? slotView.text : String(count);
     slot.title = t("settings.liveSlotTitle", { count, cap: capLabel, source: maxLiveSourceLabel(view.effective.source) });
     slot.setAttribute("aria-label", t("settings.liveSlotAria", { count, cap: capLabel }));
     slot.classList.toggle("full", slotView.full);

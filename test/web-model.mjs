@@ -52,7 +52,7 @@ import {
   processFoldLabel,
   processGroupHeaderLabel,
   processGroupLabel,
-  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems, draftSessionTitle,
+  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems, draftSessionTitle, mergeTopbarRow, shellSubtitleHidden, thinkingChipChoices,
   sessionRuntimeStatus, sessionRuntimeView,
   setProcessFolded,
   shouldAutoCheckUpdate,
@@ -549,6 +549,25 @@ check("运行态：只读 viewer/桌面 owner 有活写者", sessionRuntimeStatu
 check("运行态：非 live + inactive ⇒ inactive", sessionRuntimeStatus({ row: { live: false, inactive: true } }) === "inactive");
 check("运行态视图 dot class：未运行=off/生成中=running/空闲=idle", sessionRuntimeView({ row: { live: false } }).dotClass === "dot off" && sessionRuntimeView({ streaming: true }).dotClass === "dot running" && sessionRuntimeView({ row: { live: true, status: "idle" } }).dotClass === "dot idle");
 check("运行态文案：未运行/生成中/空闲/待唤醒走 i18n 键表", sessionRuntimeView({ row: { live: false } }).text === "未运行" && sessionRuntimeView({ streaming: true }).text === "生成中" && sessionRuntimeView({ row: { live: true, status: "idle" } }).text === "空闲" && sessionRuntimeView({ row: { live: true, status: "idle", liveness: "parked" } }).text === "待唤醒");
+
+// ---------- FIX-B：顶栏标题合并 / 薄壳空闲副行 / 推理强度 chips ----------
+check("mergeTopbarRow：live 行 name/preview 为 null 不盖掉列表行会话名（顶栏与抽屉标题一致）",
+  mergeTopbarRow({ id: "s1", name: "UI 对齐基准会话", preview: "首条消息" }, { id: "s1", name: null, preview: null, live: true, status: "idle" }).name === "UI 对齐基准会话" &&
+    mergeTopbarRow({ id: "s1", name: "UI 对齐基准会话", preview: "首条消息" }, { id: "s1", name: null, preview: null, live: true }).preview === "首条消息" &&
+    mergeTopbarRow({ id: "s1" }, { id: "s1", live: true, status: "running" }).live === true &&
+    sessionTitle(mergeTopbarRow({ name: "UI 对齐基准会话", preview: "请帮我检查项目结构" }, { name: null })) === "UI 对齐基准会话");
+check("mergeTopbarRow 不回退 0.93.10：无会话名时索引+追问取本轮追问",
+  sessionTitle(mergeTopbarRow({ name: null, preview: "title: 旧标题\npi --session 3aa59bb2-f989-423d-9969-fd66996988ac\n请继续" }, { name: null })) === "请继续");
+check("shellSubtitleHidden：仅薄壳 idle/无会话草稿隐藏；忙碌与浏览器不隐藏",
+  shellSubtitleHidden({ shell: true, hasSession: true, runtimeState: "idle" }) === true &&
+    shellSubtitleHidden({ shell: true, hasSession: false }) === true &&
+    shellSubtitleHidden({ shell: true, hasSession: true, runtimeState: "generating" }) === false &&
+    shellSubtitleHidden({ shell: true, hasSession: true, runtimeState: "parked" }) === false &&
+    shellSubtitleHidden({ shell: false, hasSession: true, runtimeState: "idle" }) === false);
+check("thinkingChipChoices：保留可选档位与当前选中态（会话含默认档位也落具体 chip；草稿高亮默认档位）",
+  JSON.stringify(thinkingChipChoices(["off", "low", "medium", "high"], "medium", { hasSession: true, defaultLevel: "medium" })) === JSON.stringify({ levels: ["off", "low", "medium", "high"], selected: "medium" }) &&
+    JSON.stringify(thinkingChipChoices(["off", "low", "medium", "high"], "", { hasSession: false, defaultLevel: "low" })) === JSON.stringify({ levels: ["off", "low", "medium", "high"], selected: "low" }) &&
+    JSON.stringify(thinkingChipChoices(["off", "low"], "high", { hasSession: true, defaultLevel: "low" })) === JSON.stringify({ levels: ["off", "low", "high"], selected: "high" }));
 
 // ---------- 复制会话索引：可选单行标题（12 个汉字宽）+ 完整恢复命令 ----------
 const resumeText = sessionResumeInfoText({
@@ -4539,7 +4558,7 @@ function w2WiringChecks(src, sink) {
     /finalizeMessage[\s\S]{0,500}shouldAutoRead\(store\(AUTO_READ_STORE_KEY\)\)/.test(String(src.messages)));
   sink("B-33 接线：dialogs.js#runMsgAction usage 打开统计弹层并定位（usageActionTarget/openUsageStats）",
     String(src.dialogs).includes("usageActionTarget()") && String(src.dialogs).includes("openUsageStats(detail)") && String(src.dialogs).includes('row?.scrollIntoView'));
-  sink("B-26 接线：dialogs.js share 合并为轮次多选（startTurnSelection；不再单轮直下/分享分支）", String(src.dialogs).includes('if (act === "share") {\n    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。\n    startTurnSelection(item);') && !String(src.dialogs).includes("shareTurnMarkdown(") && !String(src.dialogs).includes("downloadMarkdownText("));
+  sink("B-26 接线：dialogs.js share/selectTurn 均进入轮次多选；selectText 走原始 Markdown 弹窗（不再误进多选）", /if \(act === "share"\) \{[\s\S]{0,120}?startTurnSelection\(item\);/.test(String(src.dialogs)) && /if \(act === "selectTurn"\) \{[\s\S]{0,200}?startTurnSelection\(item\);/.test(String(src.dialogs)) && /if \(act === "selectText"\) \{[\s\S]{0,80}?openSelectTextModal\(item\?\.text \?\? ""\);/.test(String(src.dialogs)) && !String(src.dialogs).includes("shareTurnMarkdown(") && !String(src.dialogs).includes("downloadMarkdownText("));
   sink("B-19 接线：dialogs.js 用 w1 冻结 workspaceMenuActions 同步组头菜单 + copy-path/hide 动作",
     String(src.dialogs).includes("workspaceMenuActions(groupMenuCtx())") && String(src.dialogs).includes('act === "copy-path"'));
   sink("B-27 接线：msg-menu.js 用 messageMenuActions 项表（不在渲染层定义同名纯函数）",

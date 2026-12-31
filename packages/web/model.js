@@ -688,7 +688,7 @@ export {
   formatDuration,
   thinkingLevelLabel,
   toolStateText,
-  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems,
+  sessionTitle, sessionTitleFull, sessionTitleSnippet, firstUserTextFromItems, mergeTopbarRow,
   formatContextWindow,
   formatTurnSeconds,
   formatTokens,
@@ -696,7 +696,7 @@ export {
   usagePieLitCount, toolInputText,
   turnUsageText, turnAggregateUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, hasTurnUsage, turnUsageStats, turnStatsUsageRows, usageActionTarget,
 } from "./model-format.js";
-export { usageContextWindow, modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel, resolveDefaultModel, defaultModelOptionLabel, defaultThinkingOptionLabel, modelOptionValue, thinkingOptionValue } from "./model-select.js";
+export { usageContextWindow, modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel, resolveDefaultModel, defaultModelOptionLabel, defaultThinkingOptionLabel, modelOptionValue, thinkingOptionValue, thinkingChipChoices } from "./model-select.js";
 export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems, liveMessageKey, mergeStreamText, planReplayText, blockIndexFromEvent, terminationNotice } from "./model-blocks.js";
 export {
   menuPlacement,
@@ -752,7 +752,7 @@ export {
   nativeHelpText,
   nativeModelListText,
 } from "./model-update.js";
-export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionRuntimeStatus, sessionRuntimeView, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
+export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionRuntimeStatus, sessionRuntimeView, shellSubtitleHidden, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
   greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, orderInteractionGroupRows,
   reconcileWorkspaceIndex, refreshWorkspaceSortState,
   PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";

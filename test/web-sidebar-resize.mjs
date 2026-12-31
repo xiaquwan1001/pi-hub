@@ -147,7 +147,7 @@ check(
   "最窄侧栏工具栏保持一行：功能键与活跃会话数气泡不换行（气泡只显示活跃数并留最小点击宽）",
   /\.workspace-sort-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*nowrap/.test(css) &&
     /\.workspace-sort-row \.live-slot\s*\{[^}]*margin-left:\s*auto/.test(css) &&
-    panelsSrc.includes("slot.textContent = String(count)") &&
+    panelsSrc.includes("slot.textContent = shell ? slotView.text : String(count)") &&
     /\.live-slot\s*\{[^}]*min-width:\s*28px/.test(css),
 );
 check(

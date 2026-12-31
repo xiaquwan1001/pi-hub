@@ -1074,7 +1074,9 @@ check(
       welcomeSrc.includes('["shell.suggestProjects", "shell.suggestToday"]') &&
       welcomeSrc.includes('prompt.value = t(key)') && welcomeSrc.includes("prompt.focus()") &&
       !/send\(/.test(welcomeSrc) && !/btn-send/.test(welcomeSrc) &&
-      messagesSrc.includes("shellUiActive() && !state.streaming") && messagesSrc.includes("buildShellWelcome()") &&
+      welcomeSrc.includes("welcome-cwd-chip") && welcomeSrc.includes("onPickCwd") &&
+      welcomeSrc.includes("displayPathLabel(cwd, null)") &&
+      messagesSrc.includes("shellUiActive() && !state.streaming") && messagesSrc.includes("buildShellWelcome({ onPickCwd: pickWelcomeCwd })") &&
       messagesSrc.includes('box.querySelectorAll(".empty, .welcome").forEach((el) => el.remove())') &&
       rawCss.includes("html.pihub-shell .welcome-logo"),
   );
@@ -1092,8 +1094,8 @@ check(
       html.includes('class="auto-read-off"') && html.includes('class="auto-read-on"') &&
       !rawCss.includes('content: "🔇"') && !rawCss.includes('content: "🔊"') &&
       fs.readFileSync(path.join(WEB, "platform-shell.js"), "utf8").includes('return shellUiActive() && text === "pi hub" ? "Pi" : text;') &&
-      shellMobileSrc.includes('#btn-shell-compact') && shellMobileSrc.includes('t("topbar.compact")') &&
-      shellMobileSrc.includes('addEventListener("pointerdown"') &&
+      !shellMobileSrc.includes("#btn-shell-compact") && !shellMobileSrc.includes("ensureShellMenuCompact") &&
+      (html.slice(html.indexOf('<div id="menu"'), html.indexOf("</div>", html.indexOf('<div id="menu"'))).match(/id="btn-compact"/g) ?? []).length === 1 &&
       fs.readFileSync(path.join(WEB, "session-apply.js"), "utf8").includes("shellDisplayTitle(title)"),
   );
   check(
@@ -1119,7 +1121,11 @@ check(
       html.includes('class="panel-label" data-i18n="composer.panel.file"') &&
       html.includes('class="panel-label" data-i18n="composer.panel.image"') &&
       html.includes('id="panel-usage-label"') && html.includes('class="panel-icon"') &&
-      rawCss.includes("html.pihub-shell .composer-panel-items .select .sr"),
+      rawCss.includes("html.pihub-shell .composer-panel-items .select .sr") &&
+      html.includes('id="thinking-chips"') &&
+      rawCss.includes("html.pihub-shell .composer-panel-items .panel-thinking .thinking-chips") &&
+      rawCss.includes("html.pihub-shell .composer-panel-items .panel-thinking select {\n  display: none;\n}") &&
+      fs.readFileSync(path.join(WEB, "session-model-meta.js"), "utf8").includes("renderThinkingChips(thinkingChipChoices("),
   );
   check(
     "P1-5 抽屉：分组尾部完整「＋ 新建分组」、工作区字母头像、会话行 preview 左时间右、抽屉打开时收起 ☰",
@@ -1127,7 +1133,11 @@ check(
       drawerSrc.includes("cwd.dataset.avatar =") && drawerSrc.includes('--avatar-hue') &&
       rawCss.includes("html.pihub-shell .group-title .group-toggle .cwd::before") &&
       drawerSrc.includes('className: "preview"') && rawCss.includes("html.pihub-shell .session-item .line .preview") &&
-      rawCss.includes('html.pihub-shell .drawer-toggle[aria-expanded="true"] {\n  display: none;\n}'),
+      rawCss.includes('html.pihub-shell .drawer-toggle[aria-expanded="true"] {\n  display: none;\n}') &&
+      ["btn-drawer-new-chat", "btn-drawer-new-workspace", "btn-drawer-search"].every((id) => html.includes(`id="${id}"`)) &&
+      html.includes('id="drawer-workspace-label"') &&
+      rawCss.includes("html.pihub-shell .drawer-quick-actions") &&
+      fs.readFileSync(path.join(WEB, "panels.js"), "utf8").includes("slot.textContent = shell ? slotView.text : String(count);"),
   );
 }
 

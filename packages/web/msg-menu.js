@@ -80,6 +80,8 @@ function msgMenuItems(item, rewindTarget = null) {
     { act: "editAndSend", label: t("dialogs.editAndSend") },
   ];
   const items = acts.map((act) => table.find((entry) => entry.act === act)).filter(Boolean);
+  // FIX-B F-2：轮次多选补回独立「选择此轮」项（纯项表仍与跨端夹具一致；渲染层按 hasTurn 追加）。
+  if (hasTurn && !customNotice) items.push({ act: "selectTurn", label: t("dialogs.selectTurn") });
   // mobile-menu-r1：「回退到此处」对任何可定位 entry（含 user 纯回退到该条之前）都在菜单中；
   // 旧「回滚/编辑并发送」原地编辑入口保留，不与纯回退混淆。
   const here = rewindHereMenuTarget(rewindTarget ?? rewindTargetOfItem(item));

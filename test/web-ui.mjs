@@ -1039,7 +1039,7 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
     "保存走 POST /v1/settings",
     /api\((?:endpointPath\("settings-set"\)|"\/v1\/settings"), \{ method: "POST", body: \{ maxLive: value \} \}\)/.test(app),
   );
-  check("槽位徽标只显示活跃会话数（B-14 liveSlotView；上限仍走 title）并可点开活跃会话清单", /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = String\(count\)/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
+  check("槽位徽标只显示活跃会话数（B-14 liveSlotView；上限仍走 title）并可点开活跃会话清单", /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = shell \? slotView\.text : String\(count\)/.test(app) && /\$\("live-slot"\)\.addEventListener\("click", \(\) => toggleLiveMenu\(\$\("live-slot"\)\)\)/.test(app) && html.includes('id="live-menu"') && html.includes('id="live-menu-list"'));
   check(
     "活跃会话清单从 /v1/sessions?live=1 取数、行可点跳转",
     (app.includes('api("/v1/sessions?live=1")') || app.includes('api(`${endpointPath("sessions-list")}?live=1`)')) &&
@@ -2479,7 +2479,7 @@ function wgChecks({ html, css, app }) {
   check(
     "live-slot 数字仍来自 /v1/settings（applyLiveLimit 只落活跃数，上限进 title/设置）",
     (app.includes('const view = await api("/v1/settings");') || app.includes('const view = await api(endpointPath("settings-get"));')) &&
-      /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = String\(count\)/.test(app),
+      /const slotView = liveSlotView\(count, cap\)/.test(app) && /slot\.textContent = shell \? slotView\.text : String\(count\)/.test(app),
   );
   check("btn-update 仍调原 checkUpdate()（/v1/update → toast）", handlerOf('$("btn-update").addEventListener').includes("await checkUpdate();"));
   check("btn-settings 仍开原设置弹层（openSettings）", handlerOf('$("btn-settings").addEventListener').includes("openSettings();"));
@@ -5274,13 +5274,14 @@ function wmultiWiringChecks(src) {
   );
   // ⑤ 入口：会话行 ⋮ 菜单「多选（选择会话）」；消息菜单「分享」合并进入轮次多选（mobile-menu-r1）
   add(
-    "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「分享」进入轮次多选",
+    "W-MULTI 入口：会话行菜单「多选（选择会话）」（btn-select-sessions）+ 消息菜单「分享/选择此轮」进入轮次多选",
     sessionMenu.includes('id="btn-select-sessions"') &&
       sessionMenu.includes('data-i18n="sessionMenu.multiSelect"') && ZH["sessionMenu.multiSelect"] === "多选（选择会话）" &&
       dialogs.includes('{ act: "share", label: t("dialogs.share") }') && ZH["dialogs.share"] === "分享" &&
-      !dialogs.includes("selectTurn") && !dialogs.includes('act: "selectTurn"') &&
+      dialogs.includes('{ act: "selectTurn", label: t("dialogs.selectTurn") }') && ZH["dialogs.selectTurn"] === "选择此轮" &&
       /\$\("btn-select-sessions"\)\.addEventListener\("click",[\s\S]{0,200}?startSessionSelection\(id\)/.test(actions) &&
-      /if \(act === "share"\) \{[\s\S]{0,200}?startTurnSelection\(item\);/.test(dialogs),
+      /if \(act === "share"\) \{[\s\S]{0,200}?startTurnSelection\(item\);/.test(dialogs) &&
+      /if \(act === "selectTurn"\) \{[\s\S]{0,200}?startTurnSelection\(item\);/.test(dialogs),
   );
   // ⑥ 多选态下单击只选中：会话行不打开会话；消息单击捕获阶段拦掉折叠/操作行
   add(
@@ -7405,18 +7406,19 @@ function n6UiChecks(src) {
       src.state.includes("attachReadOnly: false"),
   );
   add(
-    "mobile-menu-r1 消息右键：复制为新分支（user/assistant 均可）、回退到此处（含 user）、分享合并轮次多选（无旧 selectTurn）",
+    "FIX-B F-2 消息右键：复制为新分支（user/assistant 均可）、回退到此处（含 user）、分享与独立「选择此轮」分开",
     src.msgMenu.includes('canFork: item.role === "assistant" || item.role === "user"') &&
       src.msgMenu.includes('{ act: "fork", label: t("dialogs.fork") }') &&
       src.msgMenu.includes('{ act: "share", label: t("dialogs.share") }') &&
-      !src.msgMenu.includes("selectTurn") &&
+      src.msgMenu.includes('items.push({ act: "selectTurn", label: t("dialogs.selectTurn") })') &&
       !src.msgMenu.includes("dialogs.shareTurn") &&
       src.msgMenu.includes('{ act: "rewindHere", label: t("rewind.menuHere") }') &&
       !src.msgMenu.includes('item?.entryId && item.role === "assistant"') &&
       src.entry.includes("kind === REWIND_KINDS.USER") &&
       src.modelView.includes("export function messageMenuActions(") &&
       !src.modelView.slice(src.modelView.indexOf("export function messageMenuActions"), src.modelView.indexOf("export function rewindTurnInfo")).includes("selectTurn") &&
-      src.dialogs.includes('if (act === "share") {\n    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。\n    startTurnSelection(item);') &&
+      /if \(act === "share"\) \{[\s\S]{0,120}?startTurnSelection\(item\);/.test(src.dialogs) &&
+      /if \(act === "selectTurn"\) \{[\s\S]{0,240}?startTurnSelection\(item\);/.test(src.dialogs) &&
       !src.dialogs.includes("shareTurnMarkdown") && !src.dialogs.includes("downloadMarkdownText"),
   );
   add(
@@ -7524,7 +7526,7 @@ if (process.argv.includes("--selftest")) {
     { field: "actions", label: "压缩缺二次确认（直接 compact）", needle: "mobile-menu-r1 顶栏 ⋯", mut: (t) => t.replace(/if \(!ok\) return;\s*\n\s*await compactSession\(\);/, "await compactSession();") },
     { field: "dialogs", label: "删 rewindHere 直达接线", needle: "mobile-menu-r1 直达接线", mut: (t) => t.replace('if (act === "rewindHere") {', 'if (act === "rewindHereOff") {') },
     { field: "msgMenu", label: "menu 去掉 rewindHere 插入", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('items.splice(at >= 0 ? at + 1 : items.length, 0, { act: "rewindHere", label: t("rewind.menuHere") });', "") },
-    { field: "msgMenu", label: "旧 selectTurn 回归", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('{ act: "share", label: t("dialogs.share") },', '{ act: "share", label: t("dialogs.share") }, { act: "selectTurn", label: t("dialogs.selectTurn") },') },
+    { field: "dialogs", label: "选择文本错接轮次多选", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('openSelectTextModal(item?.text ?? "")', 'startTurnSelection(item)') },
     { field: "msgMenu", label: "选择文本不看薄壳（浏览器也出）", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace("if (shellMobileActive() && !customNotice) {", "if (!customNotice) {") },
     { field: "selectText", label: "选择文本弹窗渲染 HTML 而非原始 md textContent", needle: "mobile-menu-r1 薄壳「选择文本」", mut: (t) => t.replace('body.textContent = String(text ?? "");', 'body.innerHTML = String(text ?? "");') },
     { field: "entry", label: "user 不显示回退到此处（旧 rewindHereMenuTarget 排除 user）", needle: "mobile-menu-r1 消息右键", mut: (t) => t.replace('kind === REWIND_KINDS.USER || ', '') },
@@ -7904,5 +7906,79 @@ if (process.argv.includes("--selftest")) {
   }
 }
 
+// ---------- 33) FIX-B：Web UI 交互差异批次回归 ----------
+{
+  const shellMobileSrc = read("web/shell-mobile.js");
+  const shellWelcomeSrc = read("web/shell-welcome.js");
+  const shortcutsSrc = read("web/drawer-shortcuts.js");
+  const panelsSrc = read("web/panels.js");
+  const sessionApplySrc = read("web/session-apply.js");
+  const modelViewSrc = read("web/model-view.js");
+  const dialogsSrc = read("web/dialogs.js");
+  const metaSrc = read("web/session-model-meta.js");
+  const msgMenuSrc = read("web/msg-menu.js");
+  const modelStatusSrc = read("web/model-status.js");
+  const modelSrc = read("web/model.js");
+  const chipCss = css.slice(css.lastIndexOf("FIX-B："));
+  const menuBlock = regionOf(html, '<div id="menu"', "</div>");
+  check("FIX-B F-2：selectText 只弹原始 Markdown、selectTurn 独立进轮次多选（薄壳/消息菜单渲染层追加 + 动作接线）",
+    !modelViewSrc.includes('out.push("selectTurn")') &&
+      html.includes('id="select-text-modal"') &&
+      msgMenuSrc.includes('items.push({ act: "selectTurn", label: t("dialogs.selectTurn") })') &&
+      msgMenuSrc.includes('{ act: "selectText", label: t("dialogs.selectText") }') &&
+      dialogsSrc.includes('openSelectTextModal(item?.text ?? "")') &&
+      /if \(act === "selectTurn"\) \{[\s\S]{0,240}?startTurnSelection\(item\);/.test(dialogsSrc) &&
+      !/if \(act === "selectText"\) \{[\s\S]{0,120}?startTurnSelection/.test(dialogsSrc));
+  check("FIX-B 顶栏标题：合并列表行与 live 行（不丢会话名），无会话名才回落（保留索引追问逻辑）",
+    sessionApplySrc.includes("mergeTopbarRow(listRow, liveRow)") &&
+      read("web/model-format.js").includes("export function mergeTopbarRow(") &&
+      modelSrc.includes("mergeTopbarRow,") && modelSrc.includes("sessionTitleSnippet") &&
+      sessionApplySrc.includes("draftSessionTitle(ctx.draftCwd)"));
+  check("FIX-B 薄壳 idle 副行：仅 shell scope 隐藏 idle/无会话草稿，忙碌状态保留",
+    modelStatusSrc.includes("export function shellSubtitleHidden(") &&
+      sessionApplySrc.includes("shellSubtitleHidden({ shell: shellUiActive(), hasSession: true, runtimeState: view.state })") &&
+      sessionApplySrc.includes("shellSubtitleHidden({ shell: shellUiActive(), hasSession: false })"));
+  check("FIX-B ⋯ 菜单去重：压缩上下文只有静态 #btn-compact 一项（带确认），无薄壳二次追加",
+    (menuBlock.match(/id="btn-compact"/g) ?? []).length === 1 &&
+      (menuBlock.match(/data-i18n="topbar\.compact"/g) ?? []).length === 1 &&
+      !html.includes("btn-shell-compact") &&
+      !shellMobileSrc.includes("btn-shell-compact") &&
+      !shellMobileSrc.includes("ensureShellMenuCompact") &&
+      ZH["topbar.compact"] === "压缩上下文" && EN_TABLE["topbar.compact"] === "Compact context");
+  check("FIX-B 推理强度 chips：＋面板容器 + 原生 radio chips 渲染回写 select（中英文键表已有，不用 :has）",
+    html.includes('id="thinking-chips"') && html.includes('class="thinking-chips chip-row"') &&
+      metaSrc.includes("renderThinkingChips(thinkingChipChoices(") &&
+      metaSrc.includes('input.type = "radio"') &&
+      metaSrc.includes("new Event(\"change\"") &&
+      /html\.pihub-shell \.composer-panel-items \.panel-thinking \.thinking-chips/.test(css) &&
+      /html\.pihub-shell \.composer-panel-items \.panel-thinking select \{[^}]*display:\s*none/.test(css) &&
+      chipCss.includes("thinking-chips") && !chipCss.includes(":has(") &&
+      ZH["composer.panel.reasoning"] === "推理强度" && EN_TABLE["composer.panel.reasoning"] === "Reasoning effort");
+  check("FIX-B 抽屉入口/计数：三行入口 + 工作区 N/M 计数，保留现有搜索/排序/全部已读/分组/新建分组",
+    html.includes('id="drawer-quick-actions"') &&
+      ["btn-drawer-new-chat", "btn-drawer-new-workspace", "btn-drawer-search"].every((id) => html.includes(`id="${id}"`)) &&
+      ZH["drawer.newChat"] === "开启新对话" && EN_TABLE["drawer.newChat"] === "New chat" &&
+      ZH["drawer.newWorkspace"] === "新建工作区" && ZH["drawer.search"] === "搜索" &&
+      html.includes('id="drawer-workspace-label"') && ZH["drawer.workspaces"] === "工作区" &&
+      shortcutsSrc.includes('$("btn-drawer-new-chat")') &&
+      shortcutsSrc.includes('$("btn-drawer-new-workspace")') &&
+      shortcutsSrc.includes('$("btn-drawer-search")') &&
+      shortcutsSrc.includes('input.focus()') &&
+      panelsSrc.includes('slot.textContent = shell ? slotView.text : String(count);') &&
+      html.includes('id="session-search"') && html.includes('id="btn-sort-workspaces"') &&
+      html.includes('id="btn-mark-all-read"') && html.includes('id="workspace-group-tabs"') &&
+      html.includes('id="btn-new-session-toggle"'));
+  check("FIX-B 欢迎态工作目录 chip：复用 cwd-picker，薄壳作用域显示，无新增 click 监听",
+    shellWelcomeSrc.includes("welcome-cwd-chip") &&
+      shellWelcomeSrc.includes("onPickCwd") &&
+      shellWelcomeSrc.includes("displayPathLabel(cwd, null)") &&
+      shellWelcomeSrc.includes('pointerdown') && shellWelcomeSrc.includes('keydown') &&
+      !shellWelcomeSrc.includes('addEventListener("click"') &&
+      shortcutsSrc.includes("export async function pickWelcomeCwd") &&
+      shortcutsSrc.includes("openCwdPickerFor({") &&
+      read("web/messages.js").includes("buildShellWelcome({ onPickCwd: pickWelcomeCwd })") &&
+      read("web/app.js").includes("pickWelcomeCwd: actions.pickWelcomeCwd") &&
+      typeof ZH["shell.workdirChip"] === "string" && typeof EN_TABLE["shell.workdirChip"] === "string");
+}
 console.log(failures ? `\nWEB-UI: FAIL (${failures})` : "\nWEB-UI: OK");
 process.exit(failures ? 1 : 0);

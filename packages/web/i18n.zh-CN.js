@@ -38,7 +38,7 @@ export const ZH_CN = {
   "drawer.searchPlaceholder": "搜索工作区/会话…",
   // P2-4（dispatch-r16）：drawer.searchClear 预留键，随 dialogs 翻译批次消费（搜索框清空按钮待接线）。
   "drawer.searchClear": "清空搜索",
-  "drawer.newSessionWorkspace": "新建会话（指定工作区）",
+  "drawer.newSessionWorkspace": "新建会话（指定工作区）", "drawer.newChat": "开启新对话", "drawer.newWorkspace": "新建工作区", "drawer.search": "搜索", "drawer.workspaces": "工作区", "drawer.workspaceAdded": "已添加工作区：{path}",
   "drawer.refresh": "刷新会话列表",
   "drawer.markAllRead": "全部标为已读",
   "drawer.markAllRead.done": "已全部标为已读",

@@ -170,6 +170,17 @@ export function sessionRuntimeStatus({ streaming = false, row = null, session = 
   return "notRunning";
 }
 
+/**
+ * 薄壳顶栏副标题是否隐藏：旧原生空闲（含无会话草稿）不显示 `model · 推理强度 · 空闲` 副行；
+ * 忙碌/待唤醒等状态保留。浏览器直连永不隐藏（作用域只在 html.pihub-shell）。
+ * @param {{shell?:boolean, hasSession?:boolean, runtimeState?:string}} [input]
+ * @returns {boolean}
+ */
+export function shellSubtitleHidden({ shell = false, hasSession = true, runtimeState = "" } = {}) {
+  if (shell !== true) return false;
+  return hasSession !== true || runtimeState === "idle";
+}
+
 /** 顶栏运行态视图：`{state, text, dotClass}`（文案走 i18n，locale 切换时由渲染层重画）。 */
 export function sessionRuntimeView(input = {}) {
   const state = sessionRuntimeStatus(input);

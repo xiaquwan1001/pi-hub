@@ -199,11 +199,13 @@
                 <span class="panel-label" data-i18n="composer.panel.file"></span>
                 <span>📎</span>
               </label>
-              <label class="select panel-thinking" data-i18n-attr="title:composer.thinking">
+              <div class="select panel-thinking" data-i18n-attr="title:composer.thinking">
                 <span class="panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17h8v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7zm-3 17h6v2H9v-2z"></path></svg></span>
                 <span class="sr" data-i18n="composer.thinking"></span>
                 <select id="thinking-select"><option value="" data-i18n="composer.thinkingPlaceholder"></option></select>
-              </label>
+                <!-- FIX-B P1-4 残留：薄壳 ＋ 面板改为「关/低/中/高」分段 chips（原生 radio，键盘可达）；浏览器沿用原图标 select。 -->
+                <div id="thinking-chips" class="thinking-chips chip-row" role="radiogroup" data-i18n-attr="aria-label:composer.thinking"></div>
+              </div>
               <label class="icon-btn file panel-image" data-i18n-attr="title:composer.imageUpload">
                 <input id="image-input" type="file" accept="image/*" multiple hidden />
                 <span class="panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"></path></svg></span>
@@ -292,6 +294,12 @@
         <span class="drawer-brand">Pi</span>
         <span id="drawer-conn-dot" class="dot off"></span>
       </div>
+      <!-- FIX-B P1-5 残留：薄壳抽屉补齐旧端三行入口（开启新对话 / 新建工作区 / 搜索）；浏览器直连隐藏。 -->
+      <div id="drawer-quick-actions" class="drawer-quick-actions" role="group">
+        <button id="btn-drawer-new-chat" class="drawer-quick-row" type="button" data-i18n="drawer.newChat"></button>
+        <button id="btn-drawer-new-workspace" class="drawer-quick-row" type="button" data-i18n="drawer.newWorkspace"></button>
+        <button id="btn-drawer-search" class="drawer-quick-row" type="button" data-i18n="drawer.search"></button>
+      </div>
       <div class="drawer-head">
         <!-- search-clear-r1（PLAN §1）：搜索框 + 右侧「一键清空」×（只在搜索词非空时显示；
              显隐由 sessions.js#syncSearchClear 按 model-view.js#searchClearVisible 同步）。
@@ -310,6 +318,7 @@
            折叠 rail 里仍有 `#btn-rail-new`（＋）与 `#btn-rail-settings`（⚙）。 -->
       <div id="global-settings" class="global-settings" role="group" data-i18n-attr="aria-label:drawer.globalSettings">
         <div id="workspace-sort-row" class="workspace-sort-row">
+          <span id="drawer-workspace-label" class="drawer-workspace-label" data-i18n="drawer.workspaces"></span>
           <button id="btn-new-session-toggle" class="new-session-btn" type="button"
                   data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">
             <span class="new-session-plus" aria-hidden="true">＋</span>

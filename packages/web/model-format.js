@@ -93,6 +93,23 @@ export function sessionTitleFull(session, firstUserText = "") {
 }
 
 /**
+ * 顶栏当前会话行：列表行（磁盘扫描，可能有会话名）合并 live 快照（只有运行态字段，name/preview 可能为 null）。
+ * 不能直接 `{...listRow,...liveRow}`：liveRow 的 name: null 会盖掉列表里已解析出的自定义/自动标题，
+ * 顶栏便退回首条用户消息，与抽屉行标题不一致（2026-12-31 UI 对照复查 P1）。
+ */
+export function mergeTopbarRow(listRow, liveRow) {
+  if (!listRow) return liveRow ?? null;
+  if (!liveRow) return listRow;
+  const merged = { ...listRow, ...liveRow };
+  for (const key of ["name", "preview"]) {
+    if (!(typeof liveRow[key] === "string" && liveRow[key].trim()) && typeof listRow[key] === "string" && listRow[key].trim()) {
+      merged[key] = listRow[key];
+    }
+  }
+  return merged;
+}
+
+/**
  * 顶栏会话标题：显式 `name` 优先；否则用会话首次用户侧发言摘要（preview / firstUserText / items 首条用户消息）；
  * 空草稿/空会话回落到占位 `pi hub`。不再用工作目录名或短 id（用户要求：去掉工作路径标题）。
  */

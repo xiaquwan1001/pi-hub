@@ -39,11 +39,11 @@ import { linkTurnActions, syncTurnActions } from "./turn-actions.js";
 export { syncTurnActions };
 
 // 上行回调（打破 import 环）：由 app.js 在 boot() 之前用 link() 注入。
-let drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction;
+let drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction, pickWelcomeCwd;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
-  ({ drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction } = deps);
+  ({ drawProgress, progress, progressInvalidate, scheduleProgress, processFoldedNow, runMsgAction, pickWelcomeCwd } = deps);
   linkTurnActions({ runMsgAction });
 }
 
@@ -727,7 +727,7 @@ export function renderMessages({ keepScroll = false } = {}) {
   rebuildSessionIndex({ items: state.items, byKey: state.byKey, cardByCallId: state.cardByCallId, progress });
   if (!state.items.length) {
     if (shellUiActive() && !state.streaming) {
-      box.append(buildShellWelcome());
+      box.append(buildShellWelcome({ onPickCwd: pickWelcomeCwd }));
     } else {
       const empty = document.createElement("div");
       empty.className = "empty";

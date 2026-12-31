@@ -344,6 +344,7 @@ function linkModules() {
     reloadSessions: sessions.loadSessions,
   });
   messages.link({
+    pickWelcomeCwd: actions.pickWelcomeCwd,
     drawProgress: timeline.drawProgress,
     progress: timeline.progress,
     progressInvalidate: timeline.progressInvalidate,

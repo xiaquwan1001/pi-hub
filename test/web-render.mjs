@@ -1206,7 +1206,7 @@ const SCENARIO_CSS_GEOM = `(async () => {
   const gap = visibleMsgs.length >= 2 ? Math.round((visibleMsgs[1].top - visibleMsgs[0].bottom) * 10) / 10 : null;
   const shells = [...box.querySelectorAll(".msg.assistant")];
   const shellHidden = shells.filter((el) => getComputedStyle(el).display === "none").length;
-  const thinkLabel = document.getElementById("thinking-select")?.closest("label");
+  const thinkLabel = document.getElementById("thinking-select")?.closest(".select, label");
   const modelLabel = document.getElementById("model-select")?.closest("label");
   const drawer = document.getElementById("drawer");
   const wasHidden = drawer?.hidden ?? true;
@@ -4396,7 +4396,7 @@ const SCENARIO_U3_LAYOUT = `(async () => {
     // 回退表单展开时 newSessionIn 会刷新列表；等它落定再继续本场景后续 state 夹具
     await wait(300);
     // §1.2d composer：输入框左侧占余宽；右侧上下两行三列（同列等宽/左右边对齐）
-    const labelOf = (id) => rectOf(document.getElementById(id)?.closest("label") || document.getElementById(id));
+    const labelOf = (id) => rectOf(document.getElementById(id)?.closest(".select, label") || document.getElementById(id));
     const prompt = byId("prompt");
     const model = labelOf("model-select");
     const doc = labelOf("doc-input");
@@ -6813,6 +6813,14 @@ const SCENARIO_MM = `(async () => {
     $("select-text-close")?.click();
     await wait(40);
     select.closed = modal?.hidden === true;
+    await openMenuOnEl(itemBy("u3").el);
+    $("ctx-menu")?.querySelector('[data-act="selectTurn"]')?.click();
+    await wait(40);
+    select.turnBarOpen = $("turn-selection-bar")?.hidden === false;
+    select.turnCount = $("turn-selection-count")?.textContent ?? "";
+    $("btn-turn-select-cancel")?.click();
+    await wait(30);
+    select.turnBarClosed = $("turn-selection-bar")?.hidden === true;
     const base = calls.length;
     $("btn-menu")?.click();
     await wait(30);
@@ -7033,10 +7041,10 @@ function rwRenderChecks(obs) {
   );
   const r5 = step("rw5");
   add(
-    "RW5：user 消息菜单：回退到此处纯回退 /tree u3（不进行内编辑）+ 复制为新分支/分享合并项；无旧 selectTurn/浏览器无选择文本",
+    "RW5：user 消息菜单：回退到此处纯回退 /tree u3（不进行内编辑）+ 复制为新分支/分享 + 独立选择此轮；浏览器无选择文本",
     Array.isArray(r5?.menuActs) && r5.menuActs.includes("rewindHere") && r5.menuHere === true &&
       r5.menuActs.includes("fork") && r5.menuActs.includes("share") && r5.menuActs.includes("editAndSend") &&
-      r5?.hasSelectTurn === false && r5?.hasSelectTextBrowser === false &&
+      r5?.hasSelectTurn === true && r5?.hasSelectTextBrowser === false &&
       r5?.noInlineBefore === true && r5?.noInlineAfter === true &&
       r5?.cmdBody?.text === "/tree u3" && r5?.forkCalls === 0,
     err(r5) || JSON.stringify(r5),
@@ -7057,10 +7065,10 @@ function rwRenderChecks(obs) {
     err(r6) || JSON.stringify(r6?.rTool),
   );
   add(
-    "RW6：用户气泡菜单含「回退到此处」+ 复制/编辑/分叉/分享（无旧 selectTurn）",
+    "RW6：用户气泡菜单含「回退到此处」+ 复制/编辑/分叉/分享/选择此轮",
     r6?.rUser?.found === true && r6?.rUser?.menu?.open === true && r6?.rUser?.menu?.here === true &&
       r6.rUser.menu.acts.includes("fork") && r6.rUser.menu.acts.includes("share") &&
-      r6.rUser.menu.acts.includes("editAndSend") && !r6.rUser.menu.acts.includes("selectTurn"),
+      r6.rUser.menu.acts.includes("editAndSend") && r6.rUser.menu.acts.includes("selectTurn"),
     err(r6) || JSON.stringify(r6?.rUser),
   );
   add(
@@ -7125,6 +7133,11 @@ function mmRenderChecks(obs) {
       String(step?.select?.userSelect).includes("text") && String(step?.select?.touchCallout) !== "none" &&
       step?.select?.copyBtn === true && step?.select?.closeBtn === true && step?.select?.closed === true,
     err(step) || JSON.stringify(step?.select),
+  );
+  add(
+    "MM（选择此轮）：独立菜单项进入轮次多选（已选 1 轮 / 取消退出），不弹文本选择窗",
+    step?.select?.turnBarOpen === true && String(step?.select?.turnCount).includes("1") && step?.select?.turnBarClosed === true,
+    err(step) || JSON.stringify({ turnBarOpen: step?.select?.turnBarOpen, turnCount: step?.select?.turnCount, turnBarClosed: step?.select?.turnBarClosed }),
   );
   add(
     "MM（顶栏 ⋯ 压缩）：二次确认取消不发请求；确认后才 POST /compact",

@@ -20,6 +20,8 @@ globalThis.PIHUB_I18N_SHELL_EN = {
   "shell.welcomeTitle": "What can I help you with?",
   "shell.suggestProjects": "Look at projects in progress on my computer",
   "shell.suggestToday": "Summarize today's conversations",
+  "shell.workdirChip": "Working directory: {path}",
+  "shell.workdirSelect": "Choose working directory",
   "modelFormat.turnDuration": "Took {duration}",
   "messages.turnShare": "Forward",
   "messages.turnShareTitle": "Forward this reply",

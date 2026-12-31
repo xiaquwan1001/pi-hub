@@ -2,11 +2,11 @@
 "use strict";
 
 import { $, state } from "./state.js";
-import { shellDisplayTitle } from "./platform-shell.js";
+import { shellDisplayTitle, shellUiActive } from "./platform-shell.js";
 import { onLocaleChange, t } from "./i18n.js";
 import { api } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { defaultModelOptionLabel, draftSessionTitle, firstUserTextFromItems, pickSessionModel, sessionRuntimeView, sessionTitle, sessionTitleFull } from "./model.js";
+import { defaultModelOptionLabel, draftSessionTitle, firstUserTextFromItems, mergeTopbarRow, pickSessionModel, sessionRuntimeView, sessionTitle, sessionTitleFull, shellSubtitleHidden } from "./model.js";
 import { draftCwdOfKey } from "./compose.js";
 import { explicitModel } from "./session-model-choice.js";
 import { applyPickerDefaults, renderSessionModelMeta, renderThinkingOptions } from "./session-model-meta.js";
@@ -24,7 +24,7 @@ function topbarContext() {
   if (!id) return { id: null, session: null, row: null, firstUserText: "", draftCwd: draftCwdOfKey(state.draftKey) };
   const listRow = (state.sessions ?? []).find((r) => r?.id === id) ?? null;
   const liveRow = (state.liveSessions ?? []).find((r) => r?.id === id) ?? null;
-  const row = listRow ? { ...listRow, ...(liveRow ?? {}) } : liveRow ?? null;
+  const row = mergeTopbarRow(listRow, liveRow);
   return { id, session, row, firstUserText: firstUserTextFromItems(state.items) };
 }
 
@@ -43,9 +43,11 @@ export function renderSessionTopbar() {
   }
   const dot = $("session-status-dot");
   const runtimeEl = $("session-runtime");
+  const subEl = $("session-sub");
   if (!ctx.id) {
     if (dot) { dot.className = "dot off"; dot.title = ""; }
     if (runtimeEl) runtimeEl.textContent = "";
+    if (subEl) subEl.hidden = shellSubtitleHidden({ shell: shellUiActive(), hasSession: false });
     return;
   }
   const view = sessionRuntimeView({
@@ -59,6 +61,7 @@ export function renderSessionTopbar() {
     dot.title = t("topbar.sessionStatus", { status: view.text });
   }
   if (runtimeEl) runtimeEl.textContent = view.text;
+  if (subEl) subEl.hidden = shellSubtitleHidden({ shell: shellUiActive(), hasSession: true, runtimeState: view.state });
 }
 
 export function applySession(session) {

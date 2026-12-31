@@ -32,8 +32,8 @@ import { mergeWorkspaceList, parsePathList, serializePathList } from "./workspac
 import { t } from "./i18n.js";
 import { shellUiActive } from "./platform-shell.js";
 import { copyText } from "./clipboard.js";
+import { bindDrawerShortcuts, pickWelcomeCwd } from "./drawer-shortcuts.js"; export { pickWelcomeCwd };
 let closeAnchoredMenu, sessionMenuTarget, setSidebarCollapsed, showDrawer, closeDrawer;
-
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({
@@ -45,7 +45,6 @@ export function link(deps) {
 } = deps);
 }
 export const COMPOSER_PANEL_ITEM_IDS = Object.freeze(composerPanelItems());
-
 /**
  * 这条消息之前最后一个 user 消息的序号（0 基，即 fork 的 `userIndex`）。
  * **窗口内下标**：`state.items` 只是分页已载入的那一段（`historyRaw`/`historyTotal`），历史没翻全时会比会话内全局下标小；只有 `forkAnchorFor` 在历史完整守卫后才敢调它。
@@ -715,6 +714,7 @@ export async function copySessionInfo(id = state.sessionId) {
 
 export function bindSessionActions() {
   bindNewSessionDismiss();
+  bindDrawerShortcuts({ newSessionIn, prepareNewSession, setNewSessionOpen, loadSessions, renderDrawer });
   $("new-session").addEventListener("submit", async (event) => {
     event.preventDefault();
     const cwd = $("new-cwd").value.trim();

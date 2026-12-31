@@ -130,3 +130,26 @@ export function thinkingOptionValue(level, { hasSession = true, defaultLevel = n
   if (!hasSession && defaultLevel && effective === defaultLevel) return "";
   return effective;
 }
+
+/**
+ * 推理强度分段 chips 的可选项/选中值：保持 `#thinking-select` 的原始 level 值域与补当前项口径；
+ * 草稿未显式选择时按全局默认档位高亮（chips 没有「默认」占位行）。
+ * @param {string[]} levels 可选档位
+ * @param {string|null} selectedLevel 当前会话/草稿档位
+ * @param {{hasSession?:boolean, defaultLevel?:string|null}} [opts]
+ * @returns {{levels:string[], selected:string}}
+ */
+export function thinkingChipChoices(levels, selectedLevel = null, { hasSession = true, defaultLevel = null } = {}) {
+  const list = [];
+  for (const raw of Array.isArray(levels) ? levels : []) {
+    const level = typeof raw === "string" ? raw.trim() : "";
+    if (level && !list.includes(level)) list.push(level);
+  }
+  const effective = typeof selectedLevel === "string" && selectedLevel
+    ? selectedLevel
+    : (!hasSession && typeof defaultLevel === "string" ? defaultLevel : "");
+  const selected = thinkingOptionValue(effective, { hasSession, defaultLevel });
+  const display = selected || effective;
+  if (display && !list.includes(display)) list.push(display);
+  return { levels: list, selected: display };
+}

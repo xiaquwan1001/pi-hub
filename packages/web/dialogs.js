@@ -213,7 +213,11 @@ export async function runMsgAction(act, item) {
     return;
   }
   if (act === "share") {
-    // mobile-menu-r1：分享与选择此轮合并为单一「分享」项，直接进入会话内轮次多选态。
+    startTurnSelection(item);
+    return;
+  }
+  if (act === "selectTurn") {
+    // FIX-B F-2：轮次多选独立入口（旧端「选择此轮」）；「选择文本」不再进入多选而是原始 Markdown 弹窗。
     startTurnSelection(item);
     return;
   }

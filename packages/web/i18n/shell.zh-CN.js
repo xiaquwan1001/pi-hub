@@ -21,6 +21,8 @@ globalThis.PIHUB_I18N_SHELL_ZH_CN = {
   "shell.welcomeTitle": "有什么可以帮您的？",
   "shell.suggestProjects": "看看我电脑上正在进行的项目",
   "shell.suggestToday": "总结一下今天的会话",
+  "shell.workdirChip": "工作目录：{path}",
+  "shell.workdirSelect": "选择工作目录",
   "modelFormat.turnDuration": "耗时 {duration}",
   "messages.turnShare": "转发",
   "messages.turnShareTitle": "转发这条回答",

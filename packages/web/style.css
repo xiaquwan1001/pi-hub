@@ -6632,3 +6632,116 @@ html.pihub-shell .session-item:focus,
 html.pihub-shell #messages:focus {
   outline: none;
 }
+
+/* ---------- FIX-B：＋ 面板推理强度分段 chips（薄壳；浏览器直连隐藏，保留原图标 select） ---------- */
+.thinking-chips {
+  display: none;
+}
+html.pihub-shell .composer-panel-items .panel-thinking {
+  flex-wrap: wrap;
+  cursor: default;
+}
+html.pihub-shell .composer-panel-items .panel-thinking select {
+  display: none;
+}
+html.pihub-shell .composer-panel-items .panel-thinking .thinking-chips {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+html.pihub-shell .panel-thinking .thinking-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+html.pihub-shell .panel-thinking .thinking-chips input.chip-input:focus-visible + .chip {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- FIX-B P1-5：薄壳抽屉三行入口 + 「工作区 0/N」计数（浏览器直连隐藏块/标签） ---------- */
+.drawer-quick-actions {
+  display: none;
+}
+.drawer-workspace-label {
+  display: none;
+}
+html.pihub-shell .drawer-quick-actions {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  padding: 2px 10px 6px;
+}
+html.pihub-shell .drawer-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+html.pihub-shell .drawer-quick-row:active {
+  background: var(--bg-raise);
+}
+html.pihub-shell .drawer-quick-row::before {
+  width: 20px;
+  text-align: center;
+  font-size: 18px;
+  color: var(--fg-dim);
+}
+html.pihub-shell #btn-drawer-new-chat::before { content: "＋"; }
+html.pihub-shell #btn-drawer-new-workspace::before { content: "▣"; }
+html.pihub-shell #btn-drawer-search::before { content: "⌕"; }
+html.pihub-shell .workspace-sort-row {
+  gap: 8px;
+}
+html.pihub-shell #btn-new-session-toggle {
+  display: none;
+}
+html.pihub-shell .drawer-workspace-label {
+  display: inline;
+  order: 1;
+  font-size: 12px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+html.pihub-shell .workspace-sort-row .live-slot {
+  order: 2;
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+html.pihub-shell .workspace-sort-row .drawer-mark-read {
+  order: 3;
+  margin-left: auto;
+}
+html.pihub-shell .workspace-sort-row .sort-btn {
+  order: 4;
+}
+html.pihub-shell .workspace-sort-row .drawer-refresh {
+  order: 5;
+}
+html.pihub-shell .welcome-cwd-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
