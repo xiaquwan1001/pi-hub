@@ -294,6 +294,7 @@ process.env.PI_CODING_AGENT_SESSION_DIR = SESSIONS;
 // 别的会话根（用户项目级 .pi/sessions）与本探针无关：显式清空，读数是确定的
 process.env.PI_HUB_EXTRA_SESSION_DIRS = "";
 process.env.PI_HUB_NO_AUTH = "1";
+process.env.PI_HUB_MAX_LIVE = "7";
 process.env.PI_HUB_WEB = "on";
 delete process.env.PI_HUB_TLS_CERT;
 delete process.env.PI_HUB_TLS_KEY;
@@ -303,6 +304,12 @@ delete process.env.PI_HUB_TLS_KEY;
  * 只改 web/ 的副本（`--selftest` 专用），替换没命中源码也算失败（不假绿）。
  */
 const SELFTEST_PATCHES = [
+  {
+    file: "app.js",
+    from: "    panels.refreshLiveSettings();",
+    to: "",
+    why: "SHELL 欢迎页不拉活跃数，必须先打开会话才显示",
+  },
   {
     file: "shell-welcome.js",
     from: 'cwdChip.addEventListener("click",',
@@ -657,7 +664,7 @@ const pageMessageRebuildWindow = async ({ sessionId, cwd }) => {
 };
 
 // ---------------------------------------------------------------- BiDi 驱动
-async function openPage(url, viewport) {
+async function openPage(url, viewport, shell = false) {
   const profile = tempDir("pi-hub-wn-profile-");
   fs.writeFileSync(
     path.join(profile, "user.js"),
@@ -741,6 +748,7 @@ async function openPage(url, viewport) {
     await send("script.addPreloadScript", {
       functionDeclaration: `() => {
         window.__errs = [];
+        ${shell ? "window.PiHubNative = {};" : ""}
         addEventListener("error", (e) => window.__errs.push("ERR " + e.message + " @ " + (e.filename || "") + ":" + e.lineno));
         addEventListener("unhandledrejection", (e) => window.__errs.push("REJ " + (e.reason && e.reason.stack ? e.reason.stack : String(e.reason))));
       }`,
@@ -815,10 +823,23 @@ const address = await hub.listen({ port: 0, host: "127.0.0.1" });
 const base = `http://127.0.0.1:${address.port}/`;
 
 const pages = [];
+// 首次启动尚未选中会话，不能先用 pageSetup 填 sessionId 掩盖缺陷。原生桥先于 CSS 垫片到场。
+async function checkWelcomeSlot(p, shell) {
+  const view = JSON.parse(await p.run(`
+    const { state } = await import("/state.js");
+    const slot = document.getElementById("live-slot");
+    const gets = performance.getEntriesByName(new URL("/v1/settings", location.href).href).length;
+    return JSON.stringify({ welcome: !state.sessionId && !document.getElementById("drawer").hidden,
+      gets, visible: slot.getClientRects().length > 0, text: slot.textContent });
+  `));
+  line(shell ? "[SHELL] 欢迎抽屉首次显示活跃数和上限" : "[WEB] 欢迎抽屉仍不请求或显示活跃数",
+    view.welcome && (shell ? view.gets === 1 && view.visible && view.text === "0/7" : !view.gets && !view.visible), JSON.stringify(view));
+}
 /** 每段探针用干净页面：同一份夹具（已知 cwd 的会话 + POST 桩 + 点击记录器）。 */
-async function probePage(width) {
-  const p = await openPage(base, { width, height: 800 });
+async function probePage(width, shell = false) {
+  const p = await openPage(base, { width, height: 800 }, shell);
   pages.push(p);
+  await checkWelcomeSlot(p, shell);
   const setup = await p.call(pageSetup, { cwd: WS_A, sessionId: SID_A1, createId: NEW_ID });
   const loaded = await p.run(
     'const st = (await import("/state.js")).state; return JSON.stringify({ drawerHidden: document.getElementById("drawer").hidden, sessionId: st.sessionId });',
@@ -1269,7 +1290,7 @@ for (const x of h3) {
   );
 }
 
-// FIX-B：复用 H3 窄屏、真实目录与请求计数，不能靠按钮存在或手调回调判绿。
+// FIX-B：薄壳窄屏、真实目录与请求计数，不能靠按钮存在或手调回调判绿。
 async function probeShellDraft(p) {
   const check = (name, ok, detail) => line("[SHELL] " + name, ok, detail);
   const click = async (selector) => {
@@ -1336,7 +1357,8 @@ async function probeShellDraft(p) {
   check("已有会话输入不串到新草稿，切回仍在", await p.evaluate('document.getElementById("prompt").value === "session only"'));
 }
 try {
-  await probeShellDraft(h3[1].p);
+  const { p } = await probePage(430, true);
+  await probeShellDraft(p);
 } catch (err) {
   line("[SHELL] 目录短按与抽屉新建", false, err.message);
 }
@@ -1381,6 +1403,7 @@ if (SELFTEST) {
     ["H2 按住顺延", h2Red],
     ["H3 遮罩/抽屉让位", h3Red],
     ["L 惰性新建（点 ＋ 不 POST）", lazyRed],
+    ["SHELL 欢迎抽屉计数", red(/^\[SHELL\] 欢迎抽屉首次显示活跃数/)],
     ["SHELL 目录按钮短按", red(/^\[SHELL\] 按下不提前开窗：\.welcome-cwd-chip/)],
   ];
   let missed = 0;
@@ -1391,7 +1414,7 @@ if (SELFTEST) {
   console.log(
     missed
       ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
-      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL 五组各自翻红 ⇒ 断言不恒绿）`,
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL 六组各自翻红 ⇒ 断言不恒绿）`,
   );
   process.exit(missed ? 1 : 0);
 }

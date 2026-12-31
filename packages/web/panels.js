@@ -9,7 +9,6 @@ import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
-import { shellUiActive } from "./platform-shell.js";
 import { applyGroupTabsLayout } from "./group-tabs.js";
 export { applyGroupTabsLayout };
 import { renderAttachments, renderSendMode } from "./composer.js";
@@ -51,7 +50,7 @@ import {
   THEME_CHOICES,
   updateBannerView,
 } from "./model.js";
-import { shellSetWebTheme, shellSystemTheme } from "./platform-shell.js";
+import { shellHasBridge, shellSetWebTheme, shellSystemTheme, shellUiActive } from "./platform-shell.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -237,6 +236,9 @@ async function renderServerInfo() {
 /** 上次问 /v1/settings 的时间：会话栏徽标按需刷新，不跟着每条事件抖。 */
 export let liveLimitAt = 0;
 
+// 首屏可能早于 onPageFinished 注入的样式类，原生桥在页面加载前就已就绪。
+const usesShellLiveSlot = () => shellUiActive() || shellHasBridge();
+
 /** 把 /v1/settings 的视图落到会话栏徽标 + 设置面板（两处读同一份数据，不各算一套）。 */
 export function applyLiveLimit(view) {
   if (!view?.effective) return;
@@ -247,7 +249,7 @@ export function applyLiveLimit(view) {
   const slot = $("live-slot");
   if (slot) {
     // 薄壳对齐旧端「工作区 0/N」：无会话也显示计数，且带上限；浏览器直连保持原口径。
-    const shell = shellUiActive();
+    const shell = usesShellLiveSlot();
     slot.hidden = !state.sessionId && !shell;
     // 窄侧边栏工具栏一行内只展示活跃会话数（上限仍在设置面板 / title 里），省横向空间。
     slot.textContent = shell ? slotView.text : String(count);
@@ -410,8 +412,8 @@ export async function toggleLiveMenu(anchor) {
 }
 
 export async function refreshLiveSettings({ force = false } = {}) {
-  if (!state.sessionId && !force) return null;
-  if (!force && Date.now() - liveLimitAt < 5000) return null;
+  if (!force && !state.sessionId && !usesShellLiveSlot()) return null;
+  if (!force && state.sessionId && Date.now() - liveLimitAt < 5000) return null;
   liveLimitAt = Date.now();
   try {
     const view = await api(endpointPath("settings-get"));
