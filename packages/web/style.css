@@ -2612,6 +2612,16 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
   font-size: 13px;
 }
 
+.ui-request-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  direction: ltr;
+  unicode-bidi: isolate;
+  max-height: 28vh;
+  overflow: auto;
+  font-family: monospace;
+}
+
 .ui-request .row {
   display: flex;
   gap: 6px;

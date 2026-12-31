@@ -2284,14 +2284,22 @@ function gapFrom(since, win) {
   return since < win.oldestSeq - 1 || since > win.latestSeq;
 }
 
-function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
+function sse(req, res, session, since, newSessionClients, liveSnapshot = null, approver = null) {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache, no-transform",
     connection: "keep-alive",
     "x-accel-buffering": "no",
   });
-  const write = (ev) => res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+  const visible = (ev) => {
+    if (ev.type !== "ui_request" || !session.approval) return true;
+    const entry = session.uiPending.get(ev.uiId);
+    if (!entry) return false; // never re-open a resolved card from the ring
+    return !entry.respond || (approver && (!entry.actor || entry.actor === approver));
+  };
+  const write = (ev) => {
+    if (visible(ev)) res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+  };
   // 回放窗口只有会话对象才知道（ring + seq）；没有它的会话（测试假对象）按老行为纯回放，不发 gap。
   const win = typeof session.replayWindow === "function" ? session.replayWindow() : null;
   const gap = win ? gapFrom(since, win) : false;
@@ -2330,6 +2338,10 @@ function sse(req, res, session, since, newSessionClients, liveSnapshot = null) {
     }
   }
   for (const ev of session.activeToolEvents?.() ?? []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  // EventSource inherits the preceding id even across the live boundary. Clear it for unsequenced dialogs.
+  for (const ev of session.activeUiEvents?.() ?? []) {
+    if (visible(ev)) res.write(`id:\ndata: ${JSON.stringify(ev)}\n\n`);
+  }
   const heartbeat = setInterval(() => {
     // 注释帧给老客户端保活；data 帧给 EventSource 类客户端做静默判死（注释对它是不可见的）
     res.write(": ping\n\n");
@@ -2905,6 +2917,13 @@ export function createHubServer({
     if (auth?.device?.id) return `device:${auth.device.id}`;
     if (auth?.via === "cookie") return `cookie:${opsClientKeyOfCookie(webAuth.cookieValue(req)) ?? "unknown"}`;
     return `ip:${peerIp(req)}`;
+  };
+  // Bind both steps to the same authenticated endpoint identity. No extra
+  // operator grant, pairing or login. Never collapse distinct proxy users.
+  const approvalActor = (req, auth) => {
+    if (auth.via === "proxy") return auth.user ? "proxy:" + auth.user : null;
+    if (auth.via === "bearer" || auth.device?.id || auth.via === "cookie") return operatorIdentityOf(req, auth);
+    return null;
   };
   const totpSecret = loadTotpSecret(process.env.PI_HUB_TOTP_SECRET);
   /** TOTP 已用步号（防同窗口重放）：步号 → 命中时间，60 s 清理。 */
@@ -4235,7 +4254,8 @@ export function createHubServer({
           const since = Number.isFinite(sinceParam) ? sinceParam : 0;
           // readOnly：viewer 指针活着时回 404 not_live（只读跟随不等于开一条写会话）
           const session = await requireLive(registry, sessionId, { readOnly: true });
-          return sse(req, res, session, since, newSessionClients, liveRowsSnapshot);
+          return sse(req, res, session, since, newSessionClients, liveRowsSnapshot,
+            session.approval && (req.socket.encrypted === true || isLocalRequest(req)) ? approvalActor(req, auth) : null);
         }
 
         // POST /v1/sessions/:id/prompt
@@ -4702,11 +4722,20 @@ export function createHubServer({
           const session = registry.get(sessionId);
           if (!session) throw new HttpError(404, `session ${sessionId} is not live`, "not_live");
           const hasAnswer =
-            body.cancelled === true || typeof body.value === "string" || typeof body.confirmed === "boolean";
+            body?.cancelled === true || typeof body?.value === "string" || typeof body?.confirmed === "boolean";
           if (!hasAnswer) throw new HttpError(400, "value, confirmed or cancelled is required", "invalid_ui_answer");
           const pendingUi = typeof session.uiPending?.get === "function" ? session.uiPending.get(parts[4]) : null;
+          const actor = pendingUi?.respond ? approvalActor(req, auth) : null;
+          if (pendingUi?.respond && (!actor || (pendingUi.actor && actor !== pendingUi.actor))) {
+            throw new HttpError(403, "use the same authenticated session for both steps", "operator_required");
+          }
           const maskedInput = pendingUi?.method === "input" && (pendingUi.masked === true || pendingUi.sensitive === true);
-          if (maskedInput && typeof body.value === "string" && !maskedUiAnswerTransportAllowed(req)) {
+          // Local approval requires direct TLS/loopback even for confirmation.
+          // Never honor the old plaintext escape hatch here. Rejection/cancellation is always safe.
+          const unsafeApproval = pendingUi?.respond && body.cancelled !== true &&
+            (body.confirmed === true || typeof body.value === "string") &&
+            req.socket.encrypted !== true && !isLocalRequest(req);
+          if (unsafeApproval || (maskedInput && typeof body.value === "string" && !maskedUiAnswerTransportAllowed(req))) {
             try {
               session.answerUi(parts[4], { cancelled: true });
             } catch {
@@ -4715,7 +4744,7 @@ export function createHubServer({
             throw new HttpError(403, "masked ui answer requires TLS or local request", "insecure_bridge_transport");
           }
           try {
-            session.answerUi(parts[4], body);
+            session.answerUi(parts[4], body, actor);
           } catch (err) {
             throw new HttpError(err.statusCode ?? 409, err.message, err.code ?? "unknown_ui_request");
           }

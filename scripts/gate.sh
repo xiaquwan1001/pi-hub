@@ -315,6 +315,7 @@ case "$MODE" in
     run_step "ui-request-masked" 120 node "$HUB/test/ui-request-masked.mjs"
     # T9 第二阶段：ui_request 回答端点 HTTP 安全断言（401/CSRF 403/非法体 400/未知 409/掩码哨兵/post-answer 不可重放）
     run_step "ui-answer-endpoint" 180 node "$HUB/test/ui-answer-endpoint.mjs"
+    run_step "approval-channel" 60 node "$HUB/test/approval-channel.mjs"
     # attachment-cross-client-visibility-r1：图片材料化 + history/SSE attachments 投影 + 阴控
     run_step "attachments-cross" 180 node "$HUB/test/attachments-cross.mjs"
     run_step "attachments-cross:selftest" 180 node "$HUB/test/attachments-cross.mjs" --selftest

@@ -542,7 +542,6 @@ export const EN = {
   "update.intervalDaily": "Daily",
   "update.intervalWeekly": "Weekly",
   "update.intervalOff": "Off",
-  // ---------- uiRequest ----------
   "uiRequest.placeholderInput": "Type here…",
   "uiRequest.placeholderEditor": "Type multiple lines…",
   "uiRequest.confirmNeeded": "Your confirmation is needed",
@@ -552,6 +551,7 @@ export const EN = {
   "uiRequest.allow": "Allow",
   "uiRequest.reject": "Reject",
   "uiRequest.queued": "{count} more request(s) queued",
+  "uiRequest.secureRequired": "Sensitive input requires HTTPS or localhost. Cancel and reconnect securely.",
   "uiRequest.sensitiveUnsupported": "This server has not confirmed masked/sensitive input support, so sensitive input collection was refused. Cancel and update the server.",
   // ---------- net ----------
   "net.gapReloading": "Stream gap; reloading history",

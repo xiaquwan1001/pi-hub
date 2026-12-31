@@ -287,6 +287,7 @@ POST /v1/settings   {"maxLive": 8}   # 也可以 null = 删除这一项
 | `PI_HUB_MAX_LIVE` / `PI_HUB_IDLE_MS` | `0`（不限） / `600000` | 存活会话上限的部署种子（每个 pi 子进程 RSS ~200–300 MB；`settings.maxLive` 优先）/ 空闲多久杀子进程（会话文件保留） |
 | `PI_HUB_PI_BIN` | `pi` | pi 可执行文件 |
 | `PI_HUB_EXTENSIONS` | 空 = 允许 pi 发现的全部扩展 | `off`/`none` = `--no-extensions`；平台路径分隔符串接路径（POSIX `:` / Windows `;`） = 显式 `-e` 白名单（真源 `src/pi-args.mjs`） |
+| `PI_HUB_REMOTE_SUDO` / `PI_HUB_REMOTE_SUDO_COMMANDS` | 关 / 不限命令 | Linux 本机审批通道；需另装[可选 Pi 适配包](packages/remote-approval/README.md)。仅显式设置命令清单时逐字匹配；不配置时无白名单限制 |
 | `PI_HUB_ATTACH` | on | `off` = 关掉 attach 模式（退回「两个写者」，只排障用） |
 | `PI_HUB_REQUIRE_SIGNATURE` | off | `1` = 设备请求仍强制 ECDSA 签名（旧口径；默认只验设备 token 的 `sha256`） |
 | `PI_HUB_ALLOW_SELF_UPDATE` / `PI_HUB_RESUME_AFTER_RESTART` | 关 / 关（T5 冻结） | `1` = 显式打开自更新 / 重启后续接（对应 `settings.*` 优先） |
@@ -319,6 +320,10 @@ curl -s -X POST http://<host>:<port>/v1/pair/claim -H 'content-type: application
    `401 invalid_code`、`409 code_used`、`410 code_expired`（超过 5 min）、`429 code_locked`（失败 5 次锁定）、`429 rate_limited`（每 IP 10 次/分）。
 4. 查看/吊销：`pi-hub token --devices`（hub 没跑时退回直读 `devices.json`，hub 按 mtime 重载）、`pi-hub token --devices --revoke <id|name>`。
    legacy（SSH 一次性批准 `pi-hub token --pair --approve <code>` + Android Keystore 私钥的 ECDSA 签名）与签名协议逐字口径见 [docs/AUTH.md](docs/AUTH.md)。
+
+### 可选：从手机或网页确认 sudo
+
+默认关闭。请先阅读[安装、限制和回滚](packages/remote-approval/README.md)。只有在可信 Linux 主机、可信 Pi 扩展和直连 HTTPS（或本机直连）上启用。沿用端点鉴权，不再单独配对或申请运维权限。核对完整命令和理由后，才在**同一客户端的密码框**输入。若 sudo 未读取标准输入，目标程序可能收到密码，请拒绝会读取 stdin 的命令。不要把口令发到聊天或命令行。拒绝、取消、超时或关闭均不会授权执行。
 
 ## 插件 / attach / 单写者（各一段，细节见 docs）
 

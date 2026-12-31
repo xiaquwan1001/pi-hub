@@ -542,7 +542,6 @@ export const ZH_CN = {
   "update.intervalDaily": "每天",
   "update.intervalWeekly": "每周",
   "update.intervalOff": "关闭",
-  // ---------- uiRequest（扩展 UI 作答框） ----------
   "uiRequest.placeholderInput": "输入…",
   "uiRequest.placeholderEditor": "输入多行文本…",
   "uiRequest.confirmNeeded": "需要你的确认",
@@ -552,6 +551,7 @@ export const ZH_CN = {
   "uiRequest.allow": "允许",
   "uiRequest.reject": "拒绝",
   "uiRequest.queued": "还有 {count} 条请求排队",
+  "uiRequest.secureRequired": "敏感输入需要 HTTPS 或本机直连。请取消后改用安全连接。",
   "uiRequest.sensitiveUnsupported": "当前服务端未确认支持敏感输入（masked/sensitive），已拒绝收集；请取消并升级服务端。",
   // ---------- net（连接态 / 登录 / 断档重载） ----------
   "net.gapReloading": "连接断档，正在重新加载历史",

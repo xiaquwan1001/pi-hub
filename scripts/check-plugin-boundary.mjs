@@ -31,7 +31,7 @@ const REAL_SRC = path.join(REPO, "src");
 const SRC_DIR = process.env.PI_HUB_PLUGIN_BOUNDARY_SRC ? path.resolve(process.env.PI_HUB_PLUGIN_BOUNDARY_SRC) : REAL_SRC;
 const SELFTEST = process.argv.includes("--selftest");
 
-const PLUGIN_PACKAGES = ["pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot", "pi-session-registry", "pi-session-inject"];
+const PLUGIN_PACKAGES = ["@pi-archimedes/core", "@pi-archimedes/sudo", "pi-mailbox", "pi-session-integrity", "pi-auto-unattended", "pi-auto-boot", "pi-session-registry", "pi-session-inject"];
 const PKG_SPEC_RE = new RegExp(
   `(?:from\\s+|import\\s*\\(\\s*|require\\s*\\(\\s*|createRequire\\s*\\([^)]*\\)\\s*\\(\\s*)["'](${PLUGIN_PACKAGES.join("|")})(?:\\/[^"']*)?["']`,
 );
@@ -45,6 +45,9 @@ const WIRE_LITERALS = [
   "PI_SUBAGENT_SOCKET",
   "PI_HUB_RELAY_SOCKET",
   "PI_HUB_SUDO_BRIDGE",
+  "PI_HUB_REMOTE_SUDO",
+  "PI_HUB_REMOTE_SUDO_COMMANDS",
+  "PI_HUB_APPROVAL_SOCKET",
   "relay.sock",
   "pi-hub-live-relay",
   "pi-hub-bridge",

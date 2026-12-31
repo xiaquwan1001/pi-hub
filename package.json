@@ -35,7 +35,8 @@
     "docs",
     "CHANGELOG.md",
     "README.md",
-    "packages/live-relay"
+    "packages/live-relay",
+    "packages/remote-approval"
   ],
   "engines": {
     "node": ">=22.19"

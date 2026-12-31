@@ -489,6 +489,7 @@ export function becomeLive() {
 
 export async function openSession(id, draftKey = draftKeyOf(id, null)) {
   closeSessionTree();
+  stopStream();
   state.sessionId = id;
   resetUsageView();
   // 切换会话先清空上一会话的模型/强度快照：否则历史先回来时会拿旧 state.session.model 回填
