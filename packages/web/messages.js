@@ -11,6 +11,7 @@ import {
   usageContextWindow,
   turnModelLabel,
   turnUsageText,
+  turnAggregateUsageText,
   planReplayText,
   blockIndexFromEvent,
 } from "./model.js";
@@ -19,7 +20,8 @@ import { AUTO_READ_STORE_KEY, shouldAutoRead } from "./model-speech.js";
 // web-fix-r2 P7b：折叠态内存表（整屏重画后回放用户展开态；键 = 组 key / 条目身份+块下标 / tool callId）。
 import { blockFoldKey, resolveFoldOpen, setDetailsOpen } from "./fold-memory.js";
 // 一轮过程组（process-group.js）/ 附件卡片（attachments.js）/ 滚动锚（scroll-anchor.js）/ 收起本轮（run-fold.js）。
-import { placeTurnProcess, previousTurnModel, turnMetaItem } from "./process-group.js";
+import { placeTurnProcess, previousTurnModel, turnMetaFallbackItem, turnMetaItem } from "./process-group.js";
+import { turnUsageDetail } from "./selection-model.js";
 import { syncUserAttachments } from "./attachments.js";
 import { beginAnchorBatch, beginAnchorWrite, bindReadAnchor, endAnchorBatch } from "./scroll-anchor.js";
 import { bindRunFold, refreshRunFoldRow } from "./run-fold.js";
@@ -616,13 +618,12 @@ export function patchItem(item) {
   const turnItems = placeTurnProcess(item, { createBlockEl, patchBlock, setDetailsOpen, foldedAll: foldedAllNow(), foldKeyPrefix: renderOverride?.foldKeyPrefix ?? "", items: renderOverride?.items ?? state.items, turnRunning: renderOverride ? Boolean(renderOverride.running) : Boolean(state.streaming) });
   // R5：意外终止/错误收尾条（textContent 纯文本，禁止 innerHTML —— errorMessage 是上游原文，XSS 阴控）。
   patchTermination(item);
-  // live 同一轮可能先有带正文的进度消息，最终答复出现时摘掉旧行，不等整页重画。
-  const tail = turnMetaItem(turnItems);
+  // live 同一轮先有正文、后替换；纯工具轮（无正文）退回末条有量 assistant，仍只挂一行整轮汇总用量。
+  const tail = turnMetaItem(turnItems) ?? turnMetaFallbackItem(turnItems);
   for (const it of turnItems) {
     if (!it.refs?.meta) continue;
-    if (it === tail) {
-      if (it === item || it.refs.meta.hidden) patchTurnMeta(it);
-    } else if (!it.refs.meta.hidden) setTurnMeta(it, "");
+    if (it === tail) patchTurnMeta(it);
+    else if (!it.refs.meta.hidden) setTurnMeta(it, "");
   }
   // B-25：生成中一行（generatingLabel 恒定给单一 ui.generating；不再按首个输出/token 数分支）
   const gen = refs.gen;
@@ -654,13 +655,14 @@ function foldedAllNow() {
 export function patchTurnMeta(item) {
   const items = renderOverride?.items ?? state.items;
   const shellMeta = shellUiActive();
-  const usageText = turnUsageText(item.usage, {
-    durationMs: item.durationMs,
-    durationPrefix: shellMeta,
-    // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
-    contextWindow: renderOverride ? renderOverride.contextWindow : usageContextWindow(item.model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow),
-    stopReason: item.stopReason,
-  });
+  // 整轮汇总：工具轮（无正文）的 token 同样计入，与「这一轮的用量」弹层同源；上下文取最后一次有效请求。
+  const detail = turnUsageDetail(item, items, false);
+  const calls = detail?.calls ?? [];
+  // 旁路渲染（子代理页）用自己的窗口口径；不知道窗口就只报 tokens（不报 %）。
+  const contextWindow = renderOverride ? renderOverride.contextWindow : usageContextWindow(item.model, state.models, state.session?.model, state.stats?.contextUsage?.contextWindow);
+  const usageText = calls.length
+    ? turnAggregateUsageText(calls, { durationPrefix: shellMeta, contextWindow })
+    : turnUsageText(item.usage, { durationMs: item.durationMs, durationPrefix: shellMeta, contextWindow, stopReason: item.stopReason });
   const modelName = turnModelLabel(item.model, previousTurnModel(items, item));
   const modelLabel = shellMeta && modelName ? `${t("modelFormat.rowModel")} ${modelName}` : modelName;
   const metaLine = [modelLabel, usageText].filter(Boolean).join(" · ");

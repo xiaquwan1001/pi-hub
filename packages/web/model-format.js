@@ -236,7 +236,7 @@ export function usagePieLitCount(percent) {
  * @param {{durationMs?:number|null, contextWindow?:number|null}} [opts]
  * @returns {string} `3.7s · 缓存命中 99.9% · 本轮上下文 216.2k/1M · 速率 62.8 tok/s · $0.022` 或 `""`
  */
-export function turnUsageText(usage, { durationMs = null, contextWindow = null, durationPrefix = false, stopReason = null } = {}) {
+export function turnUsageText(usage, { durationMs = null, contextWindow = null, durationPrefix = false, stopReason = null, contextTokens = null } = {}) {
   const parts = [];
   const took = formatTurnSeconds(durationMs);
   // durationPrefix（薄壳对齐旧原生 P1-3）：耗时段带「耗时」前缀；浏览器默认 false 保持原「3.7s · …」口径。
@@ -244,10 +244,15 @@ export function turnUsageText(usage, { durationMs = null, contextWindow = null, 
   if (!usage || typeof usage !== "object") return parts.join(" · ");
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const prompt = num(usage.input) + num(usage.cacheRead) + num(usage.cacheWrite);
-  if (prompt > 0 && stopReason !== "error" && stopReason !== "aborted") {
+  const suppressContext = stopReason === "error" || stopReason === "aborted";
+  if (prompt > 0 && !suppressContext) {
     parts.push(t("modelFormat.turnCacheHit", { hit: formatPercent(num(usage.cacheRead) / prompt, 1) }));
-    const win = formatContextWindow(contextWindow);
-    parts.push(t("modelFormat.turnContext", { tokens: `${formatTokens(prompt)}${win ? `/${win}` : ""}` }));
+    // 多请求轮次不能把各自 prompt 相加当上下文；调用方可传 contextTokens 指定最后一次有效请求的 prompt。
+    const ctx = Number.isFinite(contextTokens) ? contextTokens : prompt;
+    if (ctx > 0) {
+      const win = formatContextWindow(contextWindow);
+      parts.push(t("modelFormat.turnContext", { tokens: `${formatTokens(ctx)}${win ? `/${win}` : ""}` }));
+    }
   }
   const output = num(usage.output);
   const ms = Number(durationMs);
@@ -255,6 +260,40 @@ export function turnUsageText(usage, { durationMs = null, contextWindow = null, 
   const cost = typeof usage.cost === "number" ? usage.cost : num(usage.cost?.total);
   if (cost > 0) parts.push(formatCost(cost, 3));
   return parts.join(" · ");
+}
+
+/**
+ * 一轮内所有有效请求的聚合用量行：token/成本/耗时/速率/命中率按整轮合计，
+ * 上下文只取最后一次有效请求（不跨请求相加）。纯工具轮（没有正文）也走同一口径。
+ */
+export function turnAggregateUsageText(calls, { contextWindow = null, durationPrefix = false } = {}) {
+  const stats = turnUsageStats(calls, contextWindow);
+  if (!stats) return "";
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  let contextTokens = 0;
+  for (let i = (calls ?? []).length - 1; i >= 0; i -= 1) {
+    const call = calls[i];
+    if (call?.stopReason === "error" || call?.stopReason === "aborted") continue;
+    const prompt = num(call?.usage?.input) + num(call?.usage?.cacheRead) + num(call?.usage?.cacheWrite);
+    if (prompt > 0) {
+      contextTokens = prompt;
+      break;
+    }
+  }
+  return turnUsageText({
+    input: stats.tokens.input,
+    output: stats.tokens.output,
+    cacheRead: stats.tokens.cacheRead,
+    cacheWrite: stats.tokens.cacheWrite,
+    cost: stats.cost,
+  }, {
+    durationMs: stats.durationMs,
+    contextWindow,
+    durationPrefix,
+    contextTokens,
+    // 聚合口径下模型调用并非单次中断；有上下文才出缓存/上下文，不整段隐藏
+    stopReason: contextTokens > 0 ? null : "error",
+  });
 }
 
 /**
@@ -375,6 +414,7 @@ export function turnUsageStats(calls, contextWindow = null) {
     model: single?.model,
     contextUsage: measured ? { tokens: prompt, contextWindow, percent: contextWindow > 0 ? 100 * prompt / contextWindow : null } : null,
     tokens, cost,
+    durationMs: Number.isFinite(duration) && duration > 0 ? duration : null,
     tokensPerSecond: duration > 0 && tokens.output > 0 ? tokens.output * 1000 / duration : null,
     cacheHitRate: prompt > 0 && tokens.cacheRead != null ? tokens.cacheRead / prompt : null,
   };

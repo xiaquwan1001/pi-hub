@@ -615,6 +615,7 @@ const SCENARIO_E_SETUP = `(async () => {
     bubblesInGroup: group ? group.querySelectorAll(".bubble").length : 0,
     groupAboveText: gi >= 0 && bi >= 0 && gi < bi,
     usageVisible: [...document.querySelectorAll("#messages .turn-usage")].filter(visible).length,
+    usageText: [...document.querySelectorAll("#messages .turn-usage")].filter(visible).map(el => el.textContent).join("|"),
     usageViews: { totals, pickerShown, point, session, pickerGone },
     // 用户 2026-12-14 16:26 截图的「一大片空白」：正文为空的中间消息不得留下成片的空块高度。
     // 口径：消息列表的直接子块里，高度 > 4px 且既无文字也无可见控件（进程组/正文/图片/按钮）的高度总和。
@@ -652,6 +653,7 @@ const SCENARIO_E_REPATCH = `(async () => {
  *  ⇒ 恰好 2 个组，且各自只装本轮的工具（不串轮）。 */
 const SCENARIO_E_TWO_TURNS = `(async () => {
   ${MODULE_URL_HELPER}
+  ${VISIBLE_HELPER}
   const mb = await import(modUrl("model-blocks.js"));
   const messages = await import(modUrl("messages.js"));
   const { state } = await import(modUrl("state.js"));
@@ -669,6 +671,7 @@ const SCENARIO_E_TWO_TURNS = `(async () => {
   messages.renderMessages({ keepScroll: true });
   const groups = [...document.querySelectorAll("#messages .process-group")];
   const names = groups.map((g) => [...g.querySelectorAll(".tool-card .tool-name")].map((n) => n.textContent.trim()));
+  const usageTexts = [...document.querySelectorAll("#messages .turn-usage")].filter(visible).map(el => el.textContent);
   // 真实历史 → 翻页 → 同轮多条 live 定稿。先到的进度正文不能留下第二个模型标记。
   const { prependHistoryItems } = await import(modUrl("scroll-prepend.js"));
   const user = { role: "user", text: "问" };
@@ -700,7 +703,7 @@ const SCENARIO_E_TWO_TURNS = `(async () => {
     html.toggle("pihub-shell", wasShell);
     state.session = savedSession;
   }
-  return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? ""), boundaries };
+  return { groupCount: groups.length, turn1: names[0] ?? [], turn2: names[1] ?? [], keys: groups.map((g) => g.dataset.key ?? ""), boundaries, usageTexts };
 })()`;
 
 /**
@@ -7402,6 +7405,17 @@ function scenarioChecks(obs) {
     "场景 E（B-1）：每轮 usage 行只挂一处（可见 .turn-usage 恰好 1 行，中间消息不挂）",
     eSetup?.usageVisible === 1,
     err(eSetup) || `可见 .turn-usage=${eSetup?.usageVisible}`,
+  );
+  add(
+    "场景 E（用量行）：整轮汇总所有工具调用（4 次合计 $0.040），不只算末条正文那 1 次",
+    typeof eSetup?.usageText === "string" && eSetup.usageText.includes("$0.040") && !eSetup.usageText.includes("$0.010"),
+    err(eSetup) || `usageText=「${eSetup?.usageText}」`,
+  );
+  add(
+    "场景 E（纯工具轮）：没有正文的两轮各挂一行汇总用量（2 行，不串轮）",
+    Array.isArray(eTwoTurns?.usageTexts) && eTwoTurns.usageTexts.length === 2 &&
+      eTwoTurns.usageTexts.every((t) => t.includes("$0.001") && t.includes("本轮上下文 10")),
+    err(eTwoTurns) || `usageTexts=${JSON.stringify(eTwoTurns?.usageTexts)}`,
   );
   const boundaries = eTwoTurns?.boundaries;
   add(

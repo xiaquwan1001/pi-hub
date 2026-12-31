@@ -8,7 +8,7 @@
 // `refs`、`dataset.touched` 与事件绑定都要保住，重建会丢折叠态与滚动位置）。
 "use strict";
 
-import { groupProcessBlocks, orderBlocks, processGroupHeaderLabel } from "./model.js";
+import { groupProcessBlocks, hasTurnUsage, orderBlocks, processGroupHeaderLabel } from "./model.js";
 import { isRecoveredTermination } from "./model-blocks.js";
 // process-group-fold-r1 P0：组自动开合判据的纯函数（本轮还在跑，而不是每条 message 的 streaming）。
 import { turnGroupAuto } from "./model-view.js";
@@ -133,6 +133,16 @@ export function turnMetaItem(items, end = items.length) {
     if ((it.blocks ?? []).some(b => b.kind === "text" && String(b.text ?? "").trim())) {
       return it.streaming ? null : it;
     }
+  }
+  return null;
+}
+
+/** 纯工具轮（没有正文）的小字落点：本轮最后一条有用量且已定稿的 assistant；空壳轮返回 null。 */
+export function turnMetaFallbackItem(items) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it?.role === "user" && it.messageType !== "custom_message") break;
+    if (it?.role === "assistant" && !it.streaming && hasTurnUsage(it)) return it;
   }
   return null;
 }

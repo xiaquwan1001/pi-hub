@@ -115,6 +115,7 @@ import {
   toolStateText,
   turnModelLabel,
   turnUsageText,
+  turnAggregateUsageText,
   turnUsageLine,
   turnUsageStats,
   turnStatsUsageRows,
@@ -1001,6 +1002,19 @@ check("firstRun=false 原样带出（调用方据此决定弹不弹）", firstRu
     formatTurnSeconds(null) === "" && formatTurnSeconds(undefined) === "" && formatTurnSeconds("") === "" && formatTurnSeconds(-1) === "");
   check("turnUsageText：没有 durationMs / usage 时不拼出空壳行",
     turnUsageText(null) === "" && turnUsageText({}) === "");
+  const aggregateCalls = [
+    { stopReason: "toolUse", durationMs: 1000, usage: { input: 100, output: 10, cacheRead: 900, cacheWrite: 0, cost: { total: 0.01 } } },
+    { stopReason: "stop", durationMs: 3000, usage: { input: 50, output: 30, cacheRead: 950, cacheWrite: 0, cost: { total: 0.02 } } },
+  ];
+  check("turnAggregateUsageText：整轮多请求合计 token/成本/耗时/速率/命中率，上下文只取最后一次有效请求",
+    turnAggregateUsageText(aggregateCalls, { contextWindow: 1_000_000 }) ===
+      "4.0s · 缓存命中 92.5% · 本轮上下文 1.0k/1M · 速率 10.0 tok/s · $0.030",
+    turnAggregateUsageText(aggregateCalls, { contextWindow: 1_000_000 }));
+  check("turnAggregateUsageText：末次中断不当作当前上下文",
+    turnAggregateUsageText([aggregateCalls[0], { stopReason: "aborted", durationMs: 1000, usage: { input: 20, output: 0, cacheRead: 30, cacheWrite: 0, cost: { total: 0 } } }], { contextWindow: 1_000_000 }).includes("本轮上下文 1.0k/1M"));
+  check("turnAggregateUsageText：纯工具轮（无正文）也按调用聚合，空调用返回空串",
+    turnAggregateUsageText([aggregateCalls[0]]) === "1.0s · 缓存命中 90.0% · 本轮上下文 1.0k · 速率 10.0 tok/s · $0.010" &&
+      turnAggregateUsageText([]) === "" && turnAggregateUsageText(null) === "");
   // 模型名只在变时出现（turnModelLabel 返回空串就整段省略，不画占位）
   check("turnModelLabel：模型变了才出现",
     turnModelLabel("ustc-dsf", "ustc-dsf") === "" && turnModelLabel("ustc-dsf", "claude-opus") === "ustc-dsf");

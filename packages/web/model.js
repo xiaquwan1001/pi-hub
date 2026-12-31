@@ -694,7 +694,7 @@ export {
   formatTokens,
   usageLines,
   usagePieLitCount, toolInputText,
-  turnUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, hasTurnUsage, turnUsageStats, turnStatsUsageRows, usageActionTarget,
+  turnUsageText, turnAggregateUsageText, turnModelLabel, turnUsageLine, usageStatRows, statsUsageRows, hasTurnUsage, turnUsageStats, turnStatsUsageRows, usageActionTarget,
 } from "./model-format.js";
 export { usageContextWindow, modelIdPart, modelValueCandidates, matchModelValue, pickSessionModel, resolveDefaultModel, defaultModelOptionLabel, defaultThinkingOptionLabel, modelOptionValue, thinkingOptionValue } from "./model-select.js";
 export { orderBlocks, groupProcessBlocks, processGroupLabel, processGroupHeaderLabel, pairTools, blocksToItems, historyToItems, subagentChildItems, liveMessageKey, mergeStreamText, planReplayText, blockIndexFromEvent, terminationNotice } from "./model-blocks.js";
