@@ -115,6 +115,21 @@ for (let i = 1; i <= 250; i += 1) {
 bigRecords.push(user("u2", "a0", "活动第二问"), ai("a2", "u2", "活动第二答"));
 const BIG_FILE = writeJsonl(path.join(tmp, "big-tree.jsonl"), bigRecords);
 
+// W1/M1 报告形内容：历史原文必须完整保留（隐藏与否只由 Web 渲染层按角色决定，不在历史读取里删改）。
+const W1_REPORT_JSON = JSON.stringify({
+  criteriaSatisfied: [{ id: "criterion-1", status: "satisfied", evidence: "W1_ONLY" }],
+  changedFiles: [],
+  commandsRun: [],
+  noStagedFiles: true,
+  diffSummary: "ok",
+});
+const W1_REPORT_ASSISTANT = ["结果", "", "```acceptance-report", W1_REPORT_JSON, "```"].join("\n");
+const W1_REPORT_FILE = writeJsonl(path.join(tmp, "w1-report.jsonl"), [
+  sessionHead,
+  user("w1p", null, W1_REPORT_JSON),
+  ai("w1a", "w1p", W1_REPORT_ASSISTANT),
+]);
+
 /** 对一份 sessions-index 模块跑全部断言。 */
 function runAssertions(mod) {
   const results = [];
@@ -186,6 +201,21 @@ function runAssertions(mod) {
     ok("多根树 preview 取活动路径首条 user（不是旧根）", mod.readFilePreview(MULTI_ROOT_FILE) === "新根提问", String(mod.readFilePreview(MULTI_ROOT_FILE)));
     ok("线性文件 preview 仍是首条 user", mod.readFilePreview(LINEAR_FILE) === "老一", String(mod.readFilePreview(LINEAR_FILE)));
     ok("不存在文件 preview ⇒ null", mod.readFilePreview(path.join(tmp, "nope.jsonl")) === null);
+  }
+
+  // ---------- 7. W1/M1：报告形内容在历史原文里不丢失 ----------
+  {
+    const h = mod.readHistory(W1_REPORT_FILE);
+    ok(
+      "W1 报告形内容：user 粘贴裸 JSON 与 assistant 围栏原文都进历史（渲染层才按角色处理）",
+      ids(h) === "w1p,w1a" && h[0]?.text === W1_REPORT_JSON && h[1]?.text === W1_REPORT_ASSISTANT,
+      `${ids(h)} / ${h.map((m) => (m.text ?? "").length).join(",")}`,
+    );
+    ok(
+      "W1 报告形内容：preview 取用户粘贴原文（按既有 PREVIEW_MAX 截断，不是 assistant 报告）",
+      mod.readFilePreview(W1_REPORT_FILE) === W1_REPORT_JSON.slice(0, 160),
+      String(mod.readFilePreview(W1_REPORT_FILE)),
+    );
   }
 
   return results;

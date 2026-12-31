@@ -364,6 +364,66 @@ const ACCEPTANCE_CASES = [
     source: ["正文开头", "", "{{", '  "criteriaSatisfied": [', "", "后文不被吞"].join("\n"),
     expect: (html) => html.includes("后文不被吞") && html.includes("criteriaSatisfied"),
   },
+  {
+    name: "acceptance-report W1 doc（已知局限）：assistant 同形示例与真报告同字节，按 assistant 语义仍隐藏",
+    source: ["结果", "", "```acceptance-report", REPORT_PAYLOAD, "```"].join("\n"),
+    expect: (html) => html.includes("<p>结果</p>") && !html.includes("code-card") && !html.includes("secret-json-payload"),
+  },
+];
+
+// M1（W1）：只有 assistant 正文按报告形态隐藏；user / system / 未声明角色按普通内容渲染。
+const USER_DOC_SOURCE = ["示例讲解：下面是一份报告形 JSON，仅作格式说明。", "", "```acceptance-report", REPORT_PAYLOAD, "```", "", "以上示例不应消失。"].join("\n");
+const NON_ASSISTANT_CASES = [
+  {
+    name: "M1 W1 paste：user 粘贴裸报告形 JSON 不再隐藏",
+    role: "user",
+    source: REPORT_FULL_TEXT,
+    expect: (html) =>
+      html.includes("criteriaSatisfied") && html.includes("secret-evidence") && html.includes("secret-file.ts") && !html.includes("code-card"),
+  },
+  {
+    name: "M1 W1 json：user ```json 报告形代码块可见可复制",
+    role: "user",
+    source: ["```json", REPORT_FULL_TEXT, "```"].join("\n"),
+    expect: (html) =>
+      html.includes("code-card") &&
+      html.includes("data-copy") &&
+      html.includes("<span>json</span>") &&
+      html.includes("criteriaSatisfied") &&
+      html.includes("secret-evidence"),
+  },
+  {
+    name: "M1 W1 bad：user 的 ```acceptance-report 非 JSON 围栏也不再被藏",
+    role: "user",
+    source: ["```acceptance-report", "demo", "```"].join("\n"),
+    expect: (html) =>
+      html.includes("code-card") &&
+      html.includes("data-copy") &&
+      html.includes("<span>acceptance-report</span>") &&
+      html.includes("demo"),
+  },
+  {
+    name: "M1 W1 doc（示例讲解）：user 正文里的报告形围栏照常显示",
+    role: "user",
+    source: USER_DOC_SOURCE,
+    expect: (html) =>
+      html.includes("示例讲解") &&
+      html.includes("以上示例不应消失") &&
+      html.includes("code-card") &&
+      html.includes("data-copy") &&
+      html.includes("secret-json-payload"),
+  },
+  {
+    name: "M1 system 条：报告形裸 JSON 不被隐藏",
+    role: "system",
+    source: REPORT_FULL_TEXT,
+    expect: (html) => html.includes("criteriaSatisfied") && html.includes("secret-evidence"),
+  },
+  {
+    name: "M1 未声明角色：默认按普通内容渲染（不隐式隐藏用户内容）",
+    source: REPORT_FULL_TEXT,
+    expect: (html) => html.includes("criteriaSatisfied") && html.includes("secret-evidence"),
+  },
 ];
 
 // 纯函数判据（跨端/下游复用的形状识别）：整份报告才 true，坏入参/单个字段不误判。
@@ -384,7 +444,11 @@ check(
 check("parseAcceptanceReport：非报告 JSON 返回 null", parseAcceptanceReport('{"a":1}') === null);
 
 for (const testCase of ACCEPTANCE_CASES) {
-  const html = renderMarkdown(testCase.source);
+  const html = renderMarkdown(testCase.source, { role: "assistant" });
+  check(testCase.name, testCase.expect(html));
+}
+for (const testCase of NON_ASSISTANT_CASES) {
+  const html = testCase.role ? renderMarkdown(testCase.source, { role: testCase.role }) : renderMarkdown(testCase.source);
   check(testCase.name, testCase.expect(html));
 }
 
@@ -392,7 +456,11 @@ for (const testCase of ACCEPTANCE_CASES) {
 const allRed = (md) => {
   const red = L1_CASES.filter((c) => !l1Verdict(md, c).ok).map((c) => c.name);
   for (const testCase of ACCEPTANCE_CASES) {
-    if (!testCase.expect(md.renderMarkdown(testCase.source))) red.push(testCase.name);
+    if (!testCase.expect(md.renderMarkdown(testCase.source, { role: "assistant" }))) red.push(testCase.name);
+  }
+  for (const testCase of NON_ASSISTANT_CASES) {
+    const options = testCase.role ? { role: testCase.role } : undefined;
+    if (!testCase.expect(md.renderMarkdown(testCase.source, options))) red.push(testCase.name);
   }
   for (const testCase of LIST_CASES) {
     if (!testCase.expect(md.renderMarkdown(testCase.source))) red.push(testCase.name);
@@ -419,8 +487,8 @@ if (process.argv.includes("--selftest")) {
     },
     {
       name: "阴对③ 停用 acceptance-report 隐藏",
-      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
-      to: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n"))) && false) continue;',
+      from: 'if (hideAcceptanceReport && closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (hideAcceptanceReport && closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n"))) && false) continue;',
       mustFail: [
         "acceptance-report 隐藏：小写围栏整块隐藏（标题/JSON/复制按钮都不出现）",
         "acceptance-report 隐藏：大写 + 首尾空白 info string 也隐藏",
@@ -431,14 +499,14 @@ if (process.argv.includes("--selftest")) {
     },
     {
       name: "阴对④ 未闭合围栏也隐藏（会吞掉后文）",
-      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
-      to: 'if (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n"))) continue;',
+      from: 'if (hideAcceptanceReport && closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (hideAcceptanceReport && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
       mustFail: ["acceptance-report 隐藏：未闭合围栏不误吞后文"],
     },
     {
       name: "阴对⑤ 围栏只认语言标记、不认块体（回到只躲 ```acceptance-report）",
-      from: 'if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
-      to: 'if (closed && lang.toLowerCase() === "acceptance-report") continue;',
+      from: 'if (hideAcceptanceReport && closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\\n")))) continue;',
+      to: 'if (hideAcceptanceReport && closed && lang.toLowerCase() === "acceptance-report") continue;',
       mustFail: [
         "acceptance-report 隐藏：无语言围栏 + 首行 `acceptance-report` 同样隐藏",
         "acceptance-report 隐藏：```json 围栏里整份报告也隐藏（不是任意 json 代码块）",
@@ -446,7 +514,7 @@ if (process.argv.includes("--selftest")) {
     },
     {
       name: "阴对⑥ 停用无围栏裸报告块识别",
-      from: "const reportEnd = unfencedAcceptanceReportEnd(lines, i);",
+      from: "const reportEnd = hideAcceptanceReport ? unfencedAcceptanceReportEnd(lines, i) : -1;",
       to: "const reportEnd = -1;",
       mustFail: [
         "acceptance-report 隐藏：无围栏 `{{ ... }}` 裸报告块（用户截图形态）整块隐藏且正文前后保留",
@@ -478,6 +546,19 @@ if (process.argv.includes("--selftest")) {
       from: "        const nested = parseList(lines, i, next.indent, next.ordered);",
       to: "        break;",
       mustFail: ["列表：编号项 + 缩进子列表 + 下一编号项仍是同一 <ol>（不各自从 1 重开）", "列表：4 空格缩进子列表也归入父项（嵌套有序）"],
+    },
+    {
+      name: "阴对⑪ 角色门失效（user/system 也按报告形态隐藏）",
+      from: 'const hideAcceptanceReport = options?.role === "assistant";',
+      to: "const hideAcceptanceReport = true;",
+      mustFail: [
+        "M1 W1 paste：user 粘贴裸报告形 JSON 不再隐藏",
+        "M1 W1 json：user ```json 报告形代码块可见可复制",
+        "M1 W1 bad：user 的 ```acceptance-report 非 JSON 围栏也不再被藏",
+        "M1 W1 doc（示例讲解）：user 正文里的报告形围栏照常显示",
+        "M1 system 条：报告形裸 JSON 不被隐藏",
+        "M1 未声明角色：默认按普通内容渲染（不隐式隐藏用户内容）",
+      ],
     },
   ];
 

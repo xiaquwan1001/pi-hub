@@ -1766,7 +1766,7 @@ if (process.argv.includes("--selftest")) {
   check("标签消息渲染成可折叠系统条（details.sys-tag）", app.includes('bar.className = "sys-tag"') && app.includes("ensureSysTag(item)") && /\.sys-tag\s*\{/.test(css));
   check("标签消息隐藏普通用户气泡与图钉", app.includes("refs.bubble.hidden = true") && app.includes("refs.tools.hidden = true"));
   // web-attachments-r1：正文先剥掉附件尾注（`[附件] <path>` 行）再走 md —— 断言同样钉住新形状。
-  check("无标签消息照旧走 md 气泡（正文先剥附件尾注）", app.includes("refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item))"));
+  check("无标签消息照旧走 md 气泡（正文先剥附件尾注，按 user 角色渲染不隐藏报告形内容）", app.includes('refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item), { role: "user" })'));
 }
 
 // ---------- peek-mode-r1：非 live 不连 SSE / 只读提示行 / 发送即接管（静态接线；行为面在 test/web-model.mjs） ----------
@@ -3520,7 +3520,7 @@ for (const result of attachmentMatrixChecks(attachMod.splitAttachments, {
 function attachmentWiringChecks({ attach: a, messages: m, html: h, css: c }) {
   const results = [];
   const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
-  add("A2 用户气泡正文用剥过尾注的那份渲染（renderMarkdown(syncUserAttachments(item))）", m.includes("refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item))"));
+  add("A2 用户气泡正文用剥过尾注的那份渲染（renderMarkdown(syncUserAttachments(item), { role: \"user\" })）", m.includes('refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item), { role: "user" })'));
   add(
     "A2 卡片容器插在正文气泡**之前**（用户口径：卡片在气泡之上）",
     a.includes("item.el.insertBefore(host, item.refs.bubble)"),

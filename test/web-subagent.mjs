@@ -1268,6 +1268,48 @@ async function parityAssertions(webDir) {
     JSON.stringify(requests.map((req) => `${req.method} ${req.url}`)),
   );
 
+  // ---- 行为 3b（M1/W1）：子代理 raw transcript 里 user 报告形内容可见、assistant 报告仍隐藏、复制全文保留原文 ----
+  resetHarness();
+  state.sessionId = "parent-1";
+  const W1_J = JSON.stringify({
+    criteriaSatisfied: [{ id: "criterion-1", status: "satisfied", evidence: "W1_ONLY" }],
+    changedFiles: [],
+    noStagedFiles: true,
+    diffSummary: "ok",
+  });
+  const W1_AR = ["```acceptance-report", W1_J, "```"].join("\n");
+  const w1History = [
+    { entryId: "w1-paste", role: "user", text: W1_J },
+    { entryId: "w1-json", role: "user", text: ["```json", W1_J, "```"].join("\n") },
+    { entryId: "w1-bad", role: "user", text: "```acceptance-report\ndemo\n```" },
+    { entryId: "w1-report", role: "assistant", text: `结果\n${W1_AR}` },
+  ];
+  respond = () => ({ status: 200, body: { messages: w1History } });
+  sub.openChildSession(agentA, SESSION_AGENTS, []);
+  await flush();
+  const w1Visible = walk(body, (el) => el.classList?.contains?.("bubble") ?? false)
+    .map((el) => el.innerHTML)
+    .filter(Boolean);
+  const w1Html = w1Visible.join("\n");
+  check(
+    "M1 子页 W1：user paste/json/bad 渲染可见，assistant 报告仍整块隐藏（只留正文）",
+    w1Visible.length === 4 &&
+      (w1Html.match(/W1_ONLY/g) ?? []).length === 2 &&
+      w1Html.includes("demo") &&
+      w1Html.includes("<p>结果</p>") &&
+      (w1Html.match(/code-card/g) ?? []).length === 2 &&
+      !w1Html.includes("criteriaSatisfied\",\"changedFiles"),
+    `bubbles=${w1Visible.length} W1_ONLY=${(w1Html.match(/W1_ONLY/g) ?? []).length} code=${(w1Html.match(/code-card/g) ?? []).length}`,
+  );
+  const w1Copy = sub.subagentCopyAllText(subagentChildItems(w1History));
+  check(
+    "M1 子页 W1：复制全文仍取原始 item.text（含 assistant 报告原文，不受渲染隐藏影响）",
+    w1Copy.includes(`user:\n${W1_J}`) &&
+      w1Copy.includes(`assistant:\n结果\n${W1_AR}`) &&
+      (w1Copy.match(/W1_ONLY/g) ?? []).length === 3,
+    `W1_ONLY=${(w1Copy.match(/W1_ONLY/g) ?? []).length}`,
+  );
+
   // ---- 行为 4（S1/S2）：「↓ 最新」可见性与回底 ----
   body.scrollHeight = 1000;
   body.clientHeight = 300;

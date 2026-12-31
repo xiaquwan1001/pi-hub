@@ -323,10 +323,14 @@ function parseList(lines, startIndex, baseIndent, ordered) {
 
 /**
  * 渲染 markdown 为 HTML 字符串。
+ * `options.role` 是调用方语义（消息角色）：只有 `"assistant"` 正文按 acceptance 报告形态隐藏；
+ * user / system 与未声明角色一律按普通内容渲染（W1 报告形 JSON/代码示例不再误藏）。
  * @param {string} source
+ * @param {{role?: string}} [options]
  * @returns {string}
  */
-export function renderMarkdown(source) {
+export function renderMarkdown(source, options = {}) {
+  const hideAcceptanceReport = options?.role === "assistant";
   const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let para = [];
@@ -363,7 +367,7 @@ export function renderMarkdown(source) {
       // 子代理 acceptance 模式的报告块是给流水线看的元数据，不是给用户的正文：整块隐藏。
       // 只隐藏**闭合**的围栏：未闭合的按普通代码块渲染到文末，避免把后文误吞掉。
       // 除规范语言标记外，块体本身是整份报告（无语言围栏里的 `acceptance-report` 首行 / ```json）同样隐藏。
-      if (closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\n")))) continue;
+      if (hideAcceptanceReport && closed && (lang.toLowerCase() === "acceptance-report" || isAcceptanceReportBody(body.join("\n")))) continue;
       out.push(
         `<div class="code-card"><div class="code-head"><span>${escapeHtml(lang || "code")}</span>` +
           `<button type="button" class="copy" data-copy>${t("markdown.copy")}</button></div>` +
@@ -373,7 +377,7 @@ export function renderMarkdown(source) {
     }
 
     // 没加围栏的裸报告块（`{{ ... }}` / `{ ... }`）：整份报告才隐藏，解析不出或未闭合就当普通正文。
-    const reportEnd = unfencedAcceptanceReportEnd(lines, i);
+    const reportEnd = hideAcceptanceReport ? unfencedAcceptanceReportEnd(lines, i) : -1;
     if (reportEnd > i) {
       flush();
       i = reportEnd;

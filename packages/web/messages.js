@@ -490,7 +490,7 @@ function patchBlock(item, block) {
   }
   if (block.kind === "text") {
     // 正文为空时不画气泡（否则「思考过程」与工具卡之间多出一个空框）
-    const html = renderMarkdown(block.text ?? "");
+    const html = renderMarkdown(block.text ?? "", { role: "assistant" });
     const visible = Boolean(block.text);
     block.refs.bubble.hidden = !visible;
     block.refs.bubble.innerHTML = visible ? html + (item.streaming ? '<span class="typing"></span>' : "") : "";
@@ -569,7 +569,7 @@ function patchUserItem(item) {
     refs.bubble.hidden = false;
     refs.tools.hidden = false;
     // 附件卡片在气泡之上（用户口径，对齐安卓与 DeepSeek 网页版）：sync 顺带把尾注从正文里剥掉
-    refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item));
+    refs.bubble.innerHTML = renderMarkdown(syncUserAttachments(item), { role: "user" });
     // B-28：重建 innerHTML 后把折叠态刷回（折叠表在 message-bind.js#collapsedUserKeys）
     wrap.dataset.userText = item.text ?? "";
     wrap.dataset.multiselect = state.turnSelection === true ? "1" : "0";
@@ -590,7 +590,7 @@ function patchUserItem(item) {
     refs.sysTagBody.textContent = tag.body ?? "";
   } else {
     refs.sysTagBody.className = "sys-tag-body md";
-    refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body) : "";
+    refs.sysTagBody.innerHTML = tag.body ? renderMarkdown(tag.body, { role: "system" }) : "";
   }
   syncSysTagChrome(item);
 }
