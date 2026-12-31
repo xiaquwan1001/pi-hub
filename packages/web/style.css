@@ -454,21 +454,34 @@ body.creating-session .group-new {
   background: var(--accent);
 }
 
-/* 连接状态点已移到顶栏右侧（仍可点开连接详情）：画成细环，避免与会话运行态实心绿点混淆。 */
-.topbar > #conn-dot {
+/* 连接状态点位于左侧固定抽屉上方（仍可点开连接详情）：画成细环，避免与会话运行态实心绿点混淆。 */
+.drawer-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 10px 10px 0;
+}
+.drawer-status > #conn-dot {
   flex: none;
   cursor: pointer;
   opacity: 0.8;
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--fg-dim);
 }
-.topbar > #conn-dot.off {
+.drawer-status > #conn-dot.off {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px #4b5563;
 }
-.topbar > #conn-dot.busy {
+.drawer-status > #conn-dot.busy {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+/* 窄屏抽屉是浮层，左上角被 fixed 的 ☰ 占着，状态点与搜索框同口径让位 48px。 */
+@media (max-width: 899px) {
+  .drawer-status {
+    padding-left: 48px;
+  }
 }
 
 /* 会话操作（align 安卓会话页顶部动作）：web-layout-r1 §2 A 起并进 `.topbar` 右侧图标区
@@ -4103,6 +4116,11 @@ html:not(.pihub-shell) .composer-controls .select.panel-thinking select {
     display: flex;
   }
 
+  body.sidebar-collapsed .drawer-status {
+    justify-content: center;
+    padding: 10px 0 0;
+  }
+
   #login:not([hidden]) ~ #drawer {
     display: none !important;
   }
@@ -6122,6 +6140,9 @@ html.pihub-shell .topbar #session-actions #agent-slot {
 }
 html.pihub-shell .topbar .title-row #session-status-dot,
 html.pihub-shell .topbar #conn-dot {
+  display: none;
+}
+html.pihub-shell .drawer-status {
   display: none;
 }
 html.pihub-shell .topbar #session-actions #act-compact {

@@ -197,22 +197,26 @@ check("不再有旧的单 pre 工具正文函数", !app.includes("function toolB
 // ---------- 5) 新建会话入口 ----------
 check("顶栏有新建会话按钮", /id="btn-new"[^>]*/.test(html) && /id="btn-new"[^>]*data-i18n-attr="aria-label:drawer\.newSession;title:drawer\.newSession"/.test(html) && ZH["drawer.newSession"] === "新建会话");
 check("顶栏按钮在 topbar 内", /<header class="topbar">[\s\S]*id="btn-new"[\s\S]*<\/header>/.test(html));
-// 顶栏运行态点与会话标题同行；连接状态点（点开连接详情）移出标题行，避免与运行态绿点混淆。
+// 顶栏运行态点与会话标题同行；连接状态点（点开连接详情）在左侧固定抽屉上方，不混进会话顶栏。
 {
   const topbarHtml = html.slice(html.indexOf('<header class="topbar">'), html.indexOf("</header>"));
   const titleBlock = topbarHtml.slice(topbarHtml.indexOf('<div class="title-block">'), topbarHtml.indexOf('<div id="session-actions"'));
   const statusDotAt = titleBlock.indexOf('id="session-status-dot"');
   const titleAt = titleBlock.indexOf('id="session-title"');
-  const connAt = topbarHtml.indexOf('id="conn-dot"');
-  const actionsEnd = topbarHtml.indexOf('id="btn-new"');
   const statusBeforeTitle = statusDotAt >= 0 && titleAt > statusDotAt && titleBlock.includes('class="title-row"');
-  const connOutsideTitle = connAt >= topbarHtml.indexOf('</div>') && connAt < actionsEnd && !titleBlock.includes('id="conn-dot"');
+  const drawerHtml = html.slice(html.indexOf('<aside id="drawer"'), html.indexOf("</aside>"));
+  const connAt = drawerHtml.indexOf('id="conn-dot"');
+  const headAt = drawerHtml.indexOf('<div class="drawer-head"');
+  const statusBarAt = drawerHtml.indexOf('<div class="drawer-status">');
+  const connAboveHead = statusBarAt >= 0 && connAt > statusBarAt && connAt < headAt;
+  const connNotInTopbar = !topbarHtml.includes('id="conn-dot"');
   check(
-    "顶栏运行态点 #session-status-dot 在标题行内、标题左边；连接点 #conn-dot 移出标题行（仍在顶栏可点开连接详情）",
-    statusBeforeTitle && connOutsideTitle &&
+    "顶栏运行态点 #session-status-dot 在标题行内、标题左边；连接点 #conn-dot 在左侧抽屉上方（搜索框之上，仍可点开连接详情）",
+    statusBeforeTitle && connAboveHead && connNotInTopbar &&
       read("web/net.js").includes('const dot = $("conn-dot")') &&
-      read("web/panels.js").includes('$("conn-dot").addEventListener("click", toggleConnDetail)'),
-    `statusDot=${statusBeforeTitle} connOutsideTitle=${connOutsideTitle}`,
+      read("web/panels.js").includes('$("conn-dot").addEventListener("click", toggleConnDetail)') &&
+      /\.drawer-status\s*\{[^}]*display:\s*flex/.test(css),
+    `statusDot=${statusBeforeTitle} connAboveHead=${connAboveHead} connNotInTopbar=${connNotInTopbar}`,
   );
   check(
     "顶栏运行状态由 session-apply.js#renderSessionTopbar 统一驱动（标题/运行态点/副标题）；status 事件不再改连接点",

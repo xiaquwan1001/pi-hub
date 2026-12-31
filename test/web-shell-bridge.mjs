@@ -1053,8 +1053,9 @@ check(
       rawCss.includes("html.pihub-shell .composer-row:focus-within"),
   );
   check(
-    "P1-1 顶栏：隐藏运行态点/连接点/#act-compact；自动朗读改单色 SVG；空标题 Pi；⋯ 菜单补回压缩上下文",
+    "P1-1 顶栏：隐藏运行态点/连接点（薄壳连接点走抽屉顶栏 #drawer-conn-dot）/#act-compact；自动朗读改单色 SVG；空标题 Pi；⋯ 菜单补回压缩上下文",
     rawCss.includes("html.pihub-shell .topbar .title-row #session-status-dot,\nhtml.pihub-shell .topbar #conn-dot {\n  display: none;") &&
+      rawCss.includes("html.pihub-shell .drawer-status {\n  display: none;") &&
       rawCss.includes("html.pihub-shell .topbar #session-actions #act-compact {\n  display: none;") &&
       html.includes('class="auto-read-off"') && html.includes('class="auto-read-on"') &&
       !rawCss.includes('content: "🔇"') && !rawCss.includes('content: "🔊"') &&

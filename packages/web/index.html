@@ -79,8 +79,6 @@
           <!-- 子代理徽标（r7 V1）：本会话累计 N 个 / 活跃 M；0 个时整块隐藏。点开是 V2 面板。 -->
           <span id="agent-slot" class="agent-slot" hidden data-i18n-attr="title:topbar.agentSlot"></span>
         </div>
-        <!-- 连接状态点（点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动）：移出标题行，避免与会话运行态混淆。 -->
-        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
         <button id="btn-new" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.newSession;title:drawer.newSession">＋</button>
         <button id="btn-menu" class="icon-btn" type="button" data-i18n-attr="aria-label:drawer.more;title:drawer.more">⋯</button>
         <!-- T14：薄壳内仿原生 ChatTopBar 的自动朗读开关（checkbox+label，无 button/click 监听，不破 A12 基线；浏览器直连隐藏）。 -->
@@ -277,6 +275,11 @@
 
     <!-- 会话抽屉：搜索 / 分组 / 新建 -->
     <aside id="drawer" class="drawer" hidden>
+      <!-- 连接状态点（点开仍是连接状态详情；语义/class 由 net.js#setConn 驱动）：放在左侧固定抽屉上方，
+           不再混进会话顶栏会话动作区。 -->
+      <div class="drawer-status">
+        <span id="conn-dot" class="dot off" data-i18n-attr="title:topbar.disconnected"></span>
+      </div>
       <!-- 桌面折叠态（W1-c）：56px 图标栏，展开态的抽屉内容整体收起。
            窄屏永远看不到它（抽屉语义不变）。 -->
       <div class="rail">
