@@ -13,7 +13,8 @@ export function parseSessionResumeInfo(text, { prefix = false } = {}) {
   // 汉字、标点或空白可紧跟 UUID；不能把更长的标识符截成合法 ID。
   if (end < text.length && (!prefix || /[\w-]/.test(text[end]))) return null;
   const title = current?.[1] ?? legacy?.[2] ?? "";
-  return { id, title: stripIndexLabels(title.trim()) };
+  const prompt = text.slice(end).trim();
+  return { id, title: stripIndexLabels(title.trim()), prompt };
 }
 
 // 旧索引的多层前缀不占新摘要的额度。只有解析成功或写出索引时才处理，不能拿它改用户标题。
@@ -34,6 +35,10 @@ function stripClippedCommand(title) {
 export function sessionIndexPreview(raw, { forCopy = false } = {}) {
   const text = String(raw ?? "").trim();
   const index = parseSessionResumeInfo(text, { prefix: true });
-  if (index) return stripClippedCommand(index.title) || (forCopy ? "" : text);
+  if (index) {
+    // 粘贴“旧索引 + 新追问”开新会话时，标题取本轮追问；旧索引标题可能已被截短，不能当新会话标题。
+    if (index.prompt) return index.prompt;
+    return stripClippedCommand(index.title) || (forCopy ? "" : text);
+  }
   return forCopy ? stripIndexLabels(text) : text;
 }

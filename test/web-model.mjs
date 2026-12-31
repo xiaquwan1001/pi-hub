@@ -586,13 +586,20 @@ check("resume 不拆分组合 emoji 和扩展汉字", resumeWithTitle("一二三
   check("只有标题行时，复制不再套标签，显示仍保留原文", copy("title: title: " + subject) === index &&
     copy("title: " + subject) === index && sessionTitleSnippet("title: 主题") === "title: 主题");
   check("索引再复制：短标题不带入旧命令，空标题不把旧命令当标题", copy(copy("短")) === copy("短") && copy(command) === command);
-  check("索引折成一行后另起一行追问，仍只复制标题和当前命令", ["", " ", "\n", "\r\n"].every((gap) => {
+  check("索引折成一行后另起一行追问，标题与再复制都取本轮追问", ["", " ", "\n", "\r\n"].every((gap) => {
     const preview = "title: 短" + gap + command + "\n请继续";
-    return copy(preview) === copy("短") && sessionTitle({ preview }) === "短" && sessionTitleFull({ preview }) === "短";
+    return copy(preview) === copy("请继续") && sessionTitle({ preview }) === "请继续" && sessionTitleFull({ preview }) === "请继续";
   }));
   check("先还原标题再按字素截断，12 字后的省略号不累加", copy(copy(twelveHan + "丙")) === copy(twelveHan + "丙"));
-  check("首条消息引用完整索引，摘要和悬浮标题都只取标题", [nested, nested.replace("\n", "\r\n"), nested + "\n请继续", command + "\ntitle: " + subject]
+  check("首条消息只有完整索引时，摘要和悬浮标题取索引标题", [nested, nested.replace("\n", "\r\n"), command + "\ntitle: " + subject]
     .every((preview) => sessionTitle({ preview }) === subject && sessionTitleFull({ firstUserText: preview }) === subject));
+  check("首条消息是索引加本轮追问时，摘要和悬浮标题取追问", [nested + "\n请继续", nested + "请继续", index.replace("\n", " ") + "\n请继续"]
+    .every((preview) => sessionTitle({ preview }) === "请继续" && sessionTitleFull({ firstUserText: preview }) === "请继续"));
+  check("旧索引标题已截到一两个字符时，新会话标题仍取本轮追问", (() => {
+    const old = "title: 插… pi --session 0dcd50…\npi --session " + id + "继续调查这个任务";
+    const tag = "title: 【pi:handoff:kickoff】 #…\npi --session " + id + "请组织后续的架构迁移和整理任务";
+    return sessionTitle({ preview: old }) === "继续调查这个任务" && sessionTitleFull({ preview: tag }) === "请组织后续的架构迁移和整理任务";
+  })());
   check("手动命名、普通正文和无效命令不按索引解包", sessionTitle({ name: "title: 原名", preview: nested }) === "title: 原名" &&
     sessionTitleSnippet("title: 主题\npi --session abc") === "title: 主题" && sessionTitleFull({}, "讨论 " + index) === "讨论 title: " + subject &&
     copy("说明 title: 主题") === "title: 说明 title: 主题\n" + command);
