@@ -48,6 +48,15 @@ export function shellSystemTheme() {
   return value === "dark" || value === "light" ? value : null;
 }
 
+/**
+ * 把 Web 主题模式（auto/light/dark）同步给薄壳：壳侧据此更新系统栏图标与窗口底色
+ * （显式 light/dark 覆盖系统 uiMode；auto 交回壳跟随系统）。无桥/老壳/异常返回 false（no-op）。
+ */
+export function shellSetWebTheme(mode) {
+  const normalized = mode === "light" || mode === "dark" ? mode : "auto";
+  return invokeOk("setWebTheme", [normalized]);
+}
+
 /** 桥是否提供某个方法（`typeof` 能力探测；缺方法 = 老壳/浏览器，调用方走原路径）。 */
 export function shellHasMethod(name) {
   const native = bridge();

@@ -408,12 +408,22 @@ globalThis.document = documentStub;
 globalThis.location = locationStub;
 globalThis.localStorage = localStorageStub;
 globalThis.sessionStorage = localStorageStub;
+const windowListeners = new Map();
 globalThis.window = {
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   innerWidth: 1200,
   innerHeight: 900,
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, fn) {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(fn);
+  },
+  removeEventListener(type, fn) {
+    windowListeners.get(type)?.delete(fn);
+  },
+  dispatchEvent(ev) {
+    for (const fn of [...(windowListeners.get(ev?.type ?? "") ?? [])]) fn(ev);
+    return true;
+  },
   scrollTo() {},
   location: locationStub,
   localStorage: localStorageStub,
@@ -542,6 +552,61 @@ check(
     documentStub.documentElement.dataset.theme === lastThemeValue,
   `radios=${themeRadios.length} picks=${themePickCount} theme=${documentStub.documentElement.dataset.theme} urls=${serverInfoUrls().join(",")}`,
 );
+
+// ---------- 假 DOM：薄壳主题同步（跟随系统 / 显式浅深 / 实时切换 / 冷启） ----------
+{
+  let systemTheme = "light";
+  const themeSyncCalls = [];
+  globalThis.window.PiHubNative = {
+    systemTheme: () => systemTheme,
+    setWebTheme: (mode) => {
+      themeSyncCalls.push(mode);
+    },
+  };
+  const lastSync = () => themeSyncCalls[themeSyncCalls.length - 1];
+  // 跟随系统：auto 以 systemTheme() 为准，并通知壳 auto 跟随；uiMode 事件触发重算。
+  memory.set(stateMod.STORE_KEYS.theme, "auto");
+  panels.applyTheme();
+  const followLight = documentStub.documentElement.dataset.theme === "light" && lastSync() === "auto";
+  systemTheme = "dark";
+  globalThis.window.dispatchEvent({ type: "pihub:system-theme" });
+  const followDark = documentStub.documentElement.dataset.theme === "dark" && lastSync() === "auto";
+  // 显式浅/深覆盖系统：系统深 + 显式浅、系统浅 + 显式深；系统主题事件到来也不改显式结果。
+  memory.set(stateMod.STORE_KEYS.theme, "light");
+  panels.applyTheme();
+  const explicitLight = documentStub.documentElement.dataset.theme === "light" && lastSync() === "light";
+  systemTheme = "dark";
+  globalThis.window.dispatchEvent({ type: "pihub:system-theme" });
+  const explicitLightHolds = documentStub.documentElement.dataset.theme === "light" && lastSync() === "light";
+  systemTheme = "light";
+  memory.set(stateMod.STORE_KEYS.theme, "dark");
+  panels.applyTheme();
+  const explicitDark = documentStub.documentElement.dataset.theme === "dark" && lastSync() === "dark";
+  // 实时切换：light → dark → light → auto 每次都立即通知壳。
+  memory.set(stateMod.STORE_KEYS.theme, "light");
+  panels.applyTheme();
+  const switchLight = lastSync() === "light" && documentStub.documentElement.dataset.theme === "light";
+  memory.set(stateMod.STORE_KEYS.theme, "dark");
+  panels.applyTheme();
+  const switchDark = lastSync() === "dark" && documentStub.documentElement.dataset.theme === "dark";
+  memory.set(stateMod.STORE_KEYS.theme, "auto");
+  panels.applyTheme();
+  const switchAuto = lastSync() === "auto" && documentStub.documentElement.dataset.theme === "light";
+  // 冷启：系统深色 + 已存显式浅色，首次 applyTheme 即按浅色同步并落 dataset。
+  systemTheme = "dark";
+  memory.set(stateMod.STORE_KEYS.theme, "light");
+  panels.applyTheme();
+  const coldStart = documentStub.documentElement.dataset.theme === "light" && lastSync() === "light";
+  check(
+    "薄壳主题同步：跟随系统随 uiMode / 显式浅深覆盖 / 切换实时通知壳 / 冷启即正确",
+    followLight && followDark && explicitLight && explicitLightHolds && explicitDark &&
+      switchLight && switchDark && switchAuto && coldStart,
+    `follow=${followLight}/${followDark} explicit=${explicitLight}/${explicitLightHolds}/${explicitDark} switch=${switchLight}/${switchDark}/${switchAuto} cold=${coldStart}`,
+  );
+  delete globalThis.window.PiHubNative;
+  memory.set(stateMod.STORE_KEYS.theme, "dark");
+  panels.applyTheme();
+}
 
 // ---------- 假 DOM：W-1 五个弹层打开聚焦 + Esc 关闭 + 还焦点 ----------
 dialogs.bindDialogs();

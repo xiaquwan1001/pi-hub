@@ -3,7 +3,7 @@
  * 薄壳桥 web 侧消费（maintenance-slim-r2 T7 切换前置 / D10 车道 B）纯 Node 单测（无浏览器）：
  *   - `platform-shell.js`：无桥（浏览器直连）全部入口回 null/false 且不抛；有桥按 `PiHubNative` 转发
  *     （secretRead/Write、tlsPins/setTlsPins、speak/stopSpeak、shareText/shareMarkdown/shareFile、
- *     setSecureScreen、takePendingShare）；老壳缺方法（typeof 能力探测）按无桥回退；桥抛异常不冒泡；
+ *     setSecureScreen、takePendingShare、setWebTheme）；老壳缺方法（typeof 能力探测）按无桥回退；桥抛异常不冒泡；
  *   - `shellBindIncomingShare`：shim 后到（`pihub:shell-ready` 事件）挂 `onShareIncoming`；
  *     未挂上前排队的 pendingShare 经 `takePendingShare()` 排空；
  *   - `platform-share.js`：薄壳桥在 `canShareFiles` 为 true；`shareFile` 把 Blob 转 base64 交桥、
@@ -80,6 +80,7 @@ function makeNative(overrides = {}) {
     "sdkInt",
     "languageTags",
     "systemTheme",
+    "setWebTheme",
     "secretRead",
     "secretWrite",
     "tlsPins",
@@ -128,6 +129,8 @@ check(
     shell.shellSetSecureScreen(true) === false &&
     shell.shellTakePendingShare() === null &&
     shell.shellSystemTheme() === null &&
+    shell.shellSetWebTheme("light") === false &&
+    shell.shellSetWebTheme("auto") === false &&
     typeof shell.shellBindIncomingShare(() => {}) === "function",
 );
 
@@ -155,26 +158,44 @@ check(
     shell.shellShareMarkdown("a.md", "# a") === true &&
     shell.shellShareFile("a.png", "image/png", "AAAA") === true &&
     shell.shellSetSecureScreen(true) === true &&
-    shell.shellSystemTheme() === "dark",
+    shell.shellSystemTheme() === "dark" &&
+    shell.shellSetWebTheme("light") === true &&
+    shell.shellSetWebTheme("dark") === true &&
+    shell.shellSetWebTheme("auto") === true &&
+    shell.shellSetWebTheme("bogus") === true,
 );
 check(
   "桥调用参数原样透传（含 setSecureScreen 布尔）",
   native.calls.some((c) => c.name === "secretWrite" && c.args[0] === "pihub.h.authed" && c.args[1] === "") &&
     native.calls.some((c) => c.name === "setTlsPins" && c.args[0] === "h" && c.args[1] === "sha256/AAAA") &&
     native.calls.some((c) => c.name === "shareFile" && c.args[0] === "a.png" && c.args[1] === "image/png" && c.args[2] === "AAAA") &&
-    native.calls.some((c) => c.name === "setSecureScreen" && c.args[0] === true),
+    native.calls.some((c) => c.name === "setSecureScreen" && c.args[0] === true) &&
+    native.calls.some((c) => c.name === "setWebTheme" && c.args[0] === "light") &&
+    native.calls.some((c) => c.name === "setWebTheme" && c.args[0] === "dark") &&
+    native.calls.some((c) => c.name === "setWebTheme" && c.args[0] === "auto"),
+);
+check(
+  "shellSetWebTheme：合法模式透传，坏值归一为 auto（任务板式主题同步）",
+  (() => {
+    native.calls.length = 0;
+    const ok = shell.shellSetWebTheme("light") && shell.shellSetWebTheme("dark") && shell.shellSetWebTheme("sepia");
+    const args = native.calls.filter((c) => c.name === "setWebTheme").map((c) => c.args[0]);
+    return ok && JSON.stringify(args) === JSON.stringify(["light", "dark", "auto"]);
+  })(),
 );
 check("原生 takePendingShare() 兜底返回解析后的对象", shell.shellTakePendingShare()?.text === "from-native");
 
 const oldShellNative = makeNative({ secretRead: () => "v" });
 oldShellNative.drop("shareFile");
 oldShellNative.drop("setSecureScreen");
+oldShellNative.drop("setWebTheme");
 installWindow({ native: oldShellNative });
 check(
-  "老壳缺方法（typeof 能力探测）：缺 shareFile/setSecureScreen 按无桥回退，其余照常",
+  "老壳缺方法（typeof 能力探测）：缺 shareFile/setSecureScreen/setWebTheme 按无桥回退，其余照常",
   shell.shellHasMethod("shareFile") === false &&
     shell.shellShareFile("a.png", "image/png", "AAAA") === false &&
     shell.shellSetSecureScreen(true) === false &&
+    shell.shellSetWebTheme("dark") === false &&
     shell.shellSecretRead("k") === "v",
 );
 
@@ -185,11 +206,15 @@ const throwing = makeNative({
   tlsPins: () => {
     throw new Error("bridge boom");
   },
+  setWebTheme: () => {
+    throw new Error("bridge boom");
+  },
 });
 installWindow({ native: throwing });
 check(
   "桥抛异常不冒泡：读类回 null / 写类回 false",
-  shell.shellSecretRead("k") === null && shell.shellTlsPins("h") === null && shell.shellSecretWrite("k", "1") === true,
+  shell.shellSecretRead("k") === null && shell.shellTlsPins("h") === null && shell.shellSecretWrite("k", "1") === true &&
+    shell.shellSetWebTheme("dark") === false,
 );
 
 // ---------- shellBindIncomingShare：shell-ready 竞态 + pending 排空 ----------
@@ -710,12 +735,14 @@ check(
     const mainSrc = fs.readFileSync(mainPath, "utf8");
     const jsInterfaceCount = [...bridgeSrc.matchAll(/@JavascriptInterface\s+(?:public\s+)?fun\s+\w+/g)].length;
     check(
-      "E-T7-2 ShellBridge.speak done 回调 → evaluateJavascript 调 _onSpeakDone；系统主题同步桥与 @JavascriptInterface 计数（S1/L3 清单 17）",
+      "E-T7-2 ShellBridge.speak done 回调 → evaluateJavascript 调 _onSpeakDone；系统主题/显式主题同步桥与 @JavascriptInterface 计数（S1/L3 清单 18）",
       /activity\.tts\.speak\(text\)\s*\{\s*activity\.runOnUiThread\s*\{\s*activity\.notifySpeakDone\(\)/.test(bridgeSrc) &&
         mainSrc.includes("_onSpeakDone") &&
         bridgeSrc.includes("fun systemTheme()") &&
+        bridgeSrc.includes("fun setWebTheme(mode: String)") &&
         mainSrc.includes("pihub:system-theme") &&
-        jsInterfaceCount === 17,
+        mainSrc.includes("resolveNightMode(webTheme, isNightMode())") &&
+        jsInterfaceCount === 18,
       `jsInterface=${jsInterfaceCount}`,
     );
   } else {

@@ -50,7 +50,7 @@ import {
   THEME_CHOICES,
   updateBannerView,
 } from "./model.js";
-import { shellSystemTheme } from "./platform-shell.js";
+import { shellSetWebTheme, shellSystemTheme } from "./platform-shell.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -71,6 +71,9 @@ export function applyTheme() {
   // 浏览器直连无桥返回 null，继续用 data-theme="auto" + CSS prefers-color-scheme。
   const native = mode === "auto" ? shellSystemTheme() : null;
   document.documentElement.dataset.theme = native ?? mode;
+  // 同步薄壳系统栏图标/窗口底色到 Web 生效主题：显式 light/dark 覆盖，auto 交回壳随 uiMode 跟随；
+  // 无桥（浏览器/老壳）no-op；boot 冷启与设置切换/系统主题事件都会走到这里。
+  shellSetWebTheme(mode);
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
