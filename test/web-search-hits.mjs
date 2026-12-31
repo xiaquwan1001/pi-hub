@@ -85,6 +85,19 @@ check(
     ordinary.every((raw) => mod.advancedSearchInput(raw, defaults).query === raw &&
       mod.advancedSearchInput(raw, defaults).scopes === defaults) &&
     mod.advancedSearchInput(id, ["text"]).scopes.join() === "text");
+  const oldCommand = "pi --session 12345678-abcd-4321-8123-123456789abc";
+  const oldTitle = "title: title: 修复索引";
+  for (const title of [`${oldTitle}\n${oldCommand}`, `${oldCommand}\n${oldTitle}`]) {
+    const copy = sessionResumeInfoText({ id, title });
+    const label = title.startsWith("title:") ? "标题在前" : "命令在前";
+    check(`${label}：再次复制只保留单层标题和当前命令`, copy === `title: 修复索引\npi --session ${id}`, copy);
+    check(`${label}：折叠换行后只查当前 ID，改搜引用原索引的正文时退出 ID 搜索`, ["", " "].every((gap) => {
+      const input = mod.advancedSearchInput(copy.replace("\n", gap), defaults);
+      const body = "正文引用：" + title.replace("\n", gap);
+      const next = mod.advancedSearchInput(body, input.scopes, input.previousScopes);
+      return input.query === id && input.scopes.join() === "id" && next.query === body && next.scopes === defaults;
+    }));
+  }
   check("勾选 ID 可查片段；与标题组合按规范序编码",
     mod.advancedSearchInput("22aa", ["id"]).scopes.join() === "id" &&
     mod.searchScopeParam(["id", "title", "id"]) === "title,id");
