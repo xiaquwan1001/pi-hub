@@ -22,6 +22,7 @@ import {
   mergeSessionPages, NEW_BADGE_MS, newRowBadge, normalizeWorkspacePath, olderSessionsQuery,
   oldestEntryId, peekState, pickSessionModel, processFoldLabel, setProcessFolded,
   touchRecentWorkspace, workspaceSortLabel, workspaceSortModeOf, nextWorkspaceSortMode,
+  SESSION_DELETED_NOTE, removeSessionRow,
 } from "./model.js";
 import { applyThinkingLevel, renderSessionModelMeta, resetSessionModelUi, setModelSelectorsExpanded } from "./session-model-meta.js";
 import { applySession, linkSessionApply, renderSessionTopbar } from "./session-apply.js";
@@ -169,13 +170,13 @@ export function kickLiveSnapshot() {
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge, loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog;
+let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge, loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({
     hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge,
-    loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog,
+    loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView,
   } = deps);
   linkSessionApply({ setSubText, renderSessionCrumbs, selectSessionModel, setModelPlaceholder });
 }
@@ -195,7 +196,7 @@ export function loadPinnedPrefs() { return loadPinnedPrefsImpl(); }
  * 增量 < 2 ms（WEB-AUDIT 5-W6）；拉不到就 `.catch(() => null)` 降级，不挡聊天。
  */
 let pruneIndexRequested = false;
-export async function loadSessions({ older = false, cwd = "", missing, target } = {}) {
+export async function loadSessions({ older = false, cwd = "", missing, target, refresh = false } = {}) {
   const expanded = state.expandedGroups;
   const pruneIndex = !older && pruneIndexRequested;
   if (pruneIndex) pruneIndexRequested = false;
@@ -218,7 +219,9 @@ export async function loadSessions({ older = false, cwd = "", missing, target } 
     } else if (older) {
       query = olderSessionsQuery(lastSessionCursor(state.sessions), 200, { hideEmpty: true });
     } else {
-      query = olderSessionsQuery(null, FIRST_PAGE_LIMIT, { hideEmpty: true });
+      // 显式刷新的窗口至少覆盖已载入行数（上限同服务端 1000），让已删会话在对账时能进 incoming 判定。
+      const limit = refresh ? Math.min(1000, Math.max(FIRST_PAGE_LIMIT, state.sessions.length)) : FIRST_PAGE_LIMIT;
+      query = olderSessionsQuery(null, limit, { hideEmpty: true });
     }
     const [data, workspaceData, liveData] = await Promise.all([
       api(query),
@@ -236,7 +239,7 @@ export async function loadSessions({ older = false, cwd = "", missing, target } 
       const workspacesTrusted = workspaceData !== null && workspaceData.supported !== false;
       const activePath = currentActiveWorkspacePath();
       const mergedSessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
-      state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath }) : mergedSessions;
+      state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath, complete: data?.truncated !== true }) : mergedSessions;
       if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(serverRows, state.sessions, true);
       const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), groupPaths = workspaceGroupPaths(state.workspaceGroups);
       state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
@@ -335,7 +338,7 @@ export async function refreshSessionList() {
   try {
     resyncDrawerLocalState();
     pruneIndexRequested = true;
-    await loadSessions();
+    await loadSessions({ refresh: true });
     if (state.sessionId) { refreshStats(); loadMarks(state.sessionId).catch(() => {}); }
     toast(t("sessions.refreshed"), 1500);
     // renderDrawer 按 state.search 重建了列表：滚动位置在这里贴回去（镜头被顶到顶部 = 刷新不可用）
@@ -615,8 +618,13 @@ export async function openSession(id, draftKey = draftKeyOf(id, null)) {
     // 已经聊过的会话默认收起模型/强度选择器（新草稿空会话保留展开）
     setModelSelectorsExpanded(state.items.length === 0);
   } catch (err) {
-    // 有缓存就继续用缓存，只是提示拿不到最新（不让整屏变空）。
-    if (state.sessionId === id) toast(t("sessions.historyFailed", { message: err.message }));
+    const gone = err?.status === 404 || err?.code === "unknown_session";
+    if (gone) { // 死行自愈：摘行、回空视图并提示已被删除，不再把 404 当加载失败报错。
+      const plan = removeSessionRow(state.sessions, id, state.sessionTotal);
+      if (plan.removed) { state.sessions = plan.sessions; state.sessionTotal = plan.sessionTotal; }
+      renderDrawer(); if (state.sessionId === id) { resetToEmptyView?.(); setSubText(SESSION_DELETED_NOTE); } return;
+    }
+    if (state.sessionId === id) toast(t("sessions.historyFailed", { message: err.message })); // 有缓存继续用，仅提示拿不到最新
   }
   // 历史回来后再落 peek 结论：切走了就不落（state.sessionId 已是别人的）；
   // 期间已经「发送即接管」过（state.claimedFor === id）也不落：peek 只是打开那一刻的快照。

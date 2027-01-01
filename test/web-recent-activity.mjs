@@ -550,6 +550,23 @@ const row = (id, cwd, ms, extra = {}) => ({
   const incomingStale = [{ id: "x1", cwd: "/w/gone", cwdExists: false }];
   check("刷新会话对账：本次 incoming 返回的行即使已迁移也保留（供迁移段展示），不当作旧占位删掉",
     reconcileRefreshedSessions(incomingStale, incomingStale, serverRows, {}).map((item) => item.id).join(",") === "x1");
+  // 已删会话（工作区还在）：complete 响应 ⇒ 未返回的旧行全删；非 complete ⇒ 只删时间新于首屏下界的旧行，
+  // 更早翻页窗口里的旧行保留。防回归：删了会话点刷新又出现、点进去报 unknown session。
+  const deletedInExisting = [
+    row("keep-new", "/w/live", 1000),
+    row("gone-in-window", "/w/live", 950),
+    row("keep-old", "/w/live", 900),
+    row("older-page", "/w/live", 100),
+  ];
+  const partialIncoming = [row("keep-new", "/w/live", 1000), row("keep-old", "/w/live", 900)];
+  const partialKept = reconcileRefreshedSessions(deletedInExisting, partialIncoming, serverRows, { complete: false });
+  check("刷新会话对账（非全量）：工作区存在但窗口内缺席的旧行被剔除，早于下界的更早页保留",
+    partialKept.map((item) => item.id).join(",") === "keep-new,keep-old,older-page", partialKept.map((item) => item.id).join(","));
+  const completeKept = reconcileRefreshedSessions(deletedInExisting, partialIncoming, serverRows, { complete: true });
+  check("刷新会话对账（全量）：未返回的旧行（含更早页）全部剔除",
+    completeKept.map((item) => item.id).join(",") === "keep-new,keep-old", completeKept.map((item) => item.id).join(","));
+  const completeEmpty = reconcileRefreshedSessions(deletedInExisting, [], serverRows, { complete: true });
+  check("刷新会话对账（全量空列表）：已删会话不会因工作区仍在而残留", completeEmpty.length === 0, completeEmpty.length);
 }
 
 // 接线断言（refresh-migrated-placeholders-r1）：刷新 → 对账/收集 → state → 抽屉折叠段/清理回调注入
@@ -564,7 +581,7 @@ const row = (id, cwd, ms, extra = {}) => ({
   const css = read("style.css");
   check("接线：非翻页刷新先算 mergedSessions，再对账/收集/合并（保留既有静态锚点）",
     /const mergedSessions = mergeSessionPages\(state\.sessions, incoming, \{ preferIncoming: true \}\);/.test(sessionsSrc) &&
-      /state\.sessions = workspacesTrusted \? reconcileRefreshedSessions\(mergedSessions, incoming, serverRows, \{ activePath \}\) : mergedSessions;/.test(sessionsSrc) &&
+      /reconcileRefreshedSessions\(mergedSessions, incoming, serverRows, \{ activePath, complete: data\?\.truncated !== true \}\)/.test(sessionsSrc) &&
       /pruneIndex && workspacesTrusted\) pruneWorkspaceIndexes\(/.test(sessionsSrc) &&
       /groupPaths = workspaceGroupPaths\(state\.workspaceGroups\)/.test(sessionsSrc) &&
       /state\.workspaces = mergeWorkspaceList\(serverRows, localPaths, hiddenPaths, activePath, state\.sessions, groupPaths\);/.test(sessionsSrc) &&

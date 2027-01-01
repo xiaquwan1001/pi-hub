@@ -631,9 +631,13 @@ export function cleanupSessionsByPaths(sessions, dropPaths = [], { activePath = 
  * - `incoming` 命中 id 的行已被 `mergeSessionPages(preferIncoming)` 覆盖（cwd/name/cwdExists 取新值）；
  * - 保留更早翻页窗口里仍有效（cwd 在服务端可用工作区表里，或当前 active）的旧行，窗口不缩水；
  * - 移除本次未返回、且属于已迁移/不存在工作区（`cwdExists===false` / 服务端 `exists===false` /
- *   服务端可用工作区表不含该 cwd）的过期占位行。
+ *   服务端可用工作区表不含该 cwd）的过期占位行；
+ * - 会话被删除/移走但工作区还在时：`complete` 为真（本次响应已覆盖全量）⇒ 未返回的旧行全部剔除；
+ *   否则按 `incoming` 最旧一行的 updatedAt 当窗口下界，旧行时间**新于**该下界却未返回 ⇒ 也已不存在。
+ *   这样「删了会话，点刷新列表还在，点进去 404 unknown session」的死行会被清掉，同时不把用户
+ *   翻出来的更早页（时间早于下界）整块打回首屏。
  */
-export function reconcileRefreshedSessions(existing, incoming, serverRows = [], { activePath = "" } = {}) {
+export function reconcileRefreshedSessions(existing, incoming, serverRows = [], { activePath = "", complete = false } = {}) {
   const rows = Array.isArray(existing) ? existing : [];
   const inc = Array.isArray(incoming) ? incoming : [];
   const incomingIds = new Set(inc.map((row) => row?.id).filter(Boolean));
@@ -645,9 +649,20 @@ export function reconcileRefreshedSessions(existing, incoming, serverRows = [], 
     if (row?.exists === false) missingPaths.add(p);
     else existingPaths.add(p);
   }
+  let newestWindowFloorMs = null;
+  for (const row of inc) {
+    const ms = Date.parse(row?.updatedAt ?? "");
+    if (!Number.isFinite(ms)) continue;
+    if (newestWindowFloorMs === null || ms < newestWindowFloorMs) newestWindowFloorMs = ms;
+  }
   const active = normalizeWorkspacePath(activePath);
   const isStale = (row) => {
     if (!row || incomingIds.has(row.id)) return false;
+    if (complete) return true;
+    if (newestWindowFloorMs !== null) {
+      const ms = Date.parse(row.updatedAt ?? "");
+      if (Number.isFinite(ms) && ms > newestWindowFloorMs) return true;
+    }
     const p = normalizeWorkspacePath(row.cwd);
     if (p && p === active) return false;
     if (row.cwdExists === false) return true;

@@ -12,7 +12,7 @@ import * as searchAdvanced from "./search-advanced.js";
 import { draftKeyOf } from "./compose.js";
 import { nextLiveUserKey, planUserEcho } from "./echo.js";
 import { applyUiNotify, handoffToastVisible, insertSessionRow, parseCollapsedGroups, parseProcessFolded } from "./model.js";
-import { applySessionDeleted } from "./session-delete.js";
+import { applySessionDeleted, resetToEmptyView } from "./session-delete.js";
 import { bindCwdPicker } from "./cwd-picker.js";
 import { closeSessionTree } from "./session-tree.js";
 import { endpointPath } from "./protocol-path.js";
@@ -362,6 +362,7 @@ function linkModules() {
     setNewSessionOpen: actions.setNewSessionOpen,
     closeDrawer: dialogs.closeDrawer,
     openGroupManageDialog: dialogs.openGroupManageDialog, openAddWorkspacesDialog: dialogs.openAddWorkspacesDialog,
+    resetToEmptyView,
   });
   drawer.link({
     openSession: sessions.openSession, newSessionIn: actions.newSessionIn,

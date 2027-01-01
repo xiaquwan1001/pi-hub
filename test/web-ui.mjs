@@ -738,21 +738,22 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   );
   check(
     "loadSessions 支持 older/cwd 参数并用 before 游标（组内分页带 cwd）",
-    /async function loadSessions\(\{ older = false, cwd = "", missing, target \} = \{\}\)/.test(app) &&
+    /async function loadSessions\(\{ older = false, cwd = "", missing, target, refresh = false \} = \{\}\)/.test(app) &&
       loadBody.includes("olderSessionsQuery(lastSessionCursor(state.sessions)") &&
       loadBody.includes("olderSessionsQuery(cursor, missing, { hideEmpty: true, cwd: cwdKey })"),
   );
   // 空会话隐藏（用户诉求）：抽屉列表与工作区组头数字同一开关，首屏/翻页都带 hide_empty=1
   check(
     "抽屉请求带 hide_empty=1（首屏 + 翻页 + 工作区汇总同一口径）",
-    /olderSessionsQuery\(null, FIRST_PAGE_LIMIT, \{ hideEmpty: true \}\)/.test(loadBody) &&
+    /olderSessionsQuery\(null, limit, \{ hideEmpty: true \}\)/.test(loadBody) &&
+      loadBody.includes("Math.min(1000, Math.max(FIRST_PAGE_LIMIT, state.sessions.length))") &&
       /olderSessionsQuery\(lastSessionCursor\(state.sessions\), 200, \{ hideEmpty: true \}\)/.test(loadBody) &&
       (loadBody.includes('/v1/workspaces?limit=2000&hide_empty=1')
         || loadBody.includes('`${endpointPath("workspaces")}?limit=2000&hide_empty=1`')),
   );
   check("新会话第一条消息落地后重拉列表（否则空会话行永远不出现）", /if \(state\.sessionRowMissing\) \{/.test(app) && app.includes("state.sessionRowMissing = !state.sessions.some((row) => row.id === id)"));
   // R2：首屏 40 行（慢网小响应），翻页仍默认 200；首屏不再有裸 limit=200 字面量
-  check("首屏用 FIRST_PAGE_LIMIT（无裸 /v1/sessions?limit=200）", loadBody.includes("olderSessionsQuery(null, FIRST_PAGE_LIMIT") && !loadBody.includes('"/v1/sessions?limit=200"'));
+  check("首屏用 FIRST_PAGE_LIMIT（无裸 /v1/sessions?limit=200）", loadBody.includes("Math.max(FIRST_PAGE_LIMIT, state.sessions.length)") && !loadBody.includes('"/v1/sessions?limit=200"'));
   check("FIRST_PAGE_LIMIT 从 model.js 引入", /\bFIRST_PAGE_LIMIT,/.test(app));
   check("loadSessions 消费服务端 total/truncated", loadBody.includes("data?.total") && loadBody.includes("data?.truncated"));
   check("更早页按 id 合并去重", loadBody.includes("mergeSessionPages(state.sessions, incoming)"));
