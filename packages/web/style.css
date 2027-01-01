@@ -6276,6 +6276,16 @@ html.pihub-shell .drawer.drawer-top-collapsed .drawer-top,
 html.pihub-shell .drawer.drawer-top-collapsed .drawer-head .global-settings-btn {
   display: none;
 }
+/* 分档顶栏（对齐旧端 DrawerTopBar.kt#stepDrawerHeaderLevel）：
+   1 档收起「新建工作区」，2 档再收起「开启新对话」并收起搜索框（搜索行入口常驻）；
+   搜索激活/多选时 shell-mobile.js 摘掉这些类强制展开。只限 html.pihub-shell，浏览器布局不变。 */
+html.pihub-shell .drawer.drawer-header-level-1 #btn-drawer-new-workspace,
+html.pihub-shell .drawer.drawer-header-level-2 #btn-drawer-new-chat {
+  display: none;
+}
+html.pihub-shell .drawer.drawer-header-level-2 .drawer-head {
+  display: none;
+}
 
 /* ＋ 面板入口（复用既有动作，统一到单列行样式）。 */
 html.pihub-shell .composer-panel-items .panel-row {

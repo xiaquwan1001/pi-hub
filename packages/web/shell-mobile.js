@@ -19,26 +19,71 @@ import { isWideScreen } from "./platform-viewport.js";
 import { SHELL_BACK_HANDLED, shellBindBack, shellMobileActive } from "./platform-shell.js";
 export { shellMobileActive };
 
-/** 抽屉顶栏收起/唤回的位移阈值（px）：对齐旧端 DRAWER_TOP_BAR_COLLAPSE_THRESHOLD_PX。 */
+/**
+ * 抽屉顶栏收起/唤回的位移阈值（px）：对齐旧端 DrawerTopBar.kt#DRAWER_TOP_BAR_COLLAPSE_THRESHOLD_PX。
+ */
 export const DRAWER_TOP_COLLAPSE_PX = 48;
-/** 回顶判据（px）：对齐旧端 DRAWER_TOP_BAR_TOP_OFFSET_PX。 */
+/** 回顶判据（px）：对齐旧端 DRAWER_TOP_BAR_TOP_OFFSET_PX（index 0 且 offset ≤ 24 视为在顶部）。 */
 export const DRAWER_TOP_OFFSET_PX = 24;
-/** 折叠前要求的可达滚动余量（px）：近底部时不收起，避免收起把滚动位置钳回去又误判上滑。 */
-const DRAWER_COLLAPSE_ROOM_RESERVE_PX = 220;
+/** 折叠/升档前要求的可达滚动余量（px）：对齐旧端 DRAWER_COLLAPSE_ROOM_RESERVE_DP（220dp 等价）。 */
+export const DRAWER_COLLAPSE_ROOM_RESERVE_PX = 220;
+/**
+ * 分档顶栏阈值（px，对齐旧端 stepDrawerHeaderLevel 的「offset > 24」「index >= 3」口径）：
+ * 0 档三行全在；1 档收起「新建工作区」（余「开启新对话」+ 搜索行）；2 档再收起「开启新对话」（搜索行常驻）。
+ * 旧端按 LazyColumn 首可见 index/offset 判定，Web 端是单滚动容器，用 scrollTop 映射：
+ * 1 档阈值 = 回顶 offset 24px；2 档 ≈ 越过三行快捷入口（每行 46px）≈ 138px。
+ */
+export const DRAWER_HEADER_LEVEL2_PX = 138;
 
-/** 一步滚动推进：返回 { collapsed, anchor }（纯函数，node 可单测）。 */
+/**
+ * 一步滚动推进：返回 { collapsed, level, anchor }（纯函数，node 可单测）。
+ * 对应旧端 DrawerTopBar.kt 的 `stepDrawerTopBarCollapse` + `stepDrawerHeaderLevel`：
+ * - 回顶（scrollTop ≤ 24）⇒ 顶栏与分档都回 0；
+ * - 相对定锚点向下 ≥ 48px ⇒ 顶栏收起，但可达余量 < 220px（近底部）时只重新定锚、不改折叠态；
+ * - 相对定锚点向上 ≥ 48px ⇒ 顶栏唤回；
+ * - 已在底部（余量 0）时 scrollTop 自己往回跳（布局高度变化后的 clamp）⇒ 只重新定锚，不改折叠态/档位，
+ *   排除「收起→clamp→误判上滑→展开→又收起」的自反馈抽搐；
+ * - 位移不足阈值（小抖/回弹）⇒ 折叠态、档位与定锚点都保持（不闪烁）；
+ * - 分档升档（0→1→2）同样受余量门槛保护，回落/回顶则立即展开。
+ */
 export function stepDrawerTopBar(state, scrollTop, scrollHeight, clientHeight) {
   const anchor = Number.isFinite(state?.anchor) ? state.anchor : 0;
   const top = Math.max(0, Number(scrollTop) || 0);
-  const room = Math.max(0, (Number(scrollHeight) || 0) - top - (Number(clientHeight) || 0));
-  if (top <= DRAWER_TOP_OFFSET_PX) return { collapsed: false, anchor: top };
+  const height = Number(scrollHeight) || 0;
+  const client = Number(clientHeight) || 0;
+  const room = Math.max(0, height - top - client);
+  const collapsed = Boolean(state?.collapsed);
+  const currentLevel = Math.min(2, Math.max(0, Math.trunc(Number(state?.level) || 0)));
+  if (top <= DRAWER_TOP_OFFSET_PX) return { collapsed: false, level: 0, anchor: top };
   const delta = top - anchor;
+  // 底部 clamp 只可能是布局反馈，不是用户上滑：保持折叠态与档位，仅重定锚点。
+  if (room === 0 && delta < 0) return { collapsed, level: currentLevel, anchor: top };
+  const level = stepDrawerHeaderLevel(currentLevel, top, height, client);
   if (delta >= DRAWER_TOP_COLLAPSE_PX) {
     // 余量不足（近底部）时只重新定锚，不改折叠态。
-    return { collapsed: room >= DRAWER_COLLAPSE_ROOM_RESERVE_PX ? true : Boolean(state?.collapsed), anchor: top };
+    return { collapsed: room >= DRAWER_COLLAPSE_ROOM_RESERVE_PX ? true : collapsed, level, anchor: top };
   }
-  if (delta <= -DRAWER_TOP_COLLAPSE_PX) return { collapsed: false, anchor: top };
-  return { collapsed: Boolean(state?.collapsed), anchor };
+  if (delta <= -DRAWER_TOP_COLLAPSE_PX) return { collapsed: false, level, anchor: top };
+  return { collapsed, level, anchor };
+}
+
+/**
+ * 分档顶栏状态推进（纯函数）：0=三行全在，1=收起「新建工作区」，2=只剩常驻搜索行。
+ * 目标档位按 scrollTop 绝对位置映射旧端首可见 index/offset；升档（收起）必须过可达余量门槛，
+ * 否则近底部会「收起→clamp→档位回落→展开→又收起」；降档/回顶直接展开。
+ */
+export function stepDrawerHeaderLevel(level, scrollTop, scrollHeight, clientHeight) {
+  const top = Math.max(0, Number(scrollTop) || 0);
+  const room = Math.max(0, (Number(scrollHeight) || 0) - top - (Number(clientHeight) || 0));
+  const target = top <= DRAWER_TOP_OFFSET_PX ? 0 : top >= DRAWER_HEADER_LEVEL2_PX ? 2 : 1;
+  const current = Math.min(2, Math.max(0, Math.trunc(Number(level) || 0)));
+  if (target > current && room < DRAWER_COLLAPSE_ROOM_RESERVE_PX) return current;
+  return target;
+}
+
+/** 顶栏/分档最终是否显示：折叠了也不许在搜索态/多选态消失（搜索入口与设置仍可达）。 */
+export function drawerTopBarVisible(state, { searchActive = false, selecting = false } = {}) {
+  return !state?.collapsed || Boolean(searchActive) || Boolean(selecting);
 }
 
 /** 触发式 checkbox：用户点 label → checked=true → change → 复位并执行动作（面板随之收起）。 */
@@ -165,19 +210,55 @@ export function bindShellMobile() {
   const list = $("session-list");
   const drawer = $("drawer");
   if (list && drawer) {
-    let state = { collapsed: false, anchor: 0 };
+    let state = { collapsed: false, level: 0, anchor: 0 };
+    const searchInput = $("session-search");
+    const selectionBar = $("session-selection-bar");
     const forceVisible = () => {
-      const search = $("session-search")?.value ?? "";
-      const selecting = Boolean($("session-selection-bar") && !$("session-selection-bar").hidden);
-      return Boolean(String(search).trim()) || selecting;
+      const search = searchInput?.value ?? "";
+      const searching = Boolean(String(search).trim());
+      const searchFocused = Boolean(searchInput && typeof document !== "undefined" && document.activeElement === searchInput);
+      const selecting = Boolean(selectionBar && !selectionBar.hidden);
+      return searching || searchFocused || selecting;
+    };
+    const refreshDrawer = () => {
+      const forced = forceVisible();
+      const collapsed = Boolean(state.collapsed) && !forced;
+      const level = forced ? 0 : Math.min(2, Math.max(0, Math.trunc(Number(state.level) || 0)));
+      drawer.classList.toggle("drawer-top-collapsed", collapsed);
+      drawer.classList.toggle("drawer-header-level-1", !forced && level >= 1);
+      drawer.classList.toggle("drawer-header-level-2", !forced && level >= 2);
     };
     list.addEventListener(
       "scroll",
       () => {
         state = stepDrawerTopBar(state, list.scrollTop, list.scrollHeight, list.clientHeight);
-        drawer.classList.toggle("drawer-top-collapsed", state.collapsed && !forceVisible());
+        refreshDrawer();
       },
       { passive: true },
     );
+    for (const eventName of ["input", "focus", "blur"]) {
+      searchInput?.addEventListener?.(eventName, refreshDrawer);
+    }
+    // 多选条显隐由 selection.js#syncSelectionUi 在点击/按键处理内改写；交互事件落定后的下一拍刷新，
+    // 不引入 MutationObserver（A7 平台边界白名单外不得新增）。
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      const refreshAfterInteraction = () => {
+        if (typeof setTimeout === "function") setTimeout(refreshDrawer, 0);
+      };
+      document.addEventListener("pointerup", refreshAfterInteraction, { passive: true });
+      document.addEventListener("keyup", refreshAfterInteraction, { passive: true });
+    }
+    // 2 档时搜索框收起（搜索行入口常驻）；点「搜索」入口先展开再做既有聚焦，
+    // 避免 drawer-shortcuts.js 聚焦到 display:none 的输入框。pointerdown/focusin 不新增 click 监听。
+    const searchEntry = $("btn-drawer-search");
+    if (searchEntry) {
+      const revealForSearch = () => {
+        state = { collapsed: false, level: 0, anchor: Math.max(0, Number(list.scrollTop) || 0) };
+        refreshDrawer();
+      };
+      searchEntry.addEventListener("pointerdown", revealForSearch, { passive: true });
+      searchEntry.addEventListener("focusin", revealForSearch);
+    }
+    refreshDrawer();
   }
 }
