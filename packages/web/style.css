@@ -5779,6 +5779,15 @@ html:not(.pihub-shell) #composer-model-toggle:not(:checked) ~ .composer-controls
    不新增 button/btn-id/click 监听（A12 基线不动）。 */
 html.pihub-shell {
   --topbar-h: 52px;
+  /* visualViewport 压缩（键盘未 resize 布局视口）时由 shell-mobile.js 写入；0px 时无副作用。 */
+  --shell-vv-inset-bottom: 0px;
+}
+/* 薄壳里让 #app 不再形成 fixed 层叠上下文：＋ 面板 z-index 才能在根上下文压过兄弟
+   ☰(#drawer-toggle z42)/抽屉(40)/顶栏，同时仍低于 modal(60)。底部让出键盘可视视口压缩量，
+   输入条随之上移；绝对定位填满初始包含块，纵向 flex 布局口径不变。 */
+html.pihub-shell #app.screen {
+  position: absolute;
+  bottom: var(--shell-vv-inset-bottom, 0px);
 }
 
 html.pihub-shell .drawer-toggle {
@@ -6047,17 +6056,34 @@ html.pihub-shell #composer-panel-toggle:checked + .composer-plus::before {
 html.pihub-shell .composer-panel-items {
   display: none;
   position: absolute;
-  left: 0;
   right: 0;
+  left: auto;
   bottom: calc(100% + 8px);
-  z-index: 35;
+  z-index: 55;
+  width: min(340px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(380px, var(--composer-panel-max-h, calc(100vh - var(--topbar-h) - var(--safe-top) - 96px)));
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  padding: 8px;
+  align-content: start;
+  gap: 0;
+  padding: 4px 0;
   background: var(--bg-raise);
   border: 1px solid var(--line);
   border-radius: 18px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+html.pihub-shell .composer-panel-items::-webkit-scrollbar {
+  width: 4px;
+}
+html.pihub-shell .composer-panel-items::-webkit-scrollbar-thumb {
+  background: var(--outline);
+  border-radius: 2px;
 }
 html.pihub-shell #composer-panel-toggle:checked ~ .composer-controls .composer-panel-items {
   display: grid;
@@ -6075,8 +6101,8 @@ html.pihub-shell .composer-panel-items .panel-icon {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   color: var(--fg-dim);
 }
 html.pihub-shell .composer-panel-items .panel-icon svg {
@@ -6084,11 +6110,15 @@ html.pihub-shell .composer-panel-items .panel-icon svg {
   height: 18px;
   fill: currentColor;
 }
-html.pihub-shell .composer-panel-items .panel-label {
+html.pihub-shell .composer-panel-items .panel-label,
+html.pihub-shell .composer-panel-items .panel-row > span:not(.panel-icon) {
   display: inline;
   flex: none;
-  font-size: 15px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.2;
   color: var(--fg);
+  white-space: nowrap;
 }
 html.pihub-shell .composer-panel-items .select,
 html.pihub-shell .composer-panel-items .icon-btn.file,
@@ -6096,18 +6126,21 @@ html.pihub-shell .composer-panel-items .panel-row {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
+  flex-wrap: nowrap;
+  gap: 10px;
   width: 100%;
   max-width: none;
   min-width: 0;
   min-height: 46px;
-  padding: 0 12px;
+  padding: 0 14px;
   border: none;
-  border-radius: 12px;
+  border-radius: 0;
   background: transparent;
   color: var(--fg);
-  font-size: 15px;
+  font-size: 14px;
+  line-height: 1.2;
   text-align: left;
+  overflow: hidden;
 }
 html.pihub-shell .composer-panel-items .select .sr {
   position: static;
@@ -6116,22 +6149,25 @@ html.pihub-shell .composer-panel-items .select .sr {
   overflow: visible;
   clip: auto;
   clip-path: none;
-  white-space: normal;
+  white-space: nowrap;
   flex: none;
   color: var(--fg);
-  font-size: 15px;
+  font-size: 14px;
+  line-height: 1.2;
 }
 html.pihub-shell .composer-panel-items .select select {
   margin-left: auto;
-  flex: 0 1 52%;
+  flex: 1 1 auto;
   width: auto;
-  max-width: 60%;
+  max-width: none;
   min-width: 0;
   min-height: 36px;
-  padding: 6px 8px;
+  padding: 6px 2px;
   border-color: var(--line);
   background: transparent;
   text-align: right;
+  font-size: 11px;
+  text-overflow: ellipsis;
 }
 html.pihub-shell .composer-panel-items .icon-btn.file > span:not(.panel-label):not(.panel-icon) {
   display: none;
@@ -6648,7 +6684,7 @@ html.pihub-shell #messages:focus {
   display: none;
 }
 html.pihub-shell .composer-panel-items .panel-thinking {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   cursor: default;
 }
 html.pihub-shell .composer-panel-items .panel-thinking select {
@@ -6657,15 +6693,27 @@ html.pihub-shell .composer-panel-items .panel-thinking select {
 html.pihub-shell .composer-panel-items .panel-thinking .thinking-chips {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  white-space: nowrap;
+  padding: 2px 0;
+}
+html.pihub-shell .composer-panel-items .panel-thinking .thinking-chips::-webkit-scrollbar {
+  display: none;
 }
 html.pihub-shell .panel-thinking .thinking-chips .chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
+  white-space: nowrap;
   min-height: 32px;
   padding: 4px 10px;
   font-size: 13px;
