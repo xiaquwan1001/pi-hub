@@ -246,6 +246,7 @@ export async function start() {
     await sessions.openSession(remembered);
   } else {
     messages.renderMessages();
+    panels.refreshLiveSettings(); // 欢迎页不走 openSession，薄壳抽屉也要有活跃数。
     // 会话列表已经在 loadSessions 里渲染过了，这里只负责「让抽屉可见」，
     // 不要再 loadSessions 一次（那会整块重建抽屉 = 第二次闪烁）。
     dialogs.showDrawer();
@@ -258,6 +259,7 @@ async function logout() {
   state.sessionId = null; state.csrf = null; clearPairedDevice(); net.markAuthed(false); // 退出同时清 Keystore 设备令牌/登录标记
   resetNegotiationState(state);
   store(STORE_KEYS.session, "");
+  state.liveSessions = null; state.liveSlotLimit = null;
   $("session-actions").hidden = true; $("live-slot").hidden = true;
   panels.clearAgentBadge();
   showLogin();
@@ -357,6 +359,7 @@ function linkModules() {
     clearAgentBadge: panels.clearAgentBadge,
     loadThinking: panels.loadThinking,
     refreshLiveSettings: panels.refreshLiveSettings,
+    renderLiveSlot: panels.renderLiveSlot,
     refreshSubagents: panels.refreshSubagents,
     newSessionIn: actions.newSessionIn,
     setNewSessionOpen: actions.setNewSessionOpen,

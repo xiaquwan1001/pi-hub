@@ -188,7 +188,7 @@ const sessions = read(path.join(WEB, "sessions.js")) + "\n" + read(path.join(WEB
 // （dialogs.js 撞 800 行门），目录多选区的 DOM 在 group-dir-picker.js、列目录/过滤在 dir-browser.js；
 // 断言按「承载实现的那组文件」拼接读。
 const dialogs = read(path.join(WEB, "dialogs.js")) + "\n" + read(path.join(WEB, "group-dialog.js"));
-const groupOps = read(path.join(WEB, "group-add-dialog.js"));
+const groupOps = read(path.join(WEB, "group-add-dialog.js")) + "\n" + read(path.join(WEB, "session-prefs.js"));
 const dirPicker = read(path.join(WEB, "group-dir-picker.js")) + "\n" + read(path.join(WEB, "cwd-picker.js")) + "\n" + read(path.join(WEB, "dir-browser.js"));
 const html = read(path.join(WEB, "index.html"));
 const css = read(path.join(WEB, "style.css"));
@@ -288,14 +288,14 @@ export function n4WebChecks(src) {
   ck("N4-web 提交：先校验目录后建组（validateWorkspaceDirs 在 createWorkspaceGroupWithPaths 之前）",
     vAt >= 0 && cAt > vAt && ops.includes("async function validateWorkspaceDirs(") &&
     ops.includes('t("drawer.groupBadDir", { path })') && ops.includes("!payload?.exists || !payload?.isDir") &&
-    ops.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)'));
+    ops.includes('await statHostDir(path)') && dp.includes('api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`)'));
   ck("N4-web 提交：建组用 createWorkspaceGroupWithPaths + 写 localWorkspaces + 清 hidden + 切新组 tab",
     gd.includes("createWorkspaceGroupWithPaths") && gd.includes("registerLocalWorkspacePaths(paths)") &&
     ops.includes("addLocalWorkspacePaths(") &&
     ops.includes("SETTINGS_STORE_KEYS.localWorkspaces") && ops.includes("removeHiddenWorkspacePaths(") &&
     ops.includes("SETTINGS_STORE_KEYS.hiddenWorkspaces") &&
     gd.includes("nextActiveGroupTabAfterCreate(state.workspaceGroups)") &&
-    ops.includes("mergeWorkspaceList(state.workspaces, local, hidden)"));
+    ops.includes("mergeWorkspaceList(state.workspaces, paths, hidden)"));
   ck("N4-web 提交：新建分组弹层始终显示多选区（openGroupDirPicker）+ 关闭清状态 closeGroupDirPicker + 错误行",
     gd.includes("  openGroupDirPicker();") && gd.includes("closeGroupDirPicker()") &&
     gd.includes("setGroupManageError(") && gd.includes('$("group-manage-error")'));

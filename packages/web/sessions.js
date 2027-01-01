@@ -11,7 +11,7 @@ import {
   renderHistoryMore, resetUsageView,
   saveHistoryCache,
 } from "./timeline.js";
-import { draftCwdOfKey, draftKeyOf } from "./compose.js";
+import { draftKeyOf } from "./compose.js";
 import { t } from "./i18n.js";
 // web-fix-r2 P7b：切会话清空折叠态内存表（旧会话的展开态不得带进新会话）。
 import { clearFoldMemory } from "./fold-memory.js";
@@ -54,7 +54,7 @@ import {
 } from "./drawer.js";
 
 import {
-  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl,
+  cleanupPlaceholderReferences, currentActiveWorkspacePath, cycleWorkspaceSortMode, loadPinnedPrefsImpl, localWorkspaceRows, newSessionCwd,
   loadWorkspaceGroupPrefs, loadWorkspaceInteractionPrefs, loadWorkspaceSortMode, markNewRow, pruneWorkspaceIndexes,
   refreshWorkspaceSortStateForCurrentMode, resyncDrawerLocalState, saveWorkspaceGroups, setActiveWorkspaceGroupTab, syncRecentActivityAfterLive,
 } from "./session-prefs.js";
@@ -89,10 +89,17 @@ function scheduleLiveRelist(delay = 0) {
     loadSessions().catch(() => {});
   }, wait);
 }
+// 快照、增量与本地状态共用去重后的清单；同一会话忙闲切换不重画计数。
+function updateLiveRows(reduce, data) {
+  const before = state.liveSessions?.length;
+  const result = reduce(state, data);
+  if (state.liveSessions?.length !== before) renderLiveSlot();
+  return result;
+}
 /*** 应用一帧 `session_live` delta：增量 patch；未知路径/归零组按上述节流兜底。 */
 export function applyLiveFrame(ev) {
   if (!ev || typeof ev !== "object") return;
-  const res = applyLiveEvent(state, ev);
+  const res = updateLiveRows(applyLiveEvent, ev);
   if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
   syncRecentActivityAfterLive();
   const now = Date.now();
@@ -110,9 +117,10 @@ export function applyLiveFrame(ev) {
 }
 /*** 应用一帧 `live_sessions` 全量快照（断线重连对账）：替换 live 集合并把失踪行置 false。 */
 export function applyLiveSessionsSnapshot(sessions) {
-  const res = applyLiveSnapshot(state, sessions);
+  const res = updateLiveRows(applyLiveSnapshot, sessions);
   if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
   syncRecentActivityAfterLive();
+  return res.changed;
 }
 /*** 活跃工作区 SSE 增量总入口（app.js 的 session_live/live_sessions 分支）：按 type 分发。 */
 export function applyLiveStreamFrame(ev) {
@@ -122,7 +130,7 @@ export function applyLiveStreamFrame(ev) {
 }
 /*** 当前会话本地 status/settled 帧：只 patch 该行徽标与所属工作区组头绿点。 */
 export function applyLocalLiveStatus(ev) {
-  const res = applyLocalSessionStatus(state, ev);
+  const res = updateLiveRows(applyLocalSessionStatus, ev);
   if (res.changed) patchDrawerLive(res);
   syncRecentActivityAfterLive(); renderSessionTopbar();
 }
@@ -135,9 +143,7 @@ export async function refreshLiveSnapshot() {
   try {
     const liveData = await api(`${endpointPath("sessions-list")}?live=1`);
     if (!Array.isArray(liveData?.sessions)) return false;
-    const res = applyLiveSnapshot(state, liveData.sessions);
-    if (res.changed) { patchDrawerLive(res); renderSessionTopbar(); }
-    return res.changed;
+    return applyLiveSessionsSnapshot(liveData.sessions);
   } catch {
     return false;
   }
@@ -170,13 +176,13 @@ export function kickLiveSnapshot() {
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
-let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge, loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView;
+let hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge, loadThinking, refreshLiveSettings, renderLiveSlot, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView;
 
 /** 由 app.js 装配：把上层模块的函数注入本模块（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({
     hideSlash, selectSessionModel, setModelPlaceholder, setStreamingUi, switchDraft, clearAgentBadge,
-    loadThinking, refreshLiveSettings, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView,
+    loadThinking, refreshLiveSettings, renderLiveSlot, refreshSubagents, newSessionIn, setNewSessionOpen, closeDrawer, openGroupManageDialog, openAddWorkspacesDialog, resetToEmptyView,
   } = deps);
   linkSessionApply({ setSubText, renderSessionCrumbs, selectSessionModel, setModelPlaceholder });
 }
@@ -237,13 +243,15 @@ export async function loadSessions({ older = false, cwd = "", missing, target, r
       // 服务端工作区表不可信（请求失败 workspaceData===null，或旧服务端 supported===false）时
       // 不做破坏性索引裁剪/占位判定：只保留下面 refreshWorkspaceSortStateForCurrentMode 的非破坏性状态更新。
       const workspacesTrusted = workspaceData !== null && workspaceData.supported !== false;
+      const localRows = workspacesTrusted ? await localWorkspaceRows(serverRows, pruneIndex) : [];
+      const workspaceRows = [...serverRows, ...localRows];
       const activePath = currentActiveWorkspacePath();
       const mergedSessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
       state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath, complete: data?.truncated !== true }) : mergedSessions;
-      if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(serverRows, state.sessions, true);
+      if (pruneIndex && workspacesTrusted) pruneWorkspaceIndexes(workspaceRows, state.sessions, true);
       const localPaths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), hiddenPaths = parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), groupPaths = workspaceGroupPaths(state.workspaceGroups);
-      state.workspaces = mergeWorkspaceList(serverRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
-      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
+      state.workspaces = mergeWorkspaceList(workspaceRows, localPaths, hiddenPaths, activePath, state.sessions, groupPaths);
+      state.migratedWorkspaces = collectMigratedWorkspaces({ serverRows: workspaceRows, localPaths, sessions: state.sessions, activePath, trusted: workspacesTrusted, groupPaths });
       state.sessionTotal = Number.isFinite(Number(data?.total)) ? Number(data.total) : state.sessions.length;
       // dispatch-r11 D4：合并后窗口可能已覆盖 total ⇒ 只有确实还有更早时才保留 truncated
       state.sessionTruncated = hasOlderSessions(state.sessionTotal, state.sessions.length) && data?.truncated === true;
@@ -273,7 +281,7 @@ export async function loadSessions({ older = false, cwd = "", missing, target, r
     if (Array.isArray(liveData?.sessions)) {
       // U4：快照行补齐 live:true/liveness/lastStatus（`?live=1` 的 snapshot 行没有 `live` 字段），
       // 与 SSE live_sessions 帧共用同一对账口径（也要把快照外的旧 live 行置假）。
-      const res = applyLiveSnapshot(state, liveData.sessions);
+      const res = updateLiveRows(applyLiveSnapshot, liveData.sessions);
       if (res.changed && older) patchDrawerLive(res);
     }
     if (!older) { lastLiveRelistAt = Date.now(); if (pruneIndex) refreshWorkspaceSortStateForCurrentMode(); }
@@ -707,7 +715,6 @@ export function bindSessions() {
   // renderDrawer 每次整棵重画，行级监听会跟着节点一起没掉（dispatch-r3 WN2 H2）。
   bindDrawerList();
   // 无当前会话（新会话草稿）时用上次工作区（`STORE_KEYS.cwd`，newSessionIn 校验过并写入）：重复点 ＋ 仍落回该工作区草稿
-  const newSessionCwd = () => state.session?.cwd || draftCwdOfKey(state.draftKey) || store(STORE_KEYS.cwd) || null;
   $("btn-new").addEventListener("click", () => newSessionIn(newSessionCwd()));
   // 折叠态图标栏（56px）：与侧栏内同名入口等价，没入口就不存在
   $("btn-rail-new").addEventListener("click", () => newSessionIn(newSessionCwd()));

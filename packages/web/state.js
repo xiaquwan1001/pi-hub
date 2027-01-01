@@ -233,11 +233,9 @@ export const state = {
   workspaceGroups: [],
   /** 当前抽屉选中的分组 tab（本地偏好持久化：F5 保持，显式刷新复位到 `__all__`）。 */
   activeWorkspaceGroupTab: "__all__",
-  /**
-   * registry 的 live 会话快照（`/v1/sessions?live=1`）：折叠组头的活跃绿点用它判，
-   * 不能用已载入列表行 —— 首屏只载 40 行，活会话可能落在窗口外。
-   */
-  liveSessions: [],
+  // 活跃清单包含首屏窗口外的会话。null = 尚未取到快照，不能当作确认空清单。
+  liveSessions: null,
+  liveSlotLimit: null, // /v1/settings 给出的上限、来源和无快照时的计数
   /**
    * 当前会话在抽屉里还没有行（刚建的空会话被 `hide_empty=1` 藏了）：
    * 发出第一条消息后重拉一次列表，让这一行出现（否则新会话永远不在抽屉里）。

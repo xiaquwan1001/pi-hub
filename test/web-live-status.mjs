@@ -499,7 +499,8 @@ check(
     /groupIndicator\(group, state\)/.test(drawerSrc)
       && /if \(res\.changed\) patchDrawerLive\(res\)/.test(sessionsSrc)
       && /export async function refreshLiveSnapshot\(/.test(sessionsSrc)
-      && /applyLiveSnapshot\(state, liveData\.sessions\)/.test(sessionsSrc)
+      && /return applyLiveSessionsSnapshot\(liveData\.sessions\)/.test(sessionsSrc)
+      && /updateLiveRows\(applyLiveSnapshot, sessions\)/.test(sessionsSrc)
       && /startLivePolling\(\)/.test(sessionsSrc)
       && /kickLiveSnapshot\(\)/.test(sessionsSrc),
   );
@@ -511,7 +512,8 @@ check(
   );
   check(
     "U4 接线：初载 /v1/sessions?live=1 走 applyLiveSnapshot（不再裸赋值缺 live 字段）",
-    !/state\.liveSessions = liveData\.sessions/.test(sessionsSrc) && /applyLiveSnapshot\(state, liveData\.sessions\)/.test(sessionsSrc),
+    !/state\.liveSessions = liveData\.sessions/.test(sessionsSrc) && /updateLiveRows\(applyLiveSnapshot, liveData\.sessions\)/.test(sessionsSrc)
+      && /const result = reduce\(state, data\)/.test(sessionsSrc) && /if \(state\.liveSessions\?\.length !== before\) renderLiveSlot\(\)/.test(sessionsSrc),
   );
 }
 

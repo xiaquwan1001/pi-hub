@@ -4,22 +4,14 @@
 //   - 新建分组弹层里的「已有工作区」区：勾选路径随新建分组一并归入新组；
 //   - 两个弹层共用同一套已有工作区行渲染与 group-dir-picker.js 磁盘目录入口；提交去重由
 //     createWorkspaceGroupWithPaths / moveWorkspacesToGroup 负责。语言键表在 i18n/group-ux.*.js。
-import { $, state, store } from "./state.js";
-import { api, toast } from "./net.js";
-import { endpointPath } from "./protocol-path.js";
+import { $, state } from "./state.js";
+import { toast } from "./net.js";
+import { statHostDir } from "./dir-browser.js";
 import { t } from "./i18n.js";
-import { SETTINGS_STORE_KEYS } from "./model-settings.js";
-import {
-  addLocalWorkspacePaths,
-  mergeWorkspaceList,
-  normalizeWorkspacePath,
-  parsePathList,
-  removeHiddenWorkspacePaths,
-  serializePathList,
-} from "./workspaces.js";
+import { normalizeWorkspacePath, parsePathList } from "./workspaces.js";
 import { guessHome, workspaceHeader } from "./model-view.js";
 import { groupOfWorkspace, moveWorkspacesToGroup } from "./workspace-groups.js";
-import { saveWorkspaceGroups } from "./session-prefs.js";
+import { registerLocalWorkspacePaths, saveWorkspaceGroups } from "./session-prefs.js";
 import { renderDrawer } from "./drawer.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
 import { closeGroupDirPicker, openGroupDirPicker, selectedGroupDirPaths } from "./group-dir-picker.js";
@@ -32,7 +24,7 @@ export async function validateWorkspaceDirs(rawPaths) {
     if (!path) throw new Error(t("drawer.groupBadDir", { path: String(raw ?? "") }));
     let payload = null;
     try {
-      payload = await api(`${endpointPath("workspace")}?path=${encodeURIComponent(path)}`);
+      payload = await statHostDir(path);
     } catch {
       throw new Error(t("drawer.groupBadDir", { path }));
     }
@@ -41,15 +33,6 @@ export async function validateWorkspaceDirs(rawPaths) {
     if (!checked.includes(canonical)) checked.push(canonical);
   }
   return checked;
-}
-
-/** 把所选目录登记为本地工作区并清掉同路径的 hidden（口径同 actions.js#prepareNewSession）。 */
-export function registerLocalWorkspacePaths(paths) {
-  const local = addLocalWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), paths);
-  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));
-  const hidden = removeHiddenWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), paths);
-  store(SETTINGS_STORE_KEYS.hiddenWorkspaces, serializePathList(hidden));
-  state.workspaces = mergeWorkspaceList(state.workspaces, local, hidden);
 }
 
 let bound = false;

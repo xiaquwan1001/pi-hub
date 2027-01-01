@@ -9,7 +9,6 @@ import { bindPiConfigPanel } from "./pi-config-panel.js";
 import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
-import { shellUiActive } from "./platform-shell.js";
 import { applyGroupTabsLayout } from "./group-tabs.js";
 export { applyGroupTabsLayout };
 import { renderAttachments, renderSendMode } from "./composer.js";
@@ -51,7 +50,7 @@ import {
   THEME_CHOICES,
   updateBannerView,
 } from "./model.js";
-import { shellSetWebTheme, shellSystemTheme } from "./platform-shell.js";
+import { shellHasBridge, shellSetWebTheme, shellSystemTheme, shellUiActive } from "./platform-shell.js";
 
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
@@ -232,32 +231,36 @@ async function renderServerInfo() {
   }
 }
 
-// ---------- 服务端设置：同时存活会话上限（settings.json / PI_HUB_MAX_LIVE） ----------
+// 首屏原生桥可能早于 onPageFinished 注入的样式类到场。
+let liveLimitAt = 0;
+const usesShellLiveSlot = () => shellUiActive() || shellHasBridge();
 
-/** 上次问 /v1/settings 的时间：会话栏徽标按需刷新，不跟着每条事件抖。 */
-export let liveLimitAt = 0;
+// 薄壳 N/M：N 跟随活跃清单（含外部会话），M 来自设置。增量不碰表单。
+export function renderLiveSlot() {
+  const slot = $("live-slot");
+  if (!slot || !state.liveSlotLimit) return;
+  const { cap, capLabel, source, count: used } = state.liveSlotLimit;
+  const shell = usesShellLiveSlot();
+  const count = shell ? state.liveSessions?.length ?? used : used;
+  const slotView = liveSlotView(count, cap);
+  slot.hidden = !state.sessionId && !shell;
+  slot.textContent = shell ? slotView.text : String(count);
+  slot.title = t("settings.liveSlotTitle", { count, cap: capLabel, source });
+  slot.setAttribute("aria-label", t("settings.liveSlotAria", { count, cap: capLabel }));
+  slot.classList.toggle("full", slotView.full);
+}
 
-/** 把 /v1/settings 的视图落到会话栏徽标 + 设置面板（两处读同一份数据，不各算一套）。 */
+/** 设置面板的已用槽位仍读 registry 计数，不把外部会话算作 Hub 子进程。 */
 export function applyLiveLimit(view) {
   if (!view?.effective) return;
   const cap = Number(view.effective.value);
   const count = Number(view.live?.count ?? 0);
   const capLabel = cap > 0 ? String(cap) : t("settings.maxLiveUnlimited");
-  const slotView = liveSlotView(count, cap);
-  const slot = $("live-slot");
-  if (slot) {
-    // 薄壳对齐旧端「工作区 0/N」：无会话也显示计数，且带上限；浏览器直连保持原口径。
-    const shell = shellUiActive();
-    slot.hidden = !state.sessionId && !shell;
-    // 窄侧边栏工具栏一行内只展示活跃会话数（上限仍在设置面板 / title 里），省横向空间。
-    slot.textContent = shell ? slotView.text : String(count);
-    slot.title = t("settings.liveSlotTitle", { count, cap: capLabel, source: maxLiveSourceLabel(view.effective.source) });
-    slot.setAttribute("aria-label", t("settings.liveSlotAria", { count, cap: capLabel }));
-    slot.classList.toggle("full", slotView.full);
-  }
+  const source = maxLiveSourceLabel(view.effective.source);
+  state.liveSlotLimit = { cap, capLabel, source, count };
+  renderLiveSlot();
   const status = $("settings-maxlive-status");
   if (status) {
-    const source = maxLiveSourceLabel(view.effective.source);
     const err = view.error ? ` · WARN ${view.error}` : "";
     status.textContent = t("settings.maxLiveStatus", { cap: capLabel, source, count, file: view.file ?? "settings.json", err });
   }
@@ -410,15 +413,15 @@ export async function toggleLiveMenu(anchor) {
 }
 
 export async function refreshLiveSettings({ force = false } = {}) {
-  if (!state.sessionId && !force) return null;
-  if (!force && Date.now() - liveLimitAt < 5000) return null;
+  if (!force && !state.sessionId && !usesShellLiveSlot()) return null;
+  if (!force && state.sessionId && Date.now() - liveLimitAt < 5000) return null;
   liveLimitAt = Date.now();
   try {
     const view = await api(endpointPath("settings-get"));
     applyLiveLimit(view);
     return view;
   } catch {
-    // 旧服务端没有这个路由：徽标保持隐藏，不影响聊天
+    state.liveSlotLimit = null;
     const slot = $("live-slot");
     if (slot) slot.hidden = true;
     return null;

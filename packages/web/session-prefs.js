@@ -1,16 +1,19 @@
 // 会话偏好与本机状态的小件（排序档/固定/分组/加载更早/新会话徽标）从 sessions.js 拆出：
-// sessions.js 撞 800 行模块门；这些函数只读写 state/localStorage 与抽屉重画，不参与会话切换。
+// sessions.js 撞 800 行模块门；负责本地偏好、工作区对账与抽屉重画，不参与会话切换。
 import { state, store, STORE_KEYS } from "./state.js";
 import { toast } from "./net.js";
+import { draftCwdOfKey } from "./compose.js";
+import { statHostDir } from "./dir-browser.js";
 import { t } from "./i18n.js";
 import { NEW_BADGE_MS, newRowBadge, nextWorkspaceSortMode, parseCollapsedGroups, workspaceSortLabel, workspaceSortModeOf } from "./model.js";
 import { cleanupSessionsByPaths, cleanupWorkspaceIndex, commitRecentActivity, reconcileWorkspaceIndex, refreshWorkspaceSortState } from "./model-status.js";
 import { parsePinned, serializePinned } from "./pins.js";
 import {
+  addLocalWorkspacePaths, mergeWorkspaceList, removeHiddenWorkspacePaths,
   normalizeWorkspacePath, parsePathList, parseRecentWorkspaces, parseWorkspaceOrder,
   serializePathList, serializeWorkspaceOrder,
 } from "./workspaces.js";
-import { ALL_GROUP_TAB, effectiveGroupTab, parseWorkspaceGroups, serializeWorkspaceGroups } from "./workspace-groups.js";
+import { ALL_GROUP_TAB, effectiveGroupTab, parseWorkspaceGroups, serializeWorkspaceGroups, workspaceGroupPaths } from "./workspace-groups.js";
 import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { applyWorkspaceSortButton, renderDrawer } from "./drawer.js";
 import { invalidateInteractionOrder } from "./drawer-order.js";
@@ -106,6 +109,38 @@ export function cycleWorkspaceSortMode() {
   // dispatch-r12 §1.2d：排序键常驻长文案已去掉 ⇒ 切换时短暂气泡提示当前档位（约 1.5s 自动消失）。
   toast(workspaceSortLabel(next), 1500);
   return next;
+}
+
+/** 顶栏、抽屉与欢迎页共用本标签页的目录，最后才回退上次保存的偏好。 */
+export const newSessionCwd = () => state.session?.cwd || draftCwdOfKey(state.draftKey) || store(STORE_KEYS.cwd) || null;
+
+/** 新建会话、抽屉和分组共用：登记新路径并恢复被隐藏的目录。 */
+export function registerLocalWorkspacePaths(paths) {
+  const local = addLocalWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)), paths);
+  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));
+  const hidden = removeHiddenWorkspacePaths(parsePathList(store(SETTINGS_STORE_KEYS.hiddenWorkspaces)), paths);
+  store(SETTINGS_STORE_KEYS.hiddenWorkspaces, serializePathList(hidden));
+  state.workspaces = mergeWorkspaceList(state.workspaces, paths, hidden);
+  state.migratedWorkspaces = state.migratedWorkspaces.filter((row) => !paths.includes(row.path));
+}
+
+/** 汇总接口只列有会话的目录。只补查缺席且未分组的本地目录，不把空目录当成失效占位。
+ * 显式刷新失败时交给 refreshSessionList 报错，不能用不完整结果裁剪本地索引。 */
+export async function localWorkspaceRows(serverRows, refresh) {
+  const known = new Set(serverRows.map((row) => normalizeWorkspacePath(row?.path)));
+  for (const path of workspaceGroupPaths(state.workspaceGroups)) known.add(path);
+  const paths = parsePathList(store(SETTINGS_STORE_KEYS.localWorkspaces)).filter((path) => !known.has(path));
+  const rows = [];
+  for (let i = 0; i < paths.length; i += 4) {
+    const checks = await Promise.all(paths.slice(i, i + 4).map((path) => {
+      const check = statHostDir(path, { reuse: !refresh });
+      return refresh ? check : check.catch(() => null);
+    }));
+    for (const dir of checks) {
+      if (dir?.exists && dir.isDir) rows.push({ path: dir.path, sessions: 0, exists: true });
+    }
+  }
+  return rows;
 }
 
 /** 当前活跃工作区路径（用于刷新对账时保留它，不因为首屏还没会话被误删）。 */
