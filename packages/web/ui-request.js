@@ -75,6 +75,12 @@ function renderHead() {
   const title = document.createElement("div");
   title.textContent = req.title || req.message || t("uiRequest.confirmNeeded");
   wrap.append(title);
+  if (req.title && req.message && req.message !== req.title) {
+    const detail = document.createElement("div");
+    detail.className = "ui-request-detail";
+    detail.textContent = req.message;
+    wrap.append(detail);
+  }
   if (queue.length > 1) {
     const queued = document.createElement("div");
     queued.className = "ui-request-queued";
@@ -109,6 +115,8 @@ function renderHead() {
   const row = document.createElement("div");
   row.className = "row";
   const answer = (action, value) => {
+    if (activeSessionId !== state.sessionId || queue[0] !== req) return;
+    if (uiRequestExpired(req.receivedAt, req.timeoutMs, Date.now())) return dismissUiRequest(req.uiId);
     const payload = uiRequestPayload(req.method, action, value);
     if (!payload) return;
     applyQueueOp(action === "cancel" ? "cancel" : "answer", req.uiId);
@@ -116,6 +124,7 @@ function renderHead() {
     api(endpointPath("session-ui-answer", { id: state.sessionId, uiId: req.uiId }), {
       method: "POST",
       body: payload,
+      sensitive: req.masked || req.sensitive,
     }).catch((err) => {
       const key = uiRequestErrorKey(err?.status ?? 0, err?.code ?? null);
       toast(key ? t(key) : t("uiRequest.answerFailed", { message: err?.message ?? String(err) }));
@@ -154,10 +163,10 @@ function renderHead() {
     // A3 fail-closed：只认显式字段，不按标题猜密码；字段要求敏感但服务端未声明能力（或能力未知）⇒
     // 不渲染输入框、不收集任何内容，只给说明与取消。
     const policy = uiRequestSecretPolicy(req, state);
-    if (policy.secret && !policy.allowed) {
+    if (policy.secret && (!policy.allowed || window.isSecureContext !== true)) {
       const note = document.createElement("div");
       note.className = "ui-request-note";
-      note.textContent = t("uiRequest.sensitiveUnsupported");
+      note.textContent = t(policy.allowed ? "uiRequest.secureRequired" : "uiRequest.sensitiveUnsupported");
       row.append(note);
       button(t("common.cancel"), "cancel");
     } else {
@@ -168,13 +177,17 @@ function renderHead() {
         input.setAttribute("autocomplete", "new-password");
       } else input.type = "text";
       input.placeholder = req.placeholder || uiPlaceholderDefault(multiline ? "editor" : "input");
-      input.value = req.prefill ?? "";
+      input.value = policy.secret ? "" : (req.prefill ?? "");
       row.append(input);
       const submit = document.createElement("button");
       submit.type = "button";
       submit.className = "btn primary";
       submit.textContent = t("uiRequest.submit");
-      submit.addEventListener("click", () => answer("submit", input.value));
+      submit.addEventListener("click", () => {
+        const value = input.value;
+        if (policy.secret) input.value = "";
+        answer("submit", value);
+      });
       row.append(submit);
       button(t("common.cancel"), "cancel");
     }
@@ -185,6 +198,21 @@ function renderHead() {
   markSensitive(box, req.masked === true || req.sensitive === true);
   box.append(wrap);
   refreshSecureScreen(); // T7/L3-7：掩码/敏感密码框打开 ⇒ 薄壳按页 FLAG_SECURE（无桥 no-op）
+}
+
+export function dismissUiRequest(uiId) {
+  resetQueueForSession();
+  if (!queue.some(req => req.uiId === uiId)) return;
+  const head = queue[0];
+  applyQueueOp("expire", uiId);
+  if (queue[0] !== head) renderHead();
+}
+
+export function clearUiRequests() {
+  activeSessionId = null;
+  queue = [];
+  answered = [];
+  renderHead();
 }
 
 export function renderUiRequest(ev) {

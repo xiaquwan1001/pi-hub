@@ -24,6 +24,7 @@ src/plugin-boundary/
     ├─ index.mjs                唯一 barrel：语义导出 + createPluginBoundary(deps)
     ├─ contracts.mjs            插件契约唯一加载/版本门/诊断（mailbox / integrity core）
     │                           + 信箱投递薄调用 sendMailboxMessage（T4 从 session-owner 收薄到此）
+    ├─ approval.mjs             可选：本次 Pi 进程的本地确认与掩码输入 → 通用 UI
     ├─ env.mjs                  子进程插件 env 组装与历史 bridge/子代理 wire env 卫生（PI_HUB* 注入）
     ├─ attach-relay.mjs         attach live-relay Unix socket 服务端（hub 吸收后默认启动，POSIX only；客户端扩展在 packages/live-relay/）
     │   └─ attach-relay-config.mjs   发现/鉴权/目录/token/帧解析
@@ -39,6 +40,7 @@ src/plugin-boundary/
 | 模块 | 职责 | 主要消费方 |
 |---|---|---|
 | `contracts.mjs` | 两份在役契约包统一**可选加载**（`createRequire` + try/catch，无静态 import）：`pi-mailbox/contract` 的 `mailboxRoot`/`writeMessage` + `sendMailboxMessage` 薄调用；`pi-session-integrity/core` 的解析、版本门、`CORE_STATUS`/`MAILBOX_STATUS`/`CONTRACT_STATUSES`（仅 mailbox/integrityCore）与 core 原语薄包装 | `session-owner.mjs`、`index.mjs` |
+| `approval.mjs` | `openApprovalChannel`：创建、校验、关闭本机审批通道；不注册工具、不执行命令 | `pi-session.mjs`（经 `index.mjs`） |
 | `env.mjs` | `stripBridgeEnv`/`liveSessionEnv`：无条件剥离继承的历史 bridge/子代理 wire env（不注入）；`PI_HUB`/`PI_HUB_BOOT`/`PI_HUB_URL`/`PI_HUB_TOKEN` 注入 | `pi-session.mjs`、`rpc-once.mjs`（经 `index.mjs`）、`index.mjs` |
 | `session-liveness.mjs` | **通用宿主后台保活桥（2026-12-28）**：`installSessionLiveness(pi)` 在扩展 factory 阶段安装 `Symbol.for("@agegr/pi-web/session-liveness/v1")` v1 registry，聚合当前 sessionId 的 `isActive()` provider；经既有有序 RPC `extension_ui_request(setStatus)` 私有键（`pi-hub:session-liveness/v1`）发 `hold/clear:<sessionId>`，`BACKGROUND_LEASE_MS=60s`、每 5s 续租，`session_shutdown` 清理不覆盖既有宿主 registry。`backgroundSignal(rec, id)` 严格解码/校验来源会话。**只传递通用布尔保活信号，不读/不猜插件业务状态** | `extensions/hub-tree.js`（factory 安装）、`pi-session.mjs`（消费私有帧）、`index.mjs`（barrel） |
 | `attach-relay.mjs` | **hub 吸收后默认启用**：per-session 单飞连接、hello epoch、ops 协商、ping/ack、control `rewind` 单飞与超时；路径/token/帧解析在 config 子模块。`pi-hub serve` 默认启动（POSIX only），`PI_HUB_ATTACH_RELAY=0/off/false` 关闭；owner 侧扩展在 `packages/live-relay/` 同仓发行 | `server.mjs`、`attached-session.mjs`（经 `index.mjs`） |
@@ -58,10 +60,10 @@ src/plugin-boundary/
 `src/**` 除 `src/plugin-boundary/**` 外：
 
 1. 不得加载插件契约包：`pi-mailbox` / `pi-session-integrity` / `pi-auto-unattended` /
-   `pi-auto-boot` / `pi-session-registry` / `pi-session-inject` 的 import / require / `createRequire` 一律违例；
+   `pi-auto-boot` / `pi-session-registry` / `pi-session-inject` / `@pi-archimedes/core` / `@pi-archimedes/sudo` 的 import / require / `createRequire` 一律违例；
    核心不得出现 `createRequire`（契约解析统一在 `contracts.mjs`）。
 2. 不得出现插件 wire 字面量（注释也扫）：`PI_ARCHIMEDES_BRIDGE*`、`PI_SUBAGENT_SOCKET`、
-   `PI_HUB_RELAY_SOCKET`、`PI_HUB_SUDO_BRIDGE`、`relay.sock`、`pi-hub-live-relay`、
+   `PI_HUB_RELAY_SOCKET`、`PI_HUB_SUDO_BRIDGE`、`PI_HUB_REMOTE_SUDO*`、`PI_HUB_APPROVAL_SOCKET`、`relay.sock`、`pi-hub-live-relay`、
    `pi-hub-bridge`、`pi-hub-relay`；批次 B 增补子代理/rewind 私有枚举（真源在边界模块）：
    `pi-subagents`、`subagents-steer`、`async-subagent-runs`、`.active-runs`、
    `lifecycleArtifactVersion`、`pi-tmp/pi-subagents-uid`、`pi-undo-pin`。
@@ -122,7 +124,7 @@ S4 是针对当前源码结构的静态回归门：去注释后按函数和子�
   `node test/host-liveness-rpc.mjs`（隔离 HOME + loopback 假模型，真实 Pi + `pi-subagents` detached 后台派单：
   第一次 `agent_settled` 后 `held true` → 自动唤醒第二轮 → 最终 `held false` → `release settled`；需设置
   `PI_HUB_PI_BIN` 与 `PI_HUB_TEST_PROVIDER`，见测试文件头注释；加 `--long` 让真实后台任务等待超过首次租约期限，核验续期）。
-- **sudo bridge / boot 面板 / handoff / 子代理端点已退场（去插件化）**：`sudo-bridge*.mjs`、`boot-config.mjs`、`handoff.mjs`、
+- **旧 sudo bridge / boot 面板 / handoff 端点已退场（去插件化）**：`sudo-bridge*.mjs`、`boot-config.mjs`、`handoff.mjs`、
   `ops.mjs` 与对应路由全部删除（`subagent-runs.mjs` 与 `/v1/subagents*` 按用户要求恢复，见顶部例外）；密码/确认统一走通用 `ui_request`（`masked`/`sensitive` +
   `POST /v1/sessions/:id/ui/:uiId`，掩码答案仍受 TLS/本机传输门）；`handoff-lineage.mjs` 只读血缘与 `handoffs.json` 口径按冻结保留；
   契约 legacy/stable 条目与 `protocolVersion=1` 不动。
@@ -163,88 +165,17 @@ S4 是针对当前源码结构的静态回归门：去注释后按函数和子�
 | `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本分别注入原四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 / 边界 import 核心）和接缝文件缺失、回执判断、面板/路径回读（含括号别名和空对象兜底）、重启例外扩张、路由拼参、移除边界调用；必须 rc=1 且命中对应文件和原因。合法同名用法与恢复后 rc=0。 |
 | `node test/plugin-boundary.mjs` | 契约归一/降级、env 卫生/注入、attach-relay socket 入口 create/close、HTTP 只读 manifest/health、子代理编解码、barrel 与旧导出名 identity；不 spawn 真 pi |
 | `node test/plugin-core-api.mjs` / `owner-attach.mjs` / `ui-confirm-timeout.mjs` | 插件契约与 UI 请求行为真集成（测试需本仓 devDependencies 已安装；缺依赖按原口径 77/SKIP 不算绿）；判活/等待旧测试已随插件保活退役移除 |
-| `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单：20 条（`ops.mjs` / `boot-config.mjs` 已删除） |
+| `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单（含 `approval.mjs` 的 Linux 对端身份检查） |
 | `bash scripts/gate.sh --fast` | 以上边界 step 已并入单入口门（去插件化删除的 bridge/boot/handoff/plugin-ops 测试步骤已移出；子代理 `subagents*`/`subagent-steer`/`web-subagent` 已恢复接入） |
 
 `attach-relay.mjs` 由 `attach-relay-config.mjs` 拆分以满足单文件 ≤500 行预算；`subagent-runs-compat.mjs`、`subagent-steer-compat.mjs` 与 `rewind-pin.mjs` 同在 ≤500 行预算内；`contracts.mjs` 是两份在役插件契约的唯一加载点
 （`pi-auto-unattended` 判活契约已退役、`pi-auto-boot` 契约随去插件化退场），勿再在核心就地补实现。
 
-## 6 T9 迁移状态（插件侧协同，maintenance-slim-r2）
+## 6 可选远程审批
 
-> **历史记录（已被 2026-12-27 去插件化收口取代）**：下表记录 T9 当时的落地态；随后 C-2 收口删除了 sudo bridge / boot-config /
-> handoff / ops 的服务端实现与路由已删除（subagent-runs 已按用户要求恢复），其余契约条目冻结保留。新状态以本文件顶部与 §1–§5 为准。
+旧 `/bridge/:reqId` HTTP 路由、专用事件生产者、注入变量和内置 gate 均已退场。契约保留的 legacy 名称不代表路由仍可用。新方案复用[通用 UI 协议](PROTOCOL.md#本机审批对话框)，不改变协议版本，也不增加 Hub npm 运行依赖。
 
-**2026-12-27 落地态**：插件侧已实际落盘、提交并推送（`pi-plugins-src` main `018efa4a`），且本轮用 keyring 凭据完成 npm 发版：
-`pi-auto-core@0.5.0`、`pi-auto-boot@0.2.0`、`pi-mailbox@0.18.0`、`pi-auto-unattended@7.7.0`、
-`pi-peer-agent@0.9.0`、`pi-agent-handoff@0.15.0`、`pi-sudo-gate@0.1.0`、`pi-plugins-ecosystem@0.3.44`；
-插件仓 `tools/verify.sh --tests` 11/11 全 PASS（各包实测：sudo-gate 9 / boot 29 / core 51 / auto 151 / peer 73 / handoff 160 / mailbox 165）。
-历史规划回执见 `docs/archive/maintenance-slim-r2/T9-REPORT.md`；本轮已完成的 hub 侧消费面与剩余项如下：
-
-| 能力 | hub 本轮落地（2026-12-27） | 插件侧已发版 | 剩余 / 下一协议批次 |
-|---|---|---|---|
-| auto 判活策略 | **旧插件契约已退役（2026-12-27）＋ 通用宿主保活桥（2026-12-28）**：`src/auto-status.mjs` 不加载 `pi-auto-unattended/contract`；`workingStateOf`/`livenessOf` 判 active/parked/inactive；`src/plugin-boundary/session-liveness.mjs` 安装通用 registry + 私有 RPC 租约（60s TTL、5s 续租），活跃/后台保活均不回收，无待办且本轮 `settled` 即释放（沿用 `reap` reason）；`pi-auto-unattended` 仍不在 devDependencies | `pi-auto-unattended@7.7.0`（仅历史记录，不再是 hub devDependency） | 协议只增字段形状保留（`parked` 计宿主保活、`waiting=false`/`expectWakeCount=0`/`autoStatus:"retired"`）；`pi-subagents@0.91.0` 已实现该通用 registry；下一协议版本再评估是否清理兼容字段 |
-| mailbox 入口 | 维持 `contracts.mjs#sendMailboxMessage` 唯一薄调用（`writeMessage` 插件函数本体，`from` 默认 `pi-hub`、`expiresAt=now+10min`）；devDependencies `>=0.18.0`；插件 CLI 已可显式 `--expires-at`（`contractVersion:2` 未变） | `pi-mailbox@0.18.0` | hub 不新增运行时依赖、不改调用形态（继续走 `pi-mailbox/contract` 入口）；无需协议变更 |
-| boot 面板/开机名单 | **【已被去插件化取代：`boot-config.mjs` 与 4 个 boot 路由已删除，契约仅冻结保留】** **已改薄调用 + 端点标 legacy（2026-12-27 续作）**：`src/boot-config.mjs` 不再内嵌 1100 行实现，改为经 `contracts.mjs#requireBootContract` 薄调用插件 `pi-auto-boot/contract`，插件 `HttpError` 映射回 hub `HttpError`；4 个 boot 端点在 `packages/protocol/endpoints.json` 标 `status:"legacy"`（`protocol` 1.21.0；`protocolVersion=1` 不变）；`boot-gui.mjs` 6 个阴控锚点改指向临时复制的插件 contract（语义未减，均红）；`pi-auto-boot` 加入插件边界禁直连面与 devDependencies | `pi-auto-boot@0.2.0`（`./contract` 纯 Node 出口：readBootList/saveBootList/readBootInbox/saveBootInbox/validateBootList + BOOT_* 常量） | 下一协议版本再决定 boot 端点只读化/删除；web 侧 boot 面板消费面随后续客户端版本迁移（当前 legacy 仍可用） |
-| handoff/血缘 | **【已被去插件化取代：`handoff.mjs` 与 `/v1/handoff` 路由已删除，`handoff-lineage.mjs` 冻结保留】** **`/v1/handoff` 两端点标 legacy（2026-12-27 续作）**：`GET/POST /v1/handoff` 在 `endpoints.json` 标 `status:"legacy"`（保留一个发布周期）；`handoff.mjs` / `handoff-lineage.mjs` 冻结不动；血缘只读派生未动 | `pi-peer-agent@0.9.0` + `pi-agent-handoff@0.15.0`：主传输改通用 `GET/POST /v1/sessions` + `prompt`（含 `hubReadLineage` 只读血缘），403/404/405 自动回退旧 `/v1/handoff` | **窄令牌兼容修复（2026-12-28，替代原 D17）**：去插件化删除 `/v1/handoff` 后窄令牌调用通用 `GET/POST /v1/sessions` 回 403 → 回退 `/v1/handoff` 又 404（`hubProvider` 不可用 / `hub_too_old`）。修复 = `src/session-token.mjs` 白名单改为通用会话面：`GET /v1/sessions`（受限探活形状，不回会话行）/ `POST /v1/sessions`（通用建/续会话）+ 既有 `POST /v1/sessions/:id/{prompt,abort,lease}`；仍禁 settings/files/export/login/pair/plugins/commands/`sessions/:id/command` 等宽面。**不恢复 `/v1/handoff`**（仍 404；契约 handoff 两条 `sessionToken:false`）；`handoffs.json` 写侧暂留（仅 fork 路由写，字段面冻结；hub 交接 spawn 不写 pi 头 `parentSession`，停写会丢 `handedOffTo`/`kind`/`goal` 血缘），待 pi 支持 parentSession 或后续协议批次再定收薄/随端点删除 |
-| sudo bridge | **【已被去插件化取代：`sudo-bridge*.mjs` / `/bridge/:reqId` / bridge env / `hub-sudo-gate.js` 已删除；`ui_request` masked/sensitive + 传输门保留】** **第一阶段已落（2026-12-27，协议 1.22.0）**：`ui_request` 的 `input` 加 additive `masked`/`sensitive`（boolean，缺省 false；`src/pi-session.mjs#uiRequestEvent` 只透传标志不碰答案，web `ui-request.js` 在 `masked:true` 渲染 `type=password` 密码框、不回显/禁自动填充）；bridge 端点 `session-bridge-answer`、事件 `bridge_request`/`bridge_resolved`、错误码 `unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport` 在契约与 `docs/PROTOCOL.md` 标 `status:"legacy"`（保留一个发布周期，`protocolVersion=1` 不变）；`sudo-bridge*.mjs` / bridge env / `/bridge/:reqId` / `extensions/hub-sudo-gate.js` **仍冻结开启**（安全断言不降级：关掉会隐藏 `sudo_exec`；`test/ui-confirm-timeout.mjs` 补 ui_request 掩码密码不落日志/不进 ring/snapshot 断言，原 bridge 5 套安全回归全保留）；**android 消费端已收口（2026-12-27）**：薄壳只承载服务器同源 web（不内嵌业务副本），`masked/sensitive` 密码框由 web `ui-request.js` 渲染，shell 静态门 S10 锁死零旁路/无旧原生依赖（见下） | `pi-sudo-gate@0.1.0`：两步 `ctx.ui.confirm`→`ctx.ui.input`（additive 传 `masked/sensitive`，老宿主忽略）、不建 socket、拒绝/取消/空密码/超时/非 TLS 非本机 403 一律 fail-closed、密码仅内存+`sudo -S` stdin | 第二阶段（下一协议批次）：删端点/事件/错误码 + `sudo-bridge*.mjs` 三文件 + 4 env + `hub-sudo-gate.js`（安全断言迁到 `ui_request` 路径，不得删；窄令牌范围见 handoff/血缘 行）；C-2 裁定后执行 |
-
-
-### T9 第二阶段：安全断言迁移与退场准备（2026-12-27）
-
-#### 裁定结论（本批边界）
-
-- **C-1 = 方案 A（已定）**：契约里的 bridge legacy 条目**保留不删**——端点 `session-bridge-answer`
-  （`POST /v1/sessions/:id/bridge/:reqId`）、事件 `bridge_request`/`bridge_resolved`、错误码
-  `unknown_bridge_request`/`invalid_bridge_answer`/`insecure_bridge_transport` 继续以 `status:"legacy"`
-  留在 `packages/protocol/` 与 `docs/PROTOCOL.md`；`protocolVersion=1` 不变，`endpoints.json`/锁文件本轮不动。
-- **C-2 未决（本批不得删）**：`src/plugin-boundary/sudo-bridge*.mjs` 三文件、`PI_HUB_SUDO_BRIDGE`、
-  4 个 bridge env（`PI_ARCHIMEDES_BRIDGE*`）、`extensions/hub-sudo-gate.js`、`/bridge/:reqId` 路由与
-  `bridge-*.mjs`/`sudo-gate.mjs` 五套测试**全部保留运行**；`PI_HUB_SUDO_BRIDGE=gate` 的
-  hide+block **fail-closed 降级门不得关闭**（关掉等于隐藏/放开 `sudo_exec`）。删桥与否留待 C-2 决定。
-
-#### 安全断言映射表（bridge → ui_request 路径）
-
-| bridge 断言（原测试） | ui_request 路径落点 | 状态 |
-|---|---|---|
-| 端点鉴权：无凭据/错凭据拒绝且不消费 pending（`bridge-endpoint` 走 Bearer，其余路由鉴权由通用中间件保证） | `test/ui-answer-endpoint.mjs`：`POST /v1/sessions/:id/ui/:uiId` 无凭据/错 Bearer → 401 `unauthorized`，不消费 pending、不写回 pi | 已覆盖（本轮新增） |
-| CSRF：cookie 登录态写缺/错 `x-pi-csrf` → 403 `csrf`（`web-auth` 通用中间件） | `test/ui-answer-endpoint.mjs`：cookie 缺/错 CSRF → 403 `csrf`，不消费 pending；cookie+CSRF 合法回答 → 200 | 已覆盖（本轮新增） |
-| 非法体 400 `invalid_bridge_answer`（形态/kind 不符）且不消费 pending（`bridge-endpoint`） | `test/ui-answer-endpoint.mjs`：空对象/非布尔 confirmed/非字符串 value/`cancelled:false` → 400 `invalid_ui_answer`，非 JSON → 400 `invalid_json`，均不消费 pending | 已覆盖（本轮新增） |
-| 未知/过期/已答 → 409 `unknown_bridge_request`，首个答案胜出（`bridge-server`/`bridge-endpoint`） | 未知：`test/ui-answer-endpoint.mjs` + `test/smoke.mjs` HTTP 409 `unknown_ui_request`；过期：`test/ui-confirm-timeout.mjs` + `test/ui-bridge.mjs`（真 timeout+5s 后 409）；post-answer 不可重放：`test/ui-answer-endpoint.mjs` + `test/ui-bridge.mjs`（再答 409 + 不产第二帧） | 已覆盖 |
-| 超时 fail-closed：到期主动回 cancelled/默认值（`bridge-server` TTL） | `test/ui-confirm-timeout.mjs`：`timeout+5s` 后 hub 主动回 `cancelled:true`（confirm/select/input/editor 全覆盖），无 timeout 默认 15min，stdin 关闭只记日志 | 已覆盖 |
-| 密码答案红线：日志/响应体/ring/snapshot/SSE 回放均不含哨兵（`bridge-server`/`bridge-endpoint`/`bridge-e2e`） | `test/ui-confirm-timeout.mjs`（ring/snapshot/日志/ui_request 事件负载）；`test/ui-answer-endpoint.mjs`（HTTP 回答后日志/ring/snapshot 红线）；`test/ui-request-masked.mjs`（web DOM/storage/console 红线） | 已覆盖（本轮补端点面） |
-| 答案只写回发起方（不串流） | `test/ui-answer-endpoint.mjs`：确认 pi stdin 仅收到一帧 `extension_ui_response{id,value}`，重放不产第二帧 | 已覆盖（本轮新增） |
-| 客户端掩码渲染：`type=password` + `autocomplete=new-password`、无 name/id/form、不落 storage/console/DOM（`bridge-client` W2/W4） | `test/ui-request-masked.mjs`：`masked:true`/`sensitive:true` 渲染密码框；缺省 `type=text`；editor 仍 textarea；源文件阴控锚点 | 已覆盖 |
-| 会话非 live/旧 id → 404 `not_live`（`bridge-endpoint` H/I） | `test/ui-answer-endpoint.mjs`：非 live 会话 → 404 `not_live`；fork/rekey 后旧 id 走同一 `registry.get` 判定（未重复单测） | 已覆盖（rekey 未重复） |
-| 传输门：密码答案要求 TLS 或本机（`x-forwarded-for` 回环必 403），逃生阀 `PI_HUB_ALLOW_PLAINTEXT_SUDO_PASSWORD` 默认 off（`bridge-endpoint`） | **无直接对应**：`ui_request` 掩码答案当前只受通用 HTTP 鉴权/TLS 部署口径约束，未复刻 bridge 专用 `bridgePasswordTransportAllowed` 门 | 未迁移（待 C-2 决定，见下） |
-
-#### 第二阶段剩余清单（待 C-2 裁定，不擅动）
-
-1. **C-2 决定删桥范围**：是否删除 `sudo-bridge.mjs` / `sudo-bridge-protocol.mjs` / `sudo-bridge-request.mjs`、
-   `PI_HUB_SUDO_BRIDGE`（active/gate/off 三态语义）、4 个 bridge env、`extensions/hub-sudo-gate.js`、
-   `POST /v1/sessions/:id/bridge/:reqId` 路由与 `bridge-server/endpoint/client/e2e` + `sudo-gate` 测试。
-2. **C-2 决定降级门去留**：`PI_HUB_SUDO_BRIDGE=gate` hide+block 是当前唯一的 fail-closed 降级门；
-   删桥前必须给出替代（例如依赖 `pi-sudo-gate` 插件统一 gate），否则不得删。
-3. **传输门口径**（本轮映射表标「未迁移」项）：若删 bridge，需明确 `ui_request` 掩码答案是否要求
-   TLS/本机或沿用通用鉴权，不得静默放宽。
-4. ~~**android 消费端**：补 `ui_request` `masked:true` 密码框渲染~~ **已收口（2026-12-27）**：D10/D18 薄壳只承载服务器同源 web，密码框由 web `ui-request.js` 渲染（`type=password` + `autocomplete=new-password`）；薄壳侧零旁路、零旧原生依赖，由 `pi-hub-android/shell/scripts/shell-check.mjs` S10 + `--selftest` 阴控锁死。仍不得删 `ui_request` 路径。
-5. **契约清理（下一协议批次）**：仅在 C-2 决定删桥后，才按方案 A 的 legacy 生命周期删
-   `session-bridge-answer`/`bridge_request`/`bridge_resolved`/3 个 bridge 错误码；本轮保留不动。
-
-#### 未来删桥前置条件（全部满足才可动手）
-
-1. **C-2 已裁定**（删桥范围 + 降级门替代方案）并落盘记录；
-2. android + web 双端均已不依赖 `bridge_request`/`bridge_resolved`/`session-bridge-answer`
-   （android 消费面按 T7/D10 口径另有复验）；
-3. 安全断言全部迁移并在 fast 门跑绿：`test/ui-answer-endpoint.mjs`、`test/ui-confirm-timeout.mjs`、
-   `test/ui-request-masked.mjs`、`test/events-passthrough.mjs` + 原 bridge 断言在删桥前仍全绿；
-4. **`node scripts/check-protocol-diff.mjs` 不得报 breaking**：删除契约 legacy 条目必须走下一协议批次评审
-   （`protocolVersion=1` 不变口径下，不得在 diff 上出现 breaking；否则先按 additive/兼容方案处理）；
-5. `node scripts/check-protocol.mjs`、`bash scripts/gate.sh --fast` 全绿（FAIL=0）；
-6. 会话窄令牌范围按「窄令牌兼容修复（2026-12-28）」口径执行（`session-token.mjs` 白名单 = 通用会话探活/建会话/prompt/abort/lease；宽面仍禁，改范围须同批同步契约 `sessionToken`、文档与测试；不再沿用原 D17「不放宽到 `POST /v1/sessions`」）。
-
-#### T9 android 消费端收口（masked/sensitive，2026-12-27）
-
-- **形态**：按 D10/D18，`pi-hub-android/shell` 只加载用户配置的服务器同源 web（`MainActivity.kt`：`wv.loadUrl(base)`；仅 selftest 加载 `assets/smoke.html`），不内嵌/不复制 `packages/web` 业务源码；`assets/` 恰为 `shell-shim.js` / `smoke.html` / `smoke.js`。
-- **渲染落点**：`packages/web/ui-request.js`（`masked:true` 或 `sensitive:true` ⇒ `input.type=password` + `autocomplete=new-password`、无 name/id、提交后 DOM 移除、哨兵不落 storage/console）由 `pi-hub-server/test/ui-request-masked.mjs` 覆盖（11 项 PASS，含源文件阴控）。
-- **无旁路 / 无旧原生依赖**：`pi-hub-android/shell/scripts/shell-check.mjs` 新增 **S10** 静态门（11/11 PASS，selftest 12 组坏样本必红）：薄壳 Kotlin+assets 零 `ui_request`/`ui-request`/`session-ui-answer`/`masked`/`sensitive`/`type=password` 命中；`assets` 三件固定；`settings.gradle.kts` 仅 `:app`、`build.gradle.kts` 无 `project(...)`、无旧原生包 `import dev.pi.hub.<非shell>`。旧原生 `pi-hub-android`（v1.x 历史，Compose `UiRequestOverlay` 尚无 masked 分支）不在薄壳构建/运行路径内；若未来恢复原生端需单独补掩码渲染，当前不作为发布客户端（复用公开仓出 v2+ 薄壳 APK）。
-- **门禁证据**：`bash pi-hub-android/shell/scripts/gate.sh --all` PASS（静态门 + selftest + `:app:testDebugUnitTest` + `:app:assembleDebug`，FAIL=0 SKIP=0）；`node pi-hub-server/test/ui-request-masked.mjs` OK。真机冒烟 `device-smoke.sh` 本次未重跑：P40 Pro（`MDX5T20730009849`）已装正式签名 `dev.pi.hub.shell`，debug 签名覆盖报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，按约定不卸载用户既有 App；薄壳路径未改渲染逻辑，以 web 单测 + S10 静态门 + JVM 单测为证。归档摘要见 `docs/archive/maintenance-slim-r2/T9-ANDROID-MASKED-CLOSEOUT.md`。
+- [独立 Pi 包](../packages/remote-approval/README.md)是唯一工具入口。Pi 对扩展入口隔离模块，必须从同一个入口配置 core channel、调用上游工具工厂并复用 bash 守卫。无通道时不注册远程工具；不暴露预授权命令。每次执行前后清除上游进程内缓存，拒绝并行调用和跳过逐次确认的配置。
+- 保留本机 socket 的理由：上游 RPC 工具没有通用掩码 UI 入口，使用其既有 v1 confirm/password 通道，不转发其它方法。仅 live spawn 显式开启时注入新路径；继承的通道标记全部清除。Linux 私有目录 0700、socket 0600；Node 22 不提供 SO_PEERCRED，由隔离的 /usr/bin/python3 -IS 只检查 accepted fd 的 UID 和本次 Pi PID，不读取消息。缺前提、工具子进程、额外中转进程均拒绝。
+- v1 不保证传 toolCallId。仅接受与当前单个 sudo_exec 开始事件精确对应的命令和理由；重叠调用拒绝至本轮结束。每步新 ID，确认前无密码请求；EOF、abort、换会话、工具结束和进程关闭撤销等待。答案只回原连接，不走 Pi RPC stdin、事件、快照或磁盘。命令、理由及程序输出本身不是秘密通道。
+- 回归：[内核对端、环境、状态机](../test/approval-channel.mjs)进 fast；[真实 Pi 与无特权桩](../test/approval-rpc.mjs)独立运行。普通 UI 的鉴权、超时和掩码断言见 [HTTP](../test/ui-answer-endpoint.mjs)、[TTL](../test/ui-confirm-timeout.mjs)、[Web](../test/ui-request-masked.mjs)。Android 薄壳使用同源 Web，不新增原生业务入口。

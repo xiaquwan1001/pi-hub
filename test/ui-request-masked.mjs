@@ -102,16 +102,16 @@ globalThis.document = {
   createElement: (tag) => new FakeEl(tag),
   getElementById: (id) => elementById.get(id) ?? null,
 };
-globalThis.window = { addEventListener() {} };
+globalThis.window = { isSecureContext: true, addEventListener() {} };
 
 const fetchCalls = [];
 globalThis.fetch = async (url, opts = {}) => {
-  fetchCalls.push({ url, method: opts.method ?? "GET", body: opts.body ? JSON.parse(opts.body) : null });
+  fetchCalls.push({ url, redirect: opts.redirect, method: opts.method ?? "GET", body: opts.body ? JSON.parse(opts.body) : null });
   return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), headers: { get: () => null } };
 };
 
 const { state } = await import(new URL("../packages/web/state.js", import.meta.url).href);
-const { renderUiRequest } = await import(new URL("../packages/web/ui-request.js", import.meta.url).href);
+const { renderUiRequest, dismissUiRequest, clearUiRequests } = await import(new URL("../packages/web/ui-request.js", import.meta.url).href);
 const { uiRequestSecretPolicy } = await import(new URL("../packages/web/model-ui-request.js", import.meta.url).href);
 const { uiRequestEvent } = await import(new URL("../src/pi-session.mjs", import.meta.url).href);
 const { t } = await import(new URL("../packages/web/i18n.js", import.meta.url).href);
@@ -157,7 +157,7 @@ check(
   "提交走 session-ui-answer 端点且只带 {value}",
   fetchCalls.length === 1 &&
     fetchCalls[0].url === "/v1/sessions/s-ui-mask/ui/m1" &&
-    fetchCalls[0].method === "POST" &&
+    fetchCalls[0].method === "POST" && fetchCalls[0].redirect === "error" && el.value === "" &&
     JSON.stringify(fetchCalls[0].body) === JSON.stringify({ value: SENTINEL }),
   JSON.stringify(fetchCalls[0]),
 );
@@ -280,6 +280,25 @@ check(
   cancelBtn2?.fire("click");
   await flush();
 }
+
+// A title must never hide the operation being approved. No HTML interpretation.
+const details = "$ /usr/bin/id -u\n\nfixture <b>reason</b>";
+renderUiRequest({ uiId: "confirm-command", method: "confirm", title: "Review", message: details });
+check("确认框同时呈现标题、命令、理由（纯文本）", domText(uiBox).includes("Review") && domText(uiBox).includes(details));
+dismissUiRequest("confirm-command");
+check("其他客户端已答后移除对应卡片", uiBox.hidden === true);
+window.isSecureContext = false;
+renderUiRequest({ uiId: "unsafe", method: "input", sensitive: true });
+check("不安全网页拒绝收集敏感输入", !inputEl() && domText(uiBox).includes(t("uiRequest.secureRequired")));
+clearUiRequests();
+window.isSecureContext = true;
+renderUiRequest({ uiId: "changed", method: "input", sensitive: true });
+const beforeSwitch = fetchCalls.length;
+state.sessionId = "another-session";
+clickPrimary();
+await flush();
+check("旧对话框不能发给切换后的会话", fetchCalls.length === beforeSwitch);
+clearUiRequests();
 
 log(failures === 0 ? "UI-REQUEST-MASKED: OK" : `UI-REQUEST-MASKED: ${failures} FAIL`);
 process.exit(failures === 0 ? 0 : 1);

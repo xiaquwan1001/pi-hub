@@ -5,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { PI_BIN } from "./config.mjs";
 import { sessionNameAt } from "./session-names.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
-import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv } from "./plugin-boundary/index.mjs";
+import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv, openApprovalChannel } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
 import { readOwner, livePlan } from "./session-owner.mjs";
 import { PREVIEW_MAX, activeHistoryMessages, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory, readSessionRecords } from "./sessions-index.mjs";
@@ -341,8 +341,19 @@ export class LiveSession {
     const args = piArgs({ cwd: this.cwd, sessionId: this.id, name, model: this.model, thinkingLevel: this.initialLevel, extensions: this.extensionsRequested });
     // Windows 上 pi 是 npm 的 pi.cmd（spawn 不能直接执行 .cmd），交给 pi-spawn 决定走不走 cmd.exe。
     const spec = piSpawnSpec(PI_BIN, args);
+    this.approval = await openApprovalChannel({
+      session: this,
+      dialog: (...args) => this.#handleUiRequest(...args),
+    }).catch((err) => {
+      this.log("local approval unavailable", err.code ?? "check configuration and platform");
+      return null;
+    });
+    if (this.closed) {
+      this.approval?.close();
+      throw new Error("session closed during startup");
+    }
     this.log("spawn", spec.file, [...spec.args].join(" "), "cwd=", this.cwd);
-    this.child = spawn(spec.file, spec.args, {
+    const options = {
       ...spec.options,
       ...processGroupSpawnOptions(),
       cwd: this.cwd,
@@ -353,11 +364,18 @@ export class LiveSession {
           boot: this.boot,
           token: this.hubToken,
           url: this.hubUrl,
+          approval: this.approval,
         },
         process.env,
       ),
       stdio: ["pipe", "pipe", "pipe"],
-    });
+    };
+    try {
+      this.child = spawn(spec.file, spec.args, options);
+    } catch (error) {
+      this.#shutdown("spawn_error");
+      throw error;
+    }
     if (PROCESS_GROUPS && Number.isInteger(this.child.pid)) activeProcessGroups.add(this.child.pid);
 
     this.child.on("error", (err) => {
@@ -545,6 +563,16 @@ export class LiveSession {
     if (out.streaming !== undefined) this.state.isStreaming = out.streaming;
     if (out.compacting !== undefined) this.state.isCompacting = out.compacting;
     if (out.emit) {
+      if (out.emit.type === "settled" && out.emit.aborted) {
+        // Pi may acknowledge abort only after agent_settled, when Registry has
+        // already reaped the idle child. The aborted event is definitive.
+        for (const [id, waiter] of this.pending) {
+          if (waiter.type !== "abort") continue;
+          clearTimeout(waiter.timer);
+          this.pending.delete(id);
+          waiter.resolve(null);
+        }
+      }
       if (out.emit.type === "user_message") {
         // 插件直接投递的 user 不一定经过 HTTP prompt。
         this.noteUserText(out.emit.text);
@@ -563,6 +591,7 @@ export class LiveSession {
           this.state.thinkingLevel = out.emit.level;
         }
         this.#trackTools(out.emit);
+        this.approval?.observe(out.emit);
         this.emit(out.emit);
       }
     }
@@ -674,13 +703,15 @@ export class LiveSession {
    * 其余（notify/setStatus/setWidget/...）是 fire-and-forget，只当事件转发。
    * 不再一律回 cancelled —— 那会让带确认的扩展在手机上等于「全部默认拒绝」。
    */
-  #handleUiRequest(rec) {
+  #handleUiRequest(rec, respond = null, signal = null, actor = null) {
+    if (this.closed || signal?.aborted || this.uiPending.has(rec.id)) return;
     const { event, dialog, ttlMs } = uiRequestEvent(rec);
     if (!dialog) {
       this.emit(event);
       return;
     }
     const timer = setTimeout(() => {
+      if (respond) return this.answerUi(rec.id, { cancelled: true });
       this.uiPending.delete(rec.id);
       // 超时 fail-closed 二次兜底：扩展自带 timeout 时 pi 宿主会先按 timeout 返回默认值（confirm=false）；
       // 没带 timeout / 宿主没兜住时由 hub 主动回 cancelled（confirm→false，select/input/editor→undefined），
@@ -691,26 +722,43 @@ export class LiveSession {
       } catch (err) {
         this.log("ui request expired (cancel write failed)", rec.id, rec.method, err?.message ?? String(err));
       }
-    }, ttlMs);
+    }, respond ? event.timeout : ttlMs);
     timer.unref?.();
     this.uiPending.set(rec.id, {
+      event, respond, actor,
       method: rec.method,
       at: Date.now(),
       timer,
       masked: event.masked === true,
       sensitive: event.sensitive === true,
     });
+    signal?.addEventListener("abort", () => {
+      if (this.uiPending.get(rec.id)?.respond === respond) this.answerUi(rec.id, { cancelled: true });
+    }, { once: true });
     this.emit(event);
   }
 
   /** 客户端回答一个 ui_request。返回 true；未知/过期 id 抛 409 语义的错误。 */
-  answerUi(uiId, payload = {}) {
+  answerUi(uiId, payload = {}, actor = null) {
     const entry = this.uiPending.get(uiId);
-    if (!entry) {
+    if (entry?.respond && payload.cancelled !== true && Date.now() >= entry.at + entry.event.timeout) {
+      this.answerUi(uiId, { cancelled: true });
+    }
+    if (!this.uiPending.has(uiId)) {
       const err = new Error(`unknown or expired ui request: ${uiId}`);
       err.statusCode = 409;
       err.code = "unknown_ui_request";
       throw err;
+    }
+    if (entry.respond && payload.cancelled !== true) {
+      if (!actor || (entry.actor && entry.actor !== actor)) {
+        throw Object.assign(new Error("approval identity mismatch"), { statusCode: 403, code: "operator_required" });
+      }
+      const valid = entry.method === "confirm"
+        ? typeof payload.confirmed === "boolean" && payload.value === undefined
+        : typeof payload.value === "string" && payload.confirmed === undefined &&
+          payload.value.length > 0 && payload.value.length <= 1024 && !/[\0\r\n]/.test(payload.value);
+      if (!valid || Object.keys(payload).length !== 1) throw Object.assign(new Error("wrong dialog answer type"), { statusCode: 400, code: "invalid_ui_answer" });
     }
     clearTimeout(entry.timer);
     this.uiPending.delete(uiId);
@@ -721,8 +769,24 @@ export class LiveSession {
       if (payload.value !== undefined) res.value = payload.value;
       if (payload.confirmed !== undefined) res.confirmed = Boolean(payload.confirmed);
     }
-    this.#write(res);
+    if (entry.respond) {
+      entry.respond(res, actor);
+      // Other subscribers must dismiss this card too. Never echo any part of the answer.
+      this.emit(uiRequestEvent({ id: uiId, method: "dismiss" }).event);
+    } else this.#write(res);
     return true;
+  }
+
+  // First subscribers ignore historical dialogs before the SSE live boundary.
+  // Re-send only still-pending cards with their remaining (not original) TTL.
+  activeUiEvents() {
+    const out = [];
+    for (const { event, at, respond } of this.uiPending.values()) {
+      if (!respond) continue;
+      const timeout = event.timeout == null ? null : event.timeout - (Date.now() - at);
+      if (timeout === null || timeout > 0) out.push({ ...event, timeout });
+    }
+    return out;
   }
 
   #trackTools(ev) {
@@ -824,6 +888,7 @@ export class LiveSession {
     if (!READ_ONLY_COMMANDS.has(type)) this.#assertOwnerFree();
     const id = `c${++this.cmdSeq}`;
     this.#write({ id, type, ...payload });
+    if (type === "abort") this.approval?.abort();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -831,7 +896,7 @@ export class LiveSession {
         err.timedOut = true;
         reject(err);
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { type, resolve, reject, timer });
     });
   }
 
@@ -988,6 +1053,7 @@ export class LiveSession {
   rekey({ id, sessionFile, name, cwd, model }) {
     const oldId = this.id;
     if (oldId !== id) {
+      this.approval?.reset();
       this.backgroundUntil = 0;
       rekeySessionToken(this.hubToken, oldId, id);
     }
@@ -1009,6 +1075,7 @@ export class LiveSession {
   #shutdown(reason, { force = false } = {}) {
     if (this.closed) return;
     this.closed = true;
+    this.approval?.close();
     // 子进程没了，窄令牌立即失效（会话重新 open 时会 mint 新的）
     revokeSessionToken(this.id);
     this.state.status = "closed";

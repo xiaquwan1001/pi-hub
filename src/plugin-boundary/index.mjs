@@ -12,6 +12,7 @@ import { createPluginHttp } from "./http.mjs";
 
 export * from "./contracts.mjs";
 export * from "./env.mjs";
+export { openApprovalChannel } from "./approval.mjs";
 export * from "./rewind-pin.mjs";
 export * from "./subagent-runs-compat.mjs";
 export { encodeSubagentSteer } from "./subagent-steer-compat.mjs";

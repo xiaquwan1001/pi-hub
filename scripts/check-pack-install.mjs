@@ -167,6 +167,9 @@ export function tarballProblems(entries) {
     "package/packages/web/dist/.build.json",
     "package/packages/live-relay/package.json",
     "package/packages/live-relay/extensions/pi-hub-live-relay.ts",
+    "package/packages/remote-approval/package.json",
+    "package/packages/remote-approval/index.ts",
+    "package/packages/remote-approval/README.md",
   ]) {
     if (!entries.includes(need)) problems.push(`tarball 缺 ${need}`);
   }
