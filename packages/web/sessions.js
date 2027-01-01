@@ -90,12 +90,7 @@ function scheduleLiveRelist(delay = 0) {
   }, wait);
 }
 // 快照、增量与本地状态共用去重后的清单；同一会话忙闲切换不重画计数。
-function updateLiveRows(reduce, data) {
-  const before = state.liveSessions?.length;
-  const result = reduce(state, data);
-  if (state.liveSessions?.length !== before) renderLiveSlot();
-  return result;
-}
+function updateLiveRows(reduce, data) { const before = state.liveSessions?.length; const result = reduce(state, data); if (state.liveSessions?.length !== before) renderLiveSlot(); return result; }
 /*** 应用一帧 `session_live` delta：增量 patch；未知路径/归零组按上述节流兜底。 */
 export function applyLiveFrame(ev) {
   if (!ev || typeof ev !== "object") return;
@@ -243,8 +238,7 @@ export async function loadSessions({ older = false, cwd = "", missing, target, r
       // 服务端工作区表不可信（请求失败 workspaceData===null，或旧服务端 supported===false）时
       // 不做破坏性索引裁剪/占位判定：只保留下面 refreshWorkspaceSortStateForCurrentMode 的非破坏性状态更新。
       const workspacesTrusted = workspaceData !== null && workspaceData.supported !== false;
-      const localRows = workspacesTrusted ? await localWorkspaceRows(serverRows, pruneIndex) : [];
-      const workspaceRows = [...serverRows, ...localRows];
+      const localRows = workspacesTrusted ? await localWorkspaceRows(serverRows, pruneIndex) : []; const workspaceRows = [...serverRows, ...localRows];
       const activePath = currentActiveWorkspacePath();
       const mergedSessions = mergeSessionPages(state.sessions, incoming, { preferIncoming: true });
       state.sessions = workspacesTrusted ? reconcileRefreshedSessions(mergedSessions, incoming, serverRows, { activePath, complete: data?.truncated !== true }) : mergedSessions;
@@ -499,8 +493,7 @@ export function becomeLive() {
 }
 
 export async function openSession(id, draftKey = draftKeyOf(id, null)) {
-  closeSessionTree();
-  stopStream();
+  closeSessionTree(); stopStream();
   state.sessionId = id;
   resetUsageView();
   // 切换会话先清空上一会话的模型/强度快照：否则历史先回来时会拿旧 state.session.model 回填

@@ -17,8 +17,7 @@ import { bindCwdPicker } from "./cwd-picker.js";
 import { closeSessionTree } from "./session-tree.js";
 import { endpointPath } from "./protocol-path.js";
 import { resetNegotiationState } from "./protocol-client.js";
-import { t, tError } from "./i18n.js";
-import { dismissUiRequest, clearUiRequests } from "./ui-request.js";
+import { t, tError } from "./i18n.js"; import { dismissUiRequest, clearUiRequests } from "./ui-request.js";
 import { refreshSecureScreen } from "./shell-secure.js"; import { bindShareIncoming } from "./shell-share-in.js"; import { bindTlsPinSettings, setHostTlsPins, syncTlsPinsToShell } from "./shell-tls-pin.js"; // T7 薄壳桥：按页防截屏 / 外部分享入 / 主机 TLS 指纹
 import { clearPairedDevice, loginWithDeviceToken, pairLogin as pairLoginWithPin } from "./pairing-client.js";
 export function handleEvent(ev) {
@@ -261,8 +260,7 @@ async function logout() {
   net.stopStream(); net.stopGlobalStream();
   state.sessionId = null; state.csrf = null; clearPairedDevice(); net.markAuthed(false); // 退出同时清 Keystore 设备令牌/登录标记
   resetNegotiationState(state);
-  store(STORE_KEYS.session, "");
-  state.liveSessions = null; state.liveSlotLimit = null;
+  store(STORE_KEYS.session, ""); state.liveSessions = null; state.liveSlotLimit = null;
   $("session-actions").hidden = true; $("live-slot").hidden = true;
   panels.clearAgentBadge();
   showLogin();
@@ -335,8 +333,7 @@ function linkModules() {
   net.link({
     applyStats: timeline.applyStats,
     renderHistoryPreservingLive: timeline.renderHistoryPreservingLive,
-    saveHistoryCache: timeline.saveHistoryCache,
-    clearUiRequests,
+    saveHistoryCache: timeline.saveHistoryCache, clearUiRequests,
     handleEvent,
     applyReplay: messages.applyReplayText,
     showLogin,
