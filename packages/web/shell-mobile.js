@@ -15,7 +15,7 @@ import { closeAnchoredPopup, currentAnchoredPopup } from "./anchored-popup.js";
 import { hasOpenModal } from "./modal-focus.js";
 import { cancelSessionSelection, cancelTurnSelection } from "./selection.js";
 import { closeChildSession } from "./subagent.js";
-import { isWideScreen } from "./platform-viewport.js";
+import { composerPanelMaxHeight, isWideScreen, viewportBottomInset } from "./platform-viewport.js";
 import { SHELL_BACK_HANDLED, shellBindBack, shellMobileActive } from "./platform-shell.js";
 export { shellMobileActive };
 
@@ -84,6 +84,26 @@ export function stepDrawerHeaderLevel(level, scrollTop, scrollHeight, clientHeig
 /** 顶栏/分档最终是否显示：折叠了也不许在搜索态/多选态消失（搜索入口与设置仍可达）。 */
 export function drawerTopBarVisible(state, { searchActive = false, selecting = false } = {}) {
   return !state?.collapsed || Boolean(searchActive) || Boolean(selecting);
+}
+
+
+/** 同步薄壳视口几何：键盘压缩可视视口时抬升 #app 底部，并给 ＋ 面板写入可用最大高度 CSS 变量。 */
+export function syncShellViewport() {
+  if (typeof document === "undefined") return null;
+  const root = document.documentElement;
+  if (!root?.style || typeof root.style.setProperty !== "function") return null;
+  const vv = typeof window !== "undefined" ? window.visualViewport ?? null : null;
+  const inset = viewportBottomInset({ innerHeight: typeof window !== "undefined" ? window.innerHeight : 0, visualViewport: vv });
+  root.style.setProperty("--shell-vv-inset-bottom", `${inset}px`);
+  const row = typeof document.querySelector === "function" ? document.querySelector(".composer-row") : null;
+  const topbar = typeof document.querySelector === "function" ? document.querySelector(".topbar") : null;
+  const composerTop = row?.getBoundingClientRect?.().top;
+  if (!Number.isFinite(Number(composerTop))) return { inset, maxHeight: null };
+  const topbarBottom = topbar?.getBoundingClientRect?.().bottom ?? 0;
+  const viewportTop = Number.isFinite(Number(vv?.offsetTop)) ? Number(vv.offsetTop) : 0;
+  const maxHeight = composerPanelMaxHeight({ composerTop, topbarBottom, viewportTop });
+  root.style.setProperty("--composer-panel-max-h", `${maxHeight}px`);
+  return { inset, maxHeight };
 }
 
 /** 触发式 checkbox：用户点 label → checked=true → change → 复位并执行动作（面板随之收起）。 */
@@ -190,7 +210,27 @@ export function bindShellMobile() {
     document.addEventListener("keydown", (event) => {
       if (event?.key === "Escape" && toggle.checked) toggle.checked = false;
     });
+    toggle.addEventListener("change", () => {
+      if (!toggle.checked) return;
+      syncShellViewport();
+    });
   }
+  // 视口几何：Android adjustResize 时 window resize 触发；visualViewport 可用时再监听键盘压缩/滚动；
+  // 两者都不可用时纯 CSS fallback（max-height: min(380px, calc(100vh - ...))）兜底。
+  const syncViewport = () => {
+    if (!document.documentElement?.classList?.contains("pihub-shell")) return;
+    syncShellViewport();
+  };
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", syncViewport);
+  }
+  const vv = typeof window !== "undefined" ? window.visualViewport : null;
+  if (vv && typeof vv.addEventListener === "function") {
+    vv.addEventListener("resize", syncViewport);
+    vv.addEventListener("scroll", syncViewport);
+  }
+  syncViewport();
 
   bindPanelTrigger("panel-usage-trigger", () => openUsageStats());
   bindPanelTrigger("panel-subagent-trigger", () => {

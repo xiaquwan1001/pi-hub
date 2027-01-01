@@ -40,3 +40,50 @@ export function layoutMode() {
 export function isWideScreen() {
   return layoutMode() === "wide";
 }
+
+/** 薄壳「＋」面板最大高度上限（px，对齐旧原生 Popup heightIn(max = 380.dp)）。 */
+export const COMPOSER_PANEL_MAX_HEIGHT = 380;
+/** 面板底边距输入条顶部的间隙（px，对齐旧原生 Popup offset -48dp 的悬浮口径）。 */
+export const COMPOSER_PANEL_GAP_PX = 8;
+/** 面板顶边距顶栏下沿/可视视口顶部的留白（px）。 */
+export const COMPOSER_PANEL_EDGE_PX = 8;
+
+/**
+ * visualViewport 被软键盘压缩（但布局视口未 resize）时，应用底部需要让出的高度（px）。
+ * 纯函数；无 visualViewport / 非 1 倍缩放 / 字段缺失时降级为 0（只依赖 layout viewport 行为）。
+ * @param {{innerHeight?: number, visualViewport?: {height?: number, offsetTop?: number, scale?: number}|null}} [input]
+ */
+export function viewportBottomInset({ innerHeight = 0, visualViewport = null } = {}) {
+  if (!visualViewport || typeof visualViewport !== "object") return 0;
+  const height = Number(visualViewport.height);
+  const layoutHeight = Number(innerHeight);
+  if (!Number.isFinite(height) || !Number.isFinite(layoutHeight) || height <= 0 || layoutHeight <= 0) return 0;
+  const scale = Number(visualViewport.scale);
+  if (Number.isFinite(scale) && Math.abs(scale - 1) > 0.01) return 0;
+  const offsetTop = Number.isFinite(Number(visualViewport.offsetTop)) ? Number(visualViewport.offsetTop) : 0;
+  return Math.max(0, Math.round(layoutHeight - (height + offsetTop)));
+}
+
+/**
+ * 「＋」面板可用最大高度（px）：面板浮在输入条上方且不顶进顶栏/可视视口上沿。
+ * 纯函数；输入非有限值/负值时安全降级，返回值 clamp 到 [0, maxHeight]。
+ * @param {{composerTop?: number, topbarBottom?: number, viewportTop?: number, gap?: number, edge?: number, maxHeight?: number}} [input]
+ */
+export function composerPanelMaxHeight({
+  composerTop = 0,
+  topbarBottom = 0,
+  viewportTop = 0,
+  gap = COMPOSER_PANEL_GAP_PX,
+  edge = COMPOSER_PANEL_EDGE_PX,
+  maxHeight = COMPOSER_PANEL_MAX_HEIGHT,
+} = {}) {
+  const top = Number(composerTop);
+  if (!Number.isFinite(top)) return 0;
+  const topBound = Math.max(Number.isFinite(Number(topbarBottom)) ? Number(topbarBottom) : 0, Number.isFinite(Number(viewportTop)) ? Number(viewportTop) : 0);
+  const gapPx = Number.isFinite(Number(gap)) ? Math.max(0, Number(gap)) : COMPOSER_PANEL_GAP_PX;
+  const edgePx = Number.isFinite(Number(edge)) ? Math.max(0, Number(edge)) : COMPOSER_PANEL_EDGE_PX;
+  const cap = Number.isFinite(Number(maxHeight)) && Number(maxHeight) > 0 ? Number(maxHeight) : COMPOSER_PANEL_MAX_HEIGHT;
+  const available = top - gapPx - topBound - edgePx;
+  if (!Number.isFinite(available) || available <= 0) return 0;
+  return Math.floor(Math.min(cap, available));
+}
