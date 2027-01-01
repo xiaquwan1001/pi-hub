@@ -105,7 +105,9 @@ pi-hub restart                              # 手工装的 unit 请 systemctl --
   这条路浏览器 cookie 才拿得到 `Secure`，PWA 也才装得稳。
 - 判据：`tailscale status` 两台都在线；`tailscale ping <手机名>` 通；
   Serve 方案再 `tailscale serve status` 看转发目标是 `127.0.0.1:6768`。
-- 常见失败：手机地址填了 `127.0.0.1`（那指手机自己）；`tailscale ping` 不通 = 组网问题，不是 hub。
+- 常见失败：手机地址填了 `127.0.0.1`（那指手机自己）；`tailscale ping` 不通 = 组网问题，不是 hub；
+  旧版原生 App（`dev.pi.hub`）能连但新版薄壳（`dev.pi.hub.shell`）连接超时、且服务端访问日志没有对应请求 =
+  检查 Tailscale App 的 **App split tunneling**：设为「仅包含指定应用」时须把新版 `dev.pi.hub.shell` 加入（旧版勾选不覆盖新包名），或改为 Exclude 模式。
 
 ## 5. ④ USB 数据线 / SSH 隧道（一个端口都不开）
 
