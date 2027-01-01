@@ -152,7 +152,7 @@ export function handleShellBack() {
     subagent: Boolean(subagent && !subagent.hidden),
     sessionSelection: Boolean(state.sessionSelection),
     turnSelection: Boolean(state.turnSelection),
-    drawer: Boolean(drawer && !drawer.hidden && !isWideScreen()),
+    drawer: Boolean(drawer && !drawer.hidden && !drawer.classList?.contains?.("drawer-closing") && !isWideScreen()),
   };
   const layer = pickShellBackLayer(layers);
   if (!layer) return "";

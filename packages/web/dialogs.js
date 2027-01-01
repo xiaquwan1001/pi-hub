@@ -1,7 +1,7 @@
 // 交互动作与菜单：气泡长按菜单、锚定菜单定位器、抽屉与侧栏开合、工作区删除。
 
 import { $, state, store, STORE_KEYS, unstore } from "./state.js";
-import { isWideScreen } from "./platform-viewport.js";
+import { isWideScreen, prefersReducedMotion } from "./platform-viewport.js";
 import { api, showError, toast } from "./net.js";
 import { captureScrollAnchor, closeUsageStats, openUsageStats, restoreScrollAnchor } from "./timeline.js";
 import {
@@ -542,8 +542,43 @@ export function bindAnchoredMenu() {
   }
 }
 
+/** 移动端视觉 R1-D：薄壳抽屉关闭过渡的回退超时（ms）。animationend 缺失时也保证状态收敛。 */
+export const DRAWER_CLOSE_FALLBACK_MS = 220;
+let drawerCloseTimer = 0;
+let drawerCloseHandler = null;
+
+/** 是否播放薄壳抽屉关闭动画：仅 html.pihub-shell 窄屏且未开启减少动效；否则立即隐藏。 */
+export function shellDrawerMotionEnabled(drawer = $("drawer"), scrim = $("scrim")) {
+  const root = typeof document !== "undefined" ? document.documentElement : null;
+  if (!drawer || !scrim || root?.classList?.contains("pihub-shell") !== true) return false;
+  if (isWideScreen() || prefersReducedMotion()) return false;
+  return true;
+}
+
+/** 取消进行中的关闭动画并清掉过渡态类（重复开合/立即重开时不残留）。 */
+function cancelDrawerCloseMotion(drawer = $("drawer"), scrim = $("scrim")) {
+  if (drawerCloseTimer) {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = 0;
+  }
+  if (drawerCloseHandler && drawer?.removeEventListener) {
+    drawer.removeEventListener("animationend", drawerCloseHandler);
+  }
+  drawerCloseHandler = null;
+  drawer?.classList?.remove?.("drawer-closing");
+  scrim?.classList?.remove?.("scrim-closing");
+}
+
+/** 立即收敛到关闭态（不依赖动画事件）。 */
+function finishDrawerClose(drawer = $("drawer"), scrim = $("scrim")) {
+  cancelDrawerCloseMotion(drawer, scrim);
+  if (drawer) drawer.hidden = true;
+  if (scrim) scrim.hidden = true;
+}
+
 /** 只让抽屉可见（数据已经在 state 里），不重新拉列表。 */
 export function showDrawer() {
+  cancelDrawerCloseMotion();
   $("drawer").hidden = false;
   $("scrim").hidden = false;
   if (!isWideScreen()) $("btn-drawer")?.setAttribute("aria-expanded", "true");
@@ -581,7 +616,7 @@ export function setSidebarCollapsed(collapsed) {
 /** 顶栏 ☰ / 侧栏收起按钮：宽屏切折叠态，窄屏还是原来的抽屉开关。 */
 export function toggleSidebar() {
   if (isWideScreen()) setSidebarCollapsed(!state.sidebarCollapsed);
-  else if ($("drawer").hidden) openDrawer();
+  else if ($("drawer").hidden || $("drawer").classList?.contains?.("drawer-closing")) openDrawer();
   else closeDrawer();
 }
 
@@ -592,10 +627,24 @@ export function openDrawer() {
 }
 
 export function closeDrawer() {
-  $("drawer").hidden = true;
-  $("scrim").hidden = true;
-  // 宽屏抽屉常驻（CSS 强制 display），只有窄屏才是「真的关了」
+  const drawer = $("drawer");
+  const scrim = $("scrim");
   if (!isWideScreen()) $("btn-drawer")?.setAttribute("aria-expanded", "false");
+  // 宽屏抽屉常驻（CSS 强制 display），窄屏薄壳才播关闭动画；重复 close 不重启计时。
+  if (!shellDrawerMotionEnabled(drawer, scrim) || !drawer || !scrim || drawer.hidden) {
+    finishDrawerClose(drawer, scrim);
+    return;
+  }
+  if (drawer.classList?.contains?.("drawer-closing")) return;
+  cancelDrawerCloseMotion(drawer, scrim);
+  drawer.classList?.add?.("drawer-closing");
+  scrim.classList?.add?.("scrim-closing");
+  const settle = () => {
+    if (drawer.classList?.contains?.("drawer-closing")) finishDrawerClose(drawer, scrim);
+  };
+  drawerCloseHandler = settle;
+  drawer.addEventListener?.("animationend", settle);
+  drawerCloseTimer = setTimeout(settle, DRAWER_CLOSE_FALLBACK_MS);
 }
 
 /** 菜单与抽屉：侧栏开合、锚定菜单、组菜单、全局键盘、收起全部过程、重命名（由 app.js#wire 调用）。 */

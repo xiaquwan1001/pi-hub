@@ -87,3 +87,13 @@ export function composerPanelMaxHeight({
   if (!Number.isFinite(available) || available <= 0) return 0;
   return Math.floor(Math.min(cap, available));
 }
+
+/** 是否请求减少动效（系统 prefers-reduced-motion）；无 window/matchMedia 降级 false。 */
+export function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+  } catch {
+    return false;
+  }
+}
