@@ -1,0 +1,24 @@
+{
+  "why": "GET /v1/admin/update/:id 成功查单：只返回冻结事实，不含命令/日志/路径",
+  "response": {
+    "id": "u-1",
+    "state": "succeeded",
+    "at": "2026-12-17T08:30:00.000Z",
+    "phase": "succeeded",
+    "terminal": true,
+    "errorCode": null,
+    "versions": {
+      "target": "0.93.23",
+      "installed": "0.93.23",
+      "running": "0.93.23",
+      "webAssetsVersion": "wb-0.93.23"
+    },
+    "restartId": "u-1",
+    "rollback": {
+      "attempted": false,
+      "restoredVersion": null,
+      "reasonCode": null
+    },
+    "clientRequestId": "web-update-1"
+  }
+}

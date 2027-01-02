@@ -19,8 +19,8 @@ import { resolveConfigDir } from "./config-dir.mjs";
 
 export const SETTINGS_FILE_NAME = "settings.json";
 export const DEFAULT_MAX_LIVE = 0;
-/** 自更新开关默认值：maintenance-slim-r2 T5 冻结 → 默认关（显式 settings.allowSelfUpdate=true / PI_HUB_ALLOW_SELF_UPDATE=1 才开）。 */
-export const DEFAULT_ALLOW_SELF_UPDATE = false;
+/** 自更新开关默认值：D32 恢复手机端主动热更新 → 正常受支持部署默认允许主动更新；显式关闭仍生效。 */
+export const DEFAULT_ALLOW_SELF_UPDATE = true;
 /** 重启/更新后恢复中断会话的默认值：T5 冻结 → 默认关（显式 resumeAfterRestart=true / PI_HUB_RESUME_AFTER_RESTART=1 才恢复）。 */
 export const DEFAULT_RESUME_AFTER_RESTART = false;
 /** 上限取值范围：0 = 不限（默认）；1_000_000 只为防误填天文数字，不再是 32 的硬天花板。 */
@@ -272,7 +272,15 @@ export function resolveUpdateCommand({ env = process.env, configDir = defaultCon
  */
 export function resolveAllowSelfUpdate({ env = process.env, configDir = defaultConfigDir() } = {}) {
   const settings = readSettings(configDir);
+  // 坏配置/坏字段不得静默当作默认开启：明确拒绝并让调用方讲明原因（旧服务与更新入口保留）。
+  if (settings.corrupt) {
+    return { value: false, source: "settings", file: settings.file, corrupt: true, error: settings.error ?? "settings.json corrupt" };
+  }
   if (settings.allowSelfUpdate !== null) return { value: settings.allowSelfUpdate, source: "settings", file: settings.file };
+  const badField = (settings.warnings ?? []).find((w) => String(w).includes("allowSelfUpdate"));
+  if (badField) {
+    return { value: false, source: "settings", file: settings.file, corrupt: true, error: badField };
+  }
   const fromEnv = String(env.PI_HUB_ALLOW_SELF_UPDATE ?? "").trim();
   if (fromEnv) return { value: fromEnv === "1", source: "env", file: settings.file };
   return { value: DEFAULT_ALLOW_SELF_UPDATE, source: "default", file: settings.file };

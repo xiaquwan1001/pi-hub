@@ -28,7 +28,13 @@
             "修复示例"
           ]
         }
-      ]
+      ],
+      "installable": {
+        "version": "0.57.0",
+        "source": "npm-registry",
+        "checkedAt": "2026-12-17T10:00:00.000Z",
+        "errorCode": null
+      }
     },
     "android": {
       "current": "1.2.3",

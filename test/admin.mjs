@@ -314,6 +314,12 @@ function makeAdmin({
   spawnImpl = () => fakeChild(),
   runner = async () => NOT_OUR_UNIT,
   dir = null,
+  installableProvider = async () => ({ version: "0.94.0", source: "npm-registry", checkedAt: "2026-12-07T00:00:00.000Z", errorCode: null }),
+  runHotUpdateImpl = null,
+  canSwitch = null,
+  acquireWriteFence = null,
+  entry = "/tmp/fake-prefix/bin/pi-hub.mjs",
+  hotUpdateOptions = null,
 } = {}) {
   const configDir = dir ?? fs.mkdtempSync(path.join(tmp, "admin-"));
   const calls = { exit: 0 };
@@ -331,6 +337,12 @@ function makeAdmin({
     exitSoon: () => {
       calls.exit += 1;
     },
+    entry,
+    installableProvider,
+    runHotUpdateImpl,
+    canSwitch,
+    acquireWriteFence,
+    hotUpdateOptions,
   });
   return { control, configDir, calls, registry };
 }
@@ -518,7 +530,7 @@ function makeAdmin({
   check("resumePrompts 非对象 ⇒ 400 invalid_resume_selection", badPrompt?.status === 400 && badPrompt.code === "invalid_resume_selection", `${badPrompt?.status} ${badPrompt?.code}`);
 }
 
-// ---------- 7) confirm 字面量 / update 门禁 ----------
+// ---------- 7) confirm 字面量 / update 门禁 / 精确版本 ----------
 {
   const { control, calls } = makeAdmin({ env: {} });
   for (const [method, args] of [
@@ -529,27 +541,20 @@ function makeAdmin({
     let err = null;
     try {
       if (method === "restart") await control.scheduleRestart(args);
-      else control.scheduleUpdate(args);
+      else await control.scheduleUpdate(args);
     } catch (e) {
       err = e;
     }
     check(`${method} confirm 不是字面量 ⇒ 400 invalid_confirm`, err?.status === 400 && err.code === "invalid_confirm", `${err?.status} ${err?.code}`);
   }
   check("confirm 校验失败不退出进程", calls.exit === 0);
-  // T5 冻结：默认关（三源未给值）⇒ 403；显式 env=1 / settings=true 才放行。
-  let defaultGate = null;
-  try {
-    control.scheduleUpdate({ confirm: "update" });
-  } catch (err) {
-    defaultGate = err;
-  }
-  check("T5 冻结：update 默认关闭 ⇒ 403 self_update_disabled + hint", defaultGate?.status === 403 && defaultGate.code === "self_update_disabled" && String(defaultGate?.hint).includes("npm i -g"), `${defaultGate?.status} ${defaultGate?.code}`);
-  const allowDefault = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" } }).control.scheduleUpdate({ confirm: "update" });
-  check("显式打开自更新 ⇒ 202", Boolean(allowDefault.updateId) && allowDefault.restart === false, JSON.stringify(allowDefault));
+  // D32：正常部署默认允许主动更新；显式 env=0 / settings=false / 坏配置仍拒绝。
+  const defaultAllowed = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "default-on" });
+  check("D32 默认允许主动更新 ⇒ 202 accepted", Boolean(defaultAllowed.updateId) && defaultAllowed.restart === true && defaultAllowed.deduped === false, JSON.stringify(defaultAllowed));
   const disabledByEnv = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" } });
   let gate = null;
   try {
-    disabledByEnv.control.scheduleUpdate({ confirm: "update" });
+    await disabledByEnv.control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
   } catch (err) {
     gate = err;
   }
@@ -565,13 +570,42 @@ function makeAdmin({
   fs.writeFileSync(path.join(settingsOff.configDir, "settings.json"), JSON.stringify({ allowSelfUpdate: false }));
   let settingsGate = null;
   try {
-    settingsOff.control.scheduleUpdate({ confirm: "update" });
+    await settingsOff.control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
   } catch (err) {
     settingsGate = err;
   }
   check("settings.allowSelfUpdate=false 显式关闭 ⇒ 403", settingsGate?.status === 403 && settingsGate.code === "self_update_disabled", `${settingsGate?.status} ${settingsGate?.code}`);
-  // 自更新命令可被主机覆盖（git 检出 / 自定义部署）：403 的 hint 也要跟着变，
-  // 否则手机端会照着一条在这台机器上根本不生效的 npm 命令做无用功。
+  const corrupt = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" } });
+  fs.writeFileSync(path.join(corrupt.configDir, "settings.json"), "{ bad json");
+  let corruptGate = null;
+  try {
+    await corrupt.control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
+  } catch (err) {
+    corruptGate = err;
+  }
+  const corruptStatus = await corrupt.control.status();
+  check(
+    "坏配置 settings.json ⇒ 403 self_update_disabled + status 讲明配置损坏",
+    corruptGate?.status === 403 && corruptGate.code === "self_update_disabled" && corruptStatus.canUpdate === false && /损坏|非法/.test(corruptStatus.updateDisabledReason ?? ""),
+    `${corruptGate?.status} ${corruptStatus.updateDisabledReason ?? ""}`,
+  );
+  // 主机精确版本核实：未知/检查失败/目标不符一律不提交。
+  const unverified = makeAdmin({ installableProvider: async () => ({ version: null, source: "unknown", checkedAt: null, errorCode: "check_failed" }) });
+  let unverifiedErr = null;
+  try {
+    await unverified.control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
+  } catch (err) {
+    unverifiedErr = err;
+  }
+  check("installable 检查失败/未知 ⇒ 拒绝提交（409 busy，无副作用）", unverifiedErr?.status === 409 && unverifiedErr.code === "busy" && readState(unverified.configDir, STATE_FILES.update) === null, `${unverifiedErr?.status}/${unverifiedErr?.code}`);
+  let mismatchErr = null;
+  try {
+    await control.scheduleUpdate({ confirm: "update", targetVersion: "9.9.9" });
+  } catch (err) {
+    mismatchErr = err;
+  }
+  check("客户端指定未核实版本 ⇒ 409 busy（不能指定任意包/版本）", mismatchErr?.status === 409 && mismatchErr.code === "busy", `${mismatchErr?.status}/${mismatchErr?.code}`);
+  // 自更新命令可被主机覆盖（git 检出 / 自定义部署）：403 的 hint 也要跟着变。
   const gitCmd = "git -C /srv/pi-hub pull --ff-only";
   const gitEnv = { PI_HUB_UPDATE_CMD: gitCmd };
   checkEq("updateCommandOf: 默认 npm 全局装", updateCommandOf({}).label, "npm i -g pi-hub-server@latest");
@@ -585,103 +619,150 @@ function makeAdmin({
   check("selfUpdateHint: 自定义命令的 hint 带原命令", selfUpdateHint(gitEnv).includes(gitCmd) && !selfUpdateHint(gitEnv).includes("npm i -g"), selfUpdateHint(gitEnv));
   let gitGate = null;
   try {
-    makeAdmin({ env: { ...gitEnv, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.scheduleUpdate({ confirm: "update" });
+    await makeAdmin({ env: { ...gitEnv, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
   } catch (err) {
     gitGate = err;
   }
   check("403 hint 跟着更新方式走（git 部署不报 npm）", gitGate?.status === 403 && String(gitGate?.hint).includes(gitCmd), gitGate?.hint ?? "");
 }
 
-// ---------- 8) update 任务（注入 spawn，假子进程收尾） ----------
+// ---------- 7.5) HU-1 更新任务：受理持久化 / 去重 / 单次执行 / 查单 / 失败语义 / 脱敏 ----------
 {
-  const spawned = [];
-  let child = null;
+  const calls = [];
+  let releaseRun;
+  let configDirRef = () => null;
+  const runPromise = new Promise((resolve) => { releaseRun = resolve; });
+  const events = [];
   const { control, configDir } = makeAdmin({
-    env: { PI_HUB_ALLOW_SELF_UPDATE: "1" },
-    spawnImpl: (...args) => {
-      spawned.push(args);
-      child = fakeChild();
-      return child;
+    env: {},
+    runHotUpdateImpl: async (opts) => {
+      calls.push(opts);
+      persistedAtRunner = readState(configDirRef(), STATE_FILES.update);
+      opts.onPhase?.("installing", { phase: "installing", terminal: false, errorCode: null, versions: { target: opts.targetVersion, installed: null, running: HUB_VERSION, webAssetsVersion: null } });
+      const res = await runPromise;
+      opts.onPhase?.(res.phase, res);
+      events.push("runner-done");
+      return res;
     },
   });
-  const result = control.scheduleUpdate({ confirm: "update", restart: true, resume: true });
-  check("202 正文：updateId/restart/logFile", Boolean(result.updateId) && result.restart === true && result.logFile.endsWith("update.log"), JSON.stringify(result));
-  check("后台 npm i -g pi-hub-server@latest（detached，日志进 update.log）", spawned[0]?.[0] === "npm" && JSON.stringify(spawned[0]?.[1]) === JSON.stringify(["i", "-g", "pi-hub-server@latest"]) && spawned[0]?.[2]?.detached === true, JSON.stringify(spawned[0]?.slice(0, 2)));
-  check(
-    "更新子进程注入非交互 env（GIT_TERMINAL_PROMPT=0 / ssh BatchMode=yes）",
-    spawned[0]?.[2]?.env?.GIT_TERMINAL_PROMPT === "0" && /BatchMode=yes/.test(spawned[0]?.[2]?.env?.GIT_SSH_COMMAND ?? ""),
-    JSON.stringify({ GIT_TERMINAL_PROMPT: spawned[0]?.[2]?.env?.GIT_TERMINAL_PROMPT, GIT_SSH_COMMAND: spawned[0]?.[2]?.env?.GIT_SSH_COMMAND }),
-  );
-  check("update.json：running", readState(configDir, STATE_FILES.update)?.state === "running");
-  check("status 里 update.inProgress = true", (await control.status()).update.inProgress === true);
-  let busy = null;
+  configDirRef = () => configDir;
+  let persistedAtRunner = null;
+  const first = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "click-1", initiatorKey: "primary" });
+  const persisted = readState(configDir, STATE_FILES.update);
+  check("受理先落盘：update.json 已写入同一任务且非终态", persisted?.id === first.updateId && persisted.terminal === false && ["accepted", "installing"].includes(persisted.phase), JSON.stringify(persisted));
+  check("受理响应：202 只表示 accepted（updateId/etaMs/restart/deduped）", Boolean(first.updateId) && first.etaMs > 0 && first.restart === true && first.deduped === false, JSON.stringify(first));
+  // 给 runner 一个微任务启动
+  await new Promise((r) => setTimeout(r, 5));
+  check("只启动一次真实 runHotUpdate，并传精确目标/配置/入口", calls.length === 1 && calls[0].targetVersion === "0.94.0" && calls[0].configDir === configDir, JSON.stringify(calls.map((c) => c.targetVersion)));
+  check("副作用开始前已落盘可查（runner 入口读到同一 id 的 accepted 记录）", persistedAtRunner?.id === first.updateId && persistedAtRunner?.phase === "accepted", JSON.stringify(persistedAtRunner));
+  const again = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "click-1", initiatorKey: "primary" });
+  check("重复点击（同发起者/同键/同载荷）⇒ 返回原单 deduped:true，不二次执行", again.updateId === first.updateId && again.deduped === true && calls.length === 1, JSON.stringify(again));
+  let conflictPayload = null;
   try {
-    control.scheduleUpdate({ confirm: "update" });
+    await control.scheduleUpdate({ confirm: "update", restart: false, targetVersion: "0.94.0", clientRequestId: "click-1", initiatorKey: "primary" });
   } catch (err) {
-    busy = err;
+    conflictPayload = err;
   }
-  check("update 进行中再请求 ⇒ 409 busy", busy?.status === 409 && busy.code === "busy");
-  fs.appendFileSync(path.join(configDir, STATE_FILES.updateLog), "added 1 package in 4s\n");
-  child.emit("close", 0, null);
-  // 收尾是异步的（成功且 restart:true 时要 await 重启判定），等 restartId 落盘
-  for (let i = 0; i < 100; i += 1) {
-    const row = readState(configDir, STATE_FILES.update);
-    if (row?.state !== "running" && (row?.restartId || row?.restartError)) break;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  check("同键不同载荷 ⇒ 409 busy", conflictPayload?.status === 409 && conflictPayload.code === "busy" && calls.length === 1, `${conflictPayload?.status}/${conflictPayload?.code}`);
+  let conflictInflight = null;
+  try {
+    await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "click-2", initiatorKey: "primary" });
+  } catch (err) {
+    conflictInflight = err;
   }
-  const done = control.updateState(result.updateId);
-  check("npm 成功 ⇒ state=ok + exitCode=0 + logTail", done.state === "ok" && done.exitCode === 0 && String(done.logTail).includes("added 1 package"), JSON.stringify(done).slice(0, 300));
-  check("restart:true 且成功 ⇒ 走同一条重启路径（update.json 带 restartId）", Boolean(done.restartId) && readState(configDir, STATE_FILES.restart)?.id === done.restartId, JSON.stringify(done).slice(0, 200));
-}
-{
-  const children = [];
-  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => { const c = fakeChild(); children.push(c); return c; } });
-  const result = control.scheduleUpdate({ confirm: "update" });
-  children[0].emit("close", 7, null);
-  for (let i = 0; i < 50 && readState(configDir, STATE_FILES.update)?.state === "running"; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  const failed = control.updateState(result.updateId);
-  check("npm 非 0 ⇒ state=failed + exitCode", failed.state === "failed" && failed.exitCode === 7 && readState(configDir, STATE_FILES.update).state === "failed");
-  check("没选 restart 就不重启（restart.json 不存在）", readState(configDir, STATE_FILES.restart) === null);
-}
-// 主机自定义更新命令（git 检出部署）：spawn 的是 sh -c <cmd>，状态里给的也是同一条。
-{
-  const gitCmd = "git -C /srv/pi-hub pull --ff-only";
-  const spawned = [];
-  const children = [];
-  const { control, configDir } = makeAdmin({
-    env: { PI_HUB_UPDATE_CMD: gitCmd, PI_HUB_ALLOW_SELF_UPDATE: "1" },
-    spawnImpl: (...args) => { spawned.push(args); const c = fakeChild(); children.push(c); return c; },
+  check("另一在途安装在跑 ⇒ 409 busy（不二次执行）", conflictInflight?.status === 409 && conflictInflight.code === "busy" && calls.length === 1, `${conflictInflight?.status}/${conflictInflight?.code}`);
+  const running = control.updateState(first.updateId, { principalKey: "primary" });
+  check("查单不调用安装器；运行中 phase=installing terminal=false", calls.length === 1 && running.phase === "installing" && running.terminal === false && running.id === first.updateId, JSON.stringify(running));
+  releaseRun({
+    ok: true, updateId: first.updateId, phase: "succeeded", terminal: true, errorCode: null,
+    versions: { target: "0.94.0", installed: "0.94.0", running: "0.94.0", webAssetsVersion: "wb-0.94.0" },
+    rollback: { attempted: false, restoredVersion: null, reasonCode: null }, restartId: first.updateId,
   });
-  const status = await control.status();
-  check("status.canUpdate=true（显式打开自更新）", status.canUpdate === true, String(status.canUpdate));
-  check("status.updateMethod 给客户端看真命令", status.updateMethod === gitCmd && status.updateHint === null, `${status.updateMethod} / ${status.updateHint}`);
-  const result = control.scheduleUpdate({ confirm: "update" });
-  checkEq("自定义命令 ⇒ /bin/sh -c <cmd>", spawned[0]?.slice(0, 2), ["/bin/sh", ["-c", gitCmd]]);
-  check("update.json.command 与 status.updateMethod 一致", readState(configDir, STATE_FILES.update)?.command === gitCmd);
-  check("202 正文带 logFile", result.logFile.endsWith("update.log"), String(result.logFile));
-  children[0].emit("close", 0, null);
-  for (let i = 0; i < 50 && readState(configDir, STATE_FILES.update)?.state === "running"; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 80; i += 1) {
+    const row = readState(configDir, STATE_FILES.update);
+    if (row?.terminal === true) break;
+    await new Promise((r) => setTimeout(r, 5));
   }
-  check("自定义命令成功 ⇒ state=ok", control.updateState(result.updateId).state === "ok");
+  const done = control.updateState(first.updateId, { principalKey: "primary" });
+  check(
+    "核实成功：phase/terminal/versions/restartId 齐备",
+    done.phase === "succeeded" && done.terminal === true && done.errorCode === null && done.versions?.running === "0.94.0" && done.versions?.webAssetsVersion === "wb-0.94.0" && done.restartId === first.updateId,
+    JSON.stringify(done),
+  );
+  const text = JSON.stringify(done);
+  check("任务状态不暴露命令/日志/主机路径/秘密", !/npm i -g|logTail|update\.log|command|\/tmp\/pi-hub/.test(text), text);
+  const statusSame = await control.status({ principalKey: "primary" });
+  check("同发起者 status.update.last 含 id/clientRequestId 线索", statusSame.update.last?.id === first.updateId && statusSame.update.last?.clientRequestId === "click-1", JSON.stringify(statusSame.update.last));
+  const statusOther = await control.status({ principalKey: "device:other" });
+  check("另一身份 status.update.last=null（不借他人成功）", statusOther.update.last === null, JSON.stringify(statusOther.update.last));
+  let otherState = null;
+  try {
+    control.updateState(first.updateId, { principalKey: "device:other" });
+  } catch (err) {
+    otherState = err;
+  }
+  check("另一身份按 ID 查单 ⇒ 404 unknown_update_id", otherState?.status === 404 && otherState.code === "unknown_update_id", `${otherState?.status}/${otherState?.code}`);
+  // 丢 202 找回：同请求重试同键仍回原单（已完成也不二次执行）
+  const retryAfterDone = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "click-1", initiatorKey: "primary" });
+  check("完成后重放同键仍返回原单（单次执行）", retryAfterDone.updateId === first.updateId && retryAfterDone.deduped === true && calls.length === 1, JSON.stringify(retryAfterDone));
 }
-// scheduleUpdate 的 resume 未显式传时跟随开关（T5 冻结默认 false；显式开关开才 true）；显式 false 仍 false。
-{
-  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => fakeChild() });
-  control.scheduleUpdate({ confirm: "update", restart: true });
-  check("scheduleUpdate 未传 resume ⇒ 跟随开关（T5 默认 false）", readState(configDir, STATE_FILES.update)?.resume === false, JSON.stringify(readState(configDir, STATE_FILES.update)));
+
+function persistentAccepted(record, id) {
+  return record?.id === id && record.phase === "accepted" && record.terminal === false && record.state === "accepted";
 }
+
+// 失败语义：安装/切换/回退/版本不符都不得误报成功；进程切换后 journal 收单。
 {
-  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1", PI_HUB_RESUME_AFTER_RESTART: "1" }, spawnImpl: () => fakeChild() });
-  control.scheduleUpdate({ confirm: "update", restart: true });
-  check("scheduleUpdate 未传 resume + 显式开关开 ⇒ true", readState(configDir, STATE_FILES.update)?.resume === true, JSON.stringify(readState(configDir, STATE_FILES.update)));
-}
-{
-  const { control, configDir } = makeAdmin({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, spawnImpl: () => fakeChild() });
-  control.scheduleUpdate({ confirm: "update", restart: true, resume: false });
-  check("scheduleUpdate 显式 resume:false 仍 false", readState(configDir, STATE_FILES.update)?.resume === false, JSON.stringify(readState(configDir, STATE_FILES.update)));
+  const cases = [
+    ["version_mismatch", { phase: "failed", terminal: true, errorCode: "version_mismatch", versions: { target: "0.94.0", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "wb-old" }, rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "version_mismatch" } }],
+    ["rolled_back", { phase: "rolled_back", terminal: true, errorCode: "switch_failed", versions: { target: "0.94.0", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "wb-old" }, rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } }],
+    ["rollback_failed", { phase: "failed", terminal: true, errorCode: "rollback_failed", versions: { target: "0.94.0", installed: "0.94.0", running: null, webAssetsVersion: null }, rollback: { attempted: true, restoredVersion: null, reasonCode: "rollback_failed" } }],
+    ["busy", { phase: "installed", terminal: false, errorCode: "busy", versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: "wb-new" }, rollback: { attempted: false, restoredVersion: null, reasonCode: null } }],
+  ];
+  for (const [name, result] of cases) {
+    const { control } = makeAdmin({ runHotUpdateImpl: async () => ({ ok: result.phase === "succeeded", updateId: "x", ...result }) });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0" });
+    for (let i = 0; i < 80; i += 1) {
+      if (control.updateState(res.updateId).phase === result.phase) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const got = control.updateState(res.updateId);
+    check(
+      `失败/延后语义 ${name}：不报成功（phase=${result.phase} terminal=${result.terminal} errorCode=${result.errorCode}）`,
+      got.phase === result.phase && got.terminal === result.terminal && got.errorCode === result.errorCode && got.rollback.restoredVersion === (result.rollback.restoredVersion ?? null),
+      JSON.stringify(got),
+    );
+  }
+  // 进程切换后单实例交棒返回 switching，旧进程不写终态；新进程按 journal 核实收单。
+  {
+    const { control, configDir } = makeAdmin({ runHotUpdateImpl: async (opts) => { opts.onPhase?.("switching", { phase: "switching", terminal: false, errorCode: null, mode: "reexec", restartId: "u-handoff", versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: null } }); return { ok: false, updateId: opts.updateId, phase: "switching", terminal: false, errorCode: null, mode: "reexec", restartId: "u-handoff", versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: null } }; } });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "handoff-1", initiatorKey: "primary" });
+    for (let i = 0; i < 80; i += 1) {
+      if (control.updateState(res.updateId, { principalKey: "primary" }).phase === "switching") break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const mid = control.updateState(res.updateId, { principalKey: "primary" });
+    check("交棒返回 switching 非终态（旧进程不写终态）", mid.phase === "switching" && mid.terminal === false && mid.errorCode === null, JSON.stringify(mid));
+    const journalFile = path.join(configDir, "hotupdate", `journal-${res.updateId}.json`);
+    fs.mkdirSync(path.dirname(journalFile), { recursive: true });
+    fs.writeFileSync(journalFile, JSON.stringify({ updateId: res.updateId, phase: "succeeded", terminal: true, errorCode: null, versions: { target: "0.94.0", installed: "0.94.0", running: "0.94.0", webAssetsVersion: "wb-0.94.0" }, rollback: { attempted: false, restoredVersion: null, reasonCode: null }, restartId: res.updateId, mode: "reexec", at: new Date().toISOString() }) + "\n");
+    const { control: newControl } = makeAdmin({ dir: configDir });
+    const final = newControl.updateState(res.updateId, { principalKey: "primary" });
+    check("进程更换后按 ID 读 journal 收单：journal succeeded 才终态成功", final.phase === "succeeded" && final.terminal === true && final.versions?.running === "0.94.0", JSON.stringify(final));
+  }
+  // journal 只到 switching 时保持非终态 busy，不假报成功
+  {
+    const { control, configDir } = makeAdmin({ runHotUpdateImpl: async () => ({ ok: false, phase: "switching", terminal: false, errorCode: "busy", drain: { drained: false, deferred: true }, versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: "wb-0.94.0" } }) });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0" });
+    for (let i = 0; i < 80; i += 1) {
+      const s = control.updateState(res.updateId);
+      if (s.phase === "switching") break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const got = control.updateState(res.updateId);
+    check("排空未清退（switching+busy）非终态，新连接命中目标也不报成功", got.phase === "switching" && got.terminal === false && got.errorCode === "busy", JSON.stringify(got));
+    void configDir;
+  }
 }
 
 // ---------- 9) markReady：重启后认领 + 恢复（off 不 spawn / on 只 open） ----------
@@ -841,7 +922,7 @@ function makeAdmin({
   for (const key of ["ok", "version", "startedAt", "pid", "mode", "canRestart", "canUpdate", "updateDisabledReason", "resumeAfterRestart", "restart", "update", "interrupted", "liveSessions"]) {
     check(`status.${key} 存在`, Object.hasOwn(status, key), Object.keys(status).join(","));
   }
-  check("status.canRestart=true，T5 冻结：默认 canUpdate=false（自更新默认关）", status.canRestart === true && status.canUpdate === false && /自更新已被关闭/.test(status.updateDisabledReason ?? ""), `${status.canUpdate} / ${status.updateDisabledReason}`);
+  check("status.canRestart=true，D32 默认 canUpdate=true（显式关闭才 false）", status.canRestart === true && status.canUpdate === true && status.updateDisabledReason === null, `${status.canUpdate} / ${status.updateDisabledReason}`);
   check("status.resumeAfterRestart 默认 false（T5 冻结）", status.resumeAfterRestart === false, String(status.resumeAfterRestart));
   check("status.restart/update 都是 {inProgress,last}", status.restart.inProgress === false && status.update.inProgress === false && status.restart.last === null);
   check("status.liveSessions 有 id/title/streaming", status.liveSessions.length === 2 && status.liveSessions[0].streaming === true && status.liveSessions[0].id === "s-live-1");
@@ -860,13 +941,21 @@ function makeAdmin({
 async function liveServerTests() {
   const spawnCalls = [];
   const triggers = { exit: 0 };
+  let installableVersion = "0.94.0";
+  let installableError = null;
+  const updateCalls = [];
   const hub = createHubServer({
     fetchJson: async () => ({ tag_name: "v0.0.0" }),
     admin: {
-      // 显式 env={}：本机可能带着 systemd 的 INVOCATION_ID（图形会话/服务里跑测试），
-      // 那样重启模式会判成 systemd 并真的去 systemctl 动 unit —— 测试必须钉死成 reexec。
-      // PI_HUB_ALLOW_SELF_UPDATE=0：e2e 这一段验「显式关闭 ⇒ 403」（默认开启在单测段验）。
-      env: { PI_HUB_ALLOW_SELF_UPDATE: "0" },
+      env: { PI_HUB_NO_SYSTEMD: "1" },
+      installableProvider: async () => installableError
+        ? { version: null, source: "unknown", checkedAt: null, errorCode: installableError }
+        : { version: installableVersion, source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null },
+      runHotUpdateImpl: async (opts) => {
+        updateCalls.push(opts);
+        opts.onPhase?.("switching", { phase: "switching", terminal: false, errorCode: null, mode: "reexec", restartId: opts.updateId, versions: { target: opts.targetVersion, installed: opts.targetVersion, running: HUB_VERSION, webAssetsVersion: "wb-new" } });
+        return { ok: true, updateId: opts.updateId, phase: "succeeded", terminal: true, errorCode: null, mode: "reexec", restartId: opts.updateId, versions: { target: opts.targetVersion, installed: opts.targetVersion, running: opts.targetVersion, webAssetsVersion: "wb-new" }, rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      },
       exit: () => {
         triggers.exit += 1;
       },
@@ -891,7 +980,7 @@ async function liveServerTests() {
 
     const status = await call("GET", "/v1/admin/status");
     check("GET /v1/admin/status（主令牌）⇒ 200 + ok", status.status === 200 && status.body.ok === true && status.body.version === HUB_VERSION, `${status.status}`);
-    check("status 反映显式关闭：canUpdate=false", status.body.canUpdate === false, String(status.body.canUpdate));
+    check("D32 默认允许主动更新：status.canUpdate=true + updateDisabledReason=null", status.body.canUpdate === true && status.body.updateDisabledReason === null, `${status.body.canUpdate}/${status.body.updateDisabledReason}`);
 
     const anon = await call("GET", "/v1/admin/status", { headers: {} });
     check("无凭据 ⇒ 401", anon.status === 401);
@@ -901,8 +990,35 @@ async function liveServerTests() {
     const noConfirm = await call("POST", "/v1/admin/restart", { body: {} });
     check("POST /v1/admin/restart 缺 confirm ⇒ 400 invalid_confirm", noConfirm.status === 400 && noConfirm.body.error?.code === "invalid_confirm", JSON.stringify(noConfirm.body));
 
-    const gate = await call("POST", "/v1/admin/update", { body: { confirm: "update" } });
-    check("POST /v1/admin/update 显式关闭 ⇒ 403 + code + hint", gate.status === 403 && gate.body.error?.code === "self_update_disabled" && String(gate.body.error?.hint).includes("npm i -g pi-hub-server@latest"), JSON.stringify(gate.body));
+    let gate = await call("POST", "/v1/admin/update", { body: { confirm: "update", targetVersion: "9.9.9" } });
+    check("POST /v1/admin/update 目标与主机核实版本不符 ⇒ 409 不提交", gate.status === 409 && gate.body.error?.code === "busy", JSON.stringify(gate.body));
+    installableError = "check_failed";
+    const gate2 = await call("POST", "/v1/admin/update", { body: { confirm: "update", targetVersion: "0.94.0" } });
+    check("installable 检查失败 ⇒ 409 不提交", gate2.status === 409 && gate2.body.error?.code === "busy", JSON.stringify(gate2.body));
+    installableError = null;
+    const okUpdate = await call("POST", "/v1/admin/update", { body: { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "live-1" } });
+    check("POST /v1/admin/update（operator+核实版本）⇒ 202 accepted + deduped:false", okUpdate.status === 202 && typeof okUpdate.body.updateId === "string" && okUpdate.body.deduped === false, JSON.stringify(okUpdate.body));
+    for (let i = 0; i < 80; i++) {
+      const st = await call("GET", `/v1/admin/update/${okUpdate.body.updateId}`);
+      if (st.body?.terminal === true) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const queried = await call("GET", `/v1/admin/update/${okUpdate.body.updateId}`);
+    check("GET /v1/admin/update/:id（同 operator 主令牌）⇒ 终态 succeeded + 冻结字段", queried.status === 200 && queried.body?.phase === "succeeded" && queried.body?.terminal === true && queried.body?.versions?.running === "0.94.0" && !/npm i -g|logTail|update\.log|command/.test(JSON.stringify(queried.body)), JSON.stringify(queried.body));
+    const updateStatus = await call("GET", "/v1/admin/status");
+    check("operator status.update.last 含本次 id/clientRequestId 找回线索", updateStatus.body?.update?.last?.id === okUpdate.body.updateId && updateStatus.body?.update?.last?.clientRequestId === "live-1", JSON.stringify(updateStatus.body?.update));
+    // 显式禁用仍须尊重
+    const offHub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), admin: { env: { PI_HUB_ALLOW_SELF_UPDATE: "0", PI_HUB_NO_SYSTEMD: "1" }, installableProvider: async () => ({ version: "0.94.0", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null }) } });
+    const offAddr = await offHub.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const res = await fetch(`http://127.0.0.1:${offAddr.port}/v1/admin/update`, { method: "POST", headers: { authorization: `Bearer ${offHub.token}`, "content-type": "application/json" }, body: JSON.stringify({ confirm: "update", restart: true, targetVersion: "0.94.0" }) });
+      const json = await res.json();
+      const st = await fetch(`http://127.0.0.1:${offAddr.port}/v1/admin/status`, { headers: { authorization: `Bearer ${offHub.token}` } });
+      const stj = await st.json();
+      check("显式禁用主机 ⇒ 403 self_update_disabled + hint + status.canUpdate=false", res.status === 403 && json.error?.code === "self_update_disabled" && String(json.error?.hint).includes("npm i -g") && stj.canUpdate === false, `${res.status}/${json.error?.code}`);
+    } finally {
+      await offHub.close().catch(() => {});
+    }
 
     const settings = await call("POST", "/v1/admin/settings", { body: { resumeAfterRestart: true } });
     check("POST /v1/admin/settings ⇒ 200 + 回显，并持久化", settings.status === 200 && settings.body.resumeAfterRestart === true && readAdminSettings(tmp).resumeAfterRestart === true, JSON.stringify(settings.body));
@@ -1112,8 +1228,213 @@ async function opsPanelTests() {
   }
 }
 
+async function hu1IdentityAndFenceTests() {
+  const { createHash } = await import("node:crypto");
+  const { createWriteFenceController } = await import("../src/update-fence.mjs");
+  const opsFile = path.join(tmp, "ops-auth.json");
+  const fetchJson = async (url) => {
+    if (String(url).includes("registry.npmjs.org")) return { version: "0.95.0" };
+    if (String(url).includes("pi-hub-android")) return { tag_name: "v9.9.9" };
+    return { tag_name: "v0.93.0" };
+  };
+  let runCount = 0;
+  const hub = createHubServer({
+    fetchJson,
+    admin: {
+      env: { PI_HUB_NO_SYSTEMD: "1" },
+      installableProvider: async () => ({ version: "0.95.0", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null }),
+      runHotUpdateImpl: async (opts) => {
+        runCount += 1;
+        return {
+          ok: true, updateId: opts.updateId, phase: "succeeded", terminal: true, errorCode: null,
+          mode: "reexec", restartId: opts.updateId,
+          versions: { target: "0.95.0", installed: "0.95.0", running: "0.95.0", webAssetsVersion: "wb-0.95.0" },
+          rollback: { attempted: false, restoredVersion: null, reasonCode: null },
+        };
+      },
+      exit: () => {},
+      spawnImpl: () => fakeChild(),
+    },
+  });
+  const address = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${address.port}`;
+  const bearer = { authorization: `Bearer ${hub.token}`, "content-type": "application/json" };
+  const call = async (method, apiPath, { headers = bearer, body } = {}) => {
+    const res = await fetch(base + apiPath, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
+  };
+  const waitTerminal = async (id, headers) => {
+    for (let i = 0; i < 100; i += 1) {
+      const r = await call("GET", `/v1/admin/update/${id}`, { headers });
+      if (r.body?.terminal === true) return r;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return call("GET", `/v1/admin/update/${id}`, { headers });
+  };
+  try {
+    // GET /v1/update installable（npm registry 确认；公告 latest 仍来自 github）
+    const upd = await call("GET", "/v1/update");
+    check(
+      "GET /v1/update 增 server.installable（精确版本/npm-registry/ISO/errorCode=null），公告 latest 仍是 github",
+      upd.status === 200 && upd.body?.server?.latest === "0.93.0" && upd.body?.server?.installable?.version === "0.95.0" && upd.body?.server?.installable?.source === "npm-registry" && Number.isFinite(Date.parse(upd.body?.server?.installable?.checkedAt)) && upd.body?.server?.installable?.errorCode === null,
+      JSON.stringify(upd.body?.server ?? null),
+    );
+    const badHub = createHubServer({
+      fetchJson: async () => { throw new Error("offline"); },
+      admin: { env: { PI_HUB_NO_SYSTEMD: "1" }, runHotUpdateImpl: async () => ({ ok: false, phase: "failed", terminal: true, errorCode: "install_failed" }) },
+    });
+    const badAddr = await badHub.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const r = await fetch(`http://127.0.0.1:${badAddr.port}/v1/update`, { headers: { authorization: `Bearer ${badHub.token}` } });
+      const b = await r.json();
+      check(
+        "GET /v1/update 检查失败 ⇒ installable.version=null + errorCode 非空（不误报已最新/可提交）",
+        r.status === 200 && b.server?.installable?.version === null && b.server?.installable?.errorCode === "check_failed" && b.server?.latest === null,
+        JSON.stringify(b.server?.installable ?? null),
+      );
+    } finally {
+      await badHub.close().catch(() => {});
+    }
+
+    // 配对两个设备：各自 Web 登录为 operator；同一设备重登可继续查原单，另一设备看不到线索/详情
+    const tokenA = (await import("node:crypto")).randomBytes(32).toString("base64url");
+    const tokenB = (await import("node:crypto")).randomBytes(32).toString("base64url");
+    const mkDevice = async (name, token) => {
+      const code = await call("POST", "/v1/pair/code", { body: {} });
+      const claimed = await call("POST", "/v1/pair/claim", { headers: { "content-type": "application/json" }, body: { code: code.body.code, name, platform: "android", token } });
+      return claimed.body.deviceId;
+    };
+    await mkDevice("HU1-A", tokenA);
+    await mkDevice("HU1-B", tokenB);
+    const loginDevice = async (token) => {
+      const res = await call("POST", "/v1/web/login", { headers: { "content-type": "application/json" }, body: { token } });
+      const setCookie = (res.headers.getSetCookie?.()[0] ?? res.headers.get("set-cookie") ?? "").split(";")[0];
+      const csrf = (await call("GET", "/v1/web/csrf", { headers: { cookie: setCookie } })).body?.csrf;
+      return { cookie: setCookie, csrf, headers: { cookie: setCookie, "x-pi-csrf": csrf, "content-type": "application/json" } };
+    };
+    const a1 = await loginDevice(tokenA);
+    const b1 = await loginDevice(tokenB);
+    const sessionA = await call("GET", "/v1/web/session", { headers: { cookie: a1.cookie } });
+    check("GET /v1/web/session 返回非秘密 sessionId（不作为凭证）", sessionA.status === 200 && typeof sessionA.body?.sessionId === "string" && sessionA.body.sessionId.length > 0, JSON.stringify(sessionA.body));
+    // 缺 CSRF 的 cookie 写拒绝
+    const noCsrf = await call("POST", "/v1/admin/update", { headers: { cookie: a1.cookie, "content-type": "application/json" }, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "a-no-csrf" } });
+    check("operator cookie 缺 CSRF 写更新 ⇒ 403 csrf", noCsrf.status === 403 && noCsrf.body?.error?.code === "csrf", `${noCsrf.status}/${noCsrf.body?.error?.code}`);
+    const submitted = await call("POST", "/v1/admin/update", { headers: a1.headers, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "dev-a-1" } });
+    check("配对设备 Web 登录（operator+CSRF）可发起更新 ⇒ 202 deduped:false", submitted.status === 202 && submitted.body?.deduped === false && typeof submitted.body?.updateId === "string", JSON.stringify(submitted.body));
+    const doneA = await waitTerminal(submitted.body.updateId, { cookie: a1.cookie });
+    check("同一配对身份可查结果（phase/terminal/versions）", doneA.status === 200 && doneA.body?.phase === "succeeded" && doneA.body?.terminal === true && doneA.body?.versions?.running === "0.95.0", JSON.stringify(doneA.body));
+    const leaked = JSON.stringify(doneA.body);
+    check("查单响应不含命令/原始日志/主机路径/秘密", !doneA.body?.error && !/npm i -g|logTail|update\.log|command|\/tmp\/pi-hub/.test(leaked) && !leaked.includes(hub.token), leaked);
+    // 同键重放（丢 202 找回）不二次执行
+    const replay = await call("POST", "/v1/admin/update", { headers: a1.headers, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "dev-a-1" } });
+    check("丢 202 后同键同载荷重试 ⇒ 返回原单 deduped:true 且只执行一次", replay.status === 202 && replay.body?.updateId === submitted.body.updateId && replay.body?.deduped === true && runCount === 1, JSON.stringify({ replay: replay.body, runCount }));
+    const aStatus = await call("GET", "/v1/admin/status", { headers: { cookie: a1.cookie } });
+    check("同发起者 status.update.last 可按 clientRequestId 找回原 id", aStatus.body?.update?.last?.id === submitted.body.updateId && aStatus.body?.update?.last?.clientRequestId === "dev-a-1", JSON.stringify(aStatus.body?.update));
+    // 另一设备身份：不能查单/不能借 update.last 线索
+    const cross = await call("GET", `/v1/admin/update/${submitted.body.updateId}`, { headers: { cookie: b1.cookie } });
+    const bStatus = await call("GET", "/v1/admin/status", { headers: { cookie: b1.cookie } });
+    check("另一 operator 身份查单 ⇒ 404，status.update.last=null（不借他人成功）", cross.status === 404 && cross.body?.error?.code === "unknown_update_id" && bStatus.body?.update?.last === null, `${cross.status}/${JSON.stringify(bStatus.body?.update)}`);
+    // 同设备重登（新 Cookie）仍恢复原授权查单
+    const a2 = await loginDevice(tokenA);
+    const reloginA = await call("GET", `/v1/admin/update/${submitted.body.updateId}`, { headers: { cookie: a2.cookie } });
+    check("同设备重登新 cookie 仍可查原单（principal 稳定，不靠 IP/Cookie 值）", reloginA.status === 200 && reloginA.body?.id === submitted.body.updateId, `${reloginA.status}`);
+
+    // OTP 登录发起 + 重新 OTP 登录查单
+    const mkOtp = async () => {
+      const created = await call("POST", "/v1/web/otp", { body: {} });
+      const redeem = await fetch(base + "/v1/web/otp/redeem", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: created.body.code }) });
+      const cookie = (redeem.headers.getSetCookie?.()[0] ?? redeem.headers.get("set-cookie") ?? "").split(";")[0];
+      const csrf = (await call("GET", "/v1/web/csrf", { headers: { cookie } })).body?.csrf;
+      return { cookie, headers: { cookie, "x-pi-csrf": csrf, "content-type": "application/json" } };
+    };
+    const otp1 = await mkOtp();
+    const otpSubmit = await call("POST", "/v1/admin/update", { headers: otp1.headers, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "otp-1" } });
+    check("OTP 登录 operator 可发起更新 ⇒ 202", otpSubmit.status === 202 && typeof otpSubmit.body?.updateId === "string", JSON.stringify(otpSubmit.body));
+    await waitTerminal(otpSubmit.body.updateId, { cookie: otp1.cookie });
+    const otp2 = await mkOtp();
+    const otpQuery = await call("GET", `/v1/admin/update/${otpSubmit.body.updateId}`, { headers: { cookie: otp2.cookie } });
+    check("重新 OTP 登录（新会话/新 Cookie）仍可查原单", otpQuery.status === 200 && otpQuery.body?.id === otpSubmit.body.updateId && otpQuery.body?.terminal === true, `${otpQuery.status}/${JSON.stringify(otpQuery.body)}`);
+
+    // 只读 viewer（远端普通登录 cookie）与撤销后的越权反例
+    const primaryLogin = await call("POST", "/v1/web/login", { headers: { "content-type": "application/json" }, body: { token: hub.token } });
+    const viewerCookie = (primaryLogin.headers.getSetCookie?.()[0] ?? primaryLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const viewerCsrf = (await call("GET", "/v1/web/csrf", { headers: { cookie: viewerCookie } })).body?.csrf;
+    const remoteHeaders = { cookie: viewerCookie, "x-pi-csrf": viewerCsrf, "x-forwarded-for": "203.0.113.9", "content-type": "application/json" };
+    const viewerWrite = await call("POST", "/v1/admin/update", { headers: remoteHeaders, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "viewer-1" } });
+    const viewerQuery = await call("GET", `/v1/admin/update/${submitted.body.updateId}`, { headers: remoteHeaders });
+    check("远端 viewer cookie：写更新 403 operator_required、查单也 403（不整体放开管理路由）", viewerWrite.status === 403 && viewerWrite.body?.error?.code === "operator_required" && viewerQuery.status === 403 && viewerQuery.body?.error?.code === "operator_required", `${viewerWrite.status}/${viewerQuery.status}/${viewerQuery.body?.error?.code}`);
+    // 主机只读开关打开：viewer 可读脱敏 status 但 update.last 无线索、查单仍 403
+    const opsBackup = fs.existsSync(opsFile) ? fs.readFileSync(opsFile, "utf8") : null;
+    const opsCur = opsBackup ? JSON.parse(opsBackup) : { version: 1, readOnlyAdmin: false, clients: {} };
+    fs.writeFileSync(opsFile, JSON.stringify({ ...opsCur, readOnlyAdmin: true }));
+    try {
+      const viewerStatus = await call("GET", "/v1/admin/status", { headers: { cookie: viewerCookie, "x-forwarded-for": "203.0.113.9" } });
+      check("readOnlyAdmin=true：viewer 可读脱敏 status 但 update.last=null（不泄露发起者线索）", viewerStatus.status === 200 && viewerStatus.body?.canOperate === false && viewerStatus.body?.update?.last === null, `${viewerStatus.status}/${JSON.stringify(viewerStatus.body?.update)}`);
+    } finally {
+      if (opsBackup === null) { try { fs.unlinkSync(opsFile); } catch {} } else fs.writeFileSync(opsFile, opsBackup);
+    }
+    // 撤销 ops clientKey：原 OTP cookie 立即失去写/查单权限
+    const otpCookieValue = otp1.cookie.split("=").slice(1).join("=");
+    const otpClientKey = createHash("sha256").update(otpCookieValue).digest("hex");
+    const existingOps = opsBackup ? JSON.parse(opsBackup) : { version: 1, readOnlyAdmin: false, clients: {} };
+    fs.writeFileSync(opsFile, JSON.stringify({
+      ...existingOps,
+      clients: { ...(existingOps.clients ?? {}), [otpClientKey]: { authorizedAt: new Date().toISOString(), revokedAt: new Date().toISOString() } },
+    }));
+    try {
+      const revokedWrite = await call("POST", "/v1/admin/update", { headers: otp1.headers, body: { confirm: "update", restart: true, targetVersion: "0.95.0", clientRequestId: "revoked-1" } });
+      const revokedQuery = await call("GET", `/v1/admin/update/${otpSubmit.body.updateId}`, { headers: { cookie: otp1.cookie } });
+      check("撤销 clientKey 后：写更新 403 operator_required、查单 403（每次现读撤销态）", revokedWrite.status === 403 && revokedWrite.body?.error?.code === "operator_required" && revokedQuery.status === 403, `${revokedWrite.status}/${revokedQuery.status}`);
+    } finally {
+      if (opsBackup === null) { try { fs.unlinkSync(opsFile); } catch {} } else fs.writeFileSync(opsFile, opsBackup);
+    }
+
+    // 写入口栅栏：acquire 后新会话写 409 busy，读接口不受影响；release 后恢复
+    const acquired = await hub.updateFence.acquireWriteFence({ updateId: "fence-http", mode: "reexec", targetVersion: "0.95.0" });
+    const blockedWrite = await call("POST", "/v1/sessions", { headers: bearer, body: {} });
+    const readOk = await call("GET", "/v1/health");
+    check("更新栅栏持有时新会话写 ⇒ 409 busy（读接口仍 200）", acquired.ok === true && blockedWrite.status === 409 && blockedWrite.body?.error?.code === "busy" && readOk.status === 200, `${blockedWrite.status}/${readOk.status}`);
+    await acquired.release({ activeColour: null, drain: { drained: true, deferred: false } });
+    const afterRelease = await call("POST", "/v1/sessions", { headers: bearer, body: {} });
+    check("栅栏 release 后写入不再被 busy 拦", afterRelease.status !== 409 && afterRelease.body?.error?.code !== "busy", `${afterRelease.status}/${afterRelease.body?.error?.code}`);
+  } finally {
+    try { fs.unlinkSync(opsFile); } catch {}
+    await hub.close().catch(() => {});
+  }
+
+  // 蓝绿栅栏：跨进程按实际 ACTIVE 停旧色；release 不无条件开放；未知 ACTIVE 抛错保持停写
+  {
+    const dir = fs.mkdtempSync(path.join(tmp, "fence-bg-"));
+    const bgDir = path.join(dir, "bluegreen");
+    fs.mkdirSync(bgDir, { recursive: true });
+    const activeFile = path.join(bgDir, "ACTIVE");
+    fs.writeFileSync(activeFile, "green\n");
+    const blue = createWriteFenceController({ configDir: dir, env: { PI_HUB_BG_DIR: bgDir, PI_HUB_COLOUR: "blue", PI_HUB_BLUE_PORT: "6770", PI_HUB_GREEN_PORT: "6771" } });
+    const green = createWriteFenceController({ configDir: dir, env: { PI_HUB_BG_DIR: bgDir, PI_HUB_COLOUR: "green", PI_HUB_BLUE_PORT: "6770", PI_HUB_GREEN_PORT: "6771" } });
+    const f = await blue.acquireWriteFence({ updateId: "bg-1", mode: "bluegreen", targetVersion: "0.95.0" });
+    check("蓝绿 acquire：两色都停写", f.ok === true && blue.assertWriteAllowed().ok === false && green.assertWriteAllowed().ok === false);
+    await f.release({ activeColour: "green", drain: { drained: false, deferred: true } });
+    check("蓝绿 release（drain 未清退）：按 ACTIVE=green 保持旧色 blue 停写、新色 green 可写", blue.assertWriteAllowed().ok === false && green.assertWriteAllowed().ok === true);
+    fs.writeFileSync(activeFile, "blue\n");
+    check("蓝绿按实际 ACTIVE 变化：ACTIVE=blue 时旧 green 也停写", blue.assertWriteAllowed().ok === true && green.assertWriteAllowed().ok === false);
+    const dir2 = fs.mkdtempSync(path.join(tmp, "fence-bg2-"));
+    const bg2 = path.join(dir2, "bluegreen");
+    fs.mkdirSync(bg2, { recursive: true });
+    const c2 = createWriteFenceController({ configDir: dir2, env: { PI_HUB_BG_DIR: bg2, PI_HUB_COLOUR: "blue", PI_HUB_BLUE_PORT: "6770", PI_HUB_GREEN_PORT: "6771" } });
+    const f2 = await c2.acquireWriteFence({ updateId: "bg-2", mode: "bluegreen", targetVersion: "0.95.0" });
+    let unknownErr = null;
+    try {
+      await f2.release({ activeColour: null, drain: { drained: false, deferred: true } });
+    } catch (err) {
+      unknownErr = err;
+    }
+    check("蓝绿 ACTIVE 未知时 release 抛错且保持停写（不开放写）", unknownErr instanceof Error && c2.assertWriteAllowed().ok === false && c2.readFence()?.blockedAll === true, String(unknownErr?.message ?? ""));
+  }
+}
+
 try {
   await liveServerTests();
+  await hu1IdentityAndFenceTests();
   await opsPanelTests();
   await resumeContinueNegativeControl();
 } catch (err) {

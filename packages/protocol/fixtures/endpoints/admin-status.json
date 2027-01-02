@@ -24,7 +24,15 @@
     },
     "update": {
       "inProgress": false,
-      "last": null
+      "last": {
+        "id": "u-1",
+        "state": "succeeded",
+        "at": "2026-12-17T08:30:00.000Z",
+        "clientRequestId": "web-update-1",
+        "phase": "succeeded",
+        "terminal": true,
+        "errorCode": null
+      }
     },
     "interrupted": [
       {

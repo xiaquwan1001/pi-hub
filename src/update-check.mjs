@@ -12,7 +12,7 @@ import path from "node:path";
 import https from "node:https";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { notesForVersion, parseChangelog, releaseNotesFromBody } from "./changelog.mjs";
+import { normalizeVersion, notesForVersion, parseChangelog, releaseNotesFromBody } from "./changelog.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -21,6 +21,7 @@ export const HUB_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, "..", "pac
 
 const CHANGELOG_FILE = path.join(HERE, "..", "CHANGELOG.md");
 
+export const NPM_INSTALLABLE_URL = "https://registry.npmjs.org/pi-hub-server/latest";
 export const HUB_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub/releases/latest";
 export const ANDROID_RELEASES_URL = "https://github.com/xiaquwan1001/pi-hub-android/releases/latest";
 const HUB_API_URL = "https://api.github.com/repos/xiaquwan1001/pi-hub/releases/latest";
@@ -224,6 +225,35 @@ export class UpdateChecker {
     this.changelogText = typeof changelogText === "string" ? changelogText : null;
     /** {at, serverLatest, androidLatest, serverBody, androidBody, error} */
     this.cache = null;
+    /** 可安装版本（npm registry）短缓存：成功用 TTL，失败短冷却，避免测试/断网反复打网络。 */
+    this.installableCache = null;
+  }
+
+  /**
+   * 主机核实的精确可安装版本：只信 npm registry 的 `version`（自定义更新命令仍用同一版本源，
+   * 由主机用 PI_HUB_TARGET_VERSION 钉死目标）。失败/无版本返回 null version + errorCode，
+   * 不把过期缓存当确认结果。
+   */
+  async installable({ commandKind = "npm", env = process.env, now = this.now(), ttlMs = this.ttlMs } = {}) {
+    const kind = commandKind === "custom" ? "custom-command" : "npm-registry";
+    const cached = this.installableCache;
+    if (cached && cached.kind === kind) {
+      const age = now - cached.at;
+      const fresh = cached.errorCode ? age < Math.min(ttlMs, 10_000) : age >= 0 && age < ttlMs;
+      if (fresh) return { ...cached.value };
+    }
+    let value;
+    try {
+      const data = await this.fetchJson(NPM_INSTALLABLE_URL, { kind: "npm-registry", env });
+      const version = normalizeVersion(data?.version);
+      if (!version) throw new Error(`npm registry 响应没有合法 version（${String(data?.version ?? "").slice(0, 40)}）`);
+      value = { version, source: kind, checkedAt: new Date(now).toISOString(), errorCode: null };
+    } catch {
+      value = { version: null, source: "unknown", checkedAt: new Date(now).toISOString(), errorCode: "check_failed" };
+    }
+    // 只缓存成功确认结果；检查失败不缓存，避免一次抖动在 TTL 内伪装成持续不可用。
+    if (!value.errorCode) this.installableCache = { at: now, kind, errorCode: null, value };
+    return { ...value };
   }
 
   /** 解析后的本机 CHANGELOG 段（注入了 changelogText 就当「本机文件」用）。 */

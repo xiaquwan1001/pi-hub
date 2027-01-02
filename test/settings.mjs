@@ -180,7 +180,7 @@ check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE ===
   const dir = tmpDir();
   check("默认没有自定义命令", resolveUpdateCommand({ env: {}, configDir: dir }).source === "default" && resolveUpdateCommand({ env: {}, configDir: dir }).value === null);
   const allowDefault = resolveAllowSelfUpdate({ env: {}, configDir: dir });
-  check("三源都未给值时自更新默认关（maintenance-slim-r2 T5 冻结）", allowDefault.value === false && allowDefault.source === "default", JSON.stringify(allowDefault));
+  check("三源都未给值时 D32 默认允许主动更新", allowDefault.value === true && allowDefault.source === "default", JSON.stringify(allowDefault));
   check("env 提供自定义命令时来源 env", resolveUpdateCommand({ env: { PI_HUB_UPDATE_CMD: "git -C /r pull" }, configDir: dir }).value === "git -C /r pull");
   check("env 打开自更新时来源 env", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, configDir: dir }).value === true);
   check("env=0 显式关闭自更新", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "0" }, configDir: dir }).value === false);
@@ -196,6 +196,10 @@ check("范围常量自洽（0=不限）", MIN_MAX_LIVE === 0 && MAX_MAX_LIVE ===
   const bad = readSettings(dir);
   check("extraSessionDirs 只留合法项（~ 已展开）", bad.extraSessionDirs.length === 1 && bad.extraSessionDirs[0] === path.join(os.homedir(), "y"), JSON.stringify(bad.extraSessionDirs));
   check("updateCommand/allowSelfUpdate 坏类型 → null + warnings", bad.updateCommand === null && bad.allowSelfUpdate === null && bad.warnings.length === 3, JSON.stringify(bad.warnings));
+  check("坏 allowSelfUpdate 类型/坏配置 ⇒ 自更新拒绝而非回落默认开", resolveAllowSelfUpdate({ env: {}, configDir: dir }).value === false);
+  const corruptDir = tmpDir();
+  fs.writeFileSync(settingsFile(corruptDir), "{ bad json");
+  check("settings.json 不是合法 JSON ⇒ 自更新拒绝且标 corrupt", resolveAllowSelfUpdate({ env: { PI_HUB_ALLOW_SELF_UPDATE: "1" }, configDir: corruptDir }).value === false);
 }
 
 // 9) r9 真读：运行中的隔离实例，写 settings.json 加目录后**不重启**就能看到（缺陷回归样本）
