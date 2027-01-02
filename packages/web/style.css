@@ -6855,6 +6855,537 @@ html.pihub-shell .welcome-cwd-chip {
   white-space: nowrap;
 }
 
+/* ---------- 移动端紧凑 R2：薄壳消息/抽屉/输入条按手机横向空间收紧（仅 html.pihub-shell） ----------
+   针对用户 2027-01-02 反馈：抽屉首屏被大行高与重复入口占满、消息提醒/气泡过大、
+   过程块与系统提示留白过多、顶栏图标过宽挤压标题。全部只作用在薄壳作用域，
+   浏览器直连与桌面布局零变化。只在必要时覆盖，不改旧几何门锚点。 */
+html.pihub-shell .messages {
+  padding: 40px 12px 24px;
+  gap: 8px;
+  -webkit-overflow-scrolling: touch;
+}
+html.pihub-shell .bubble {
+  padding: 8px 12px;
+  border-radius: 16px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+html.pihub-shell .msg.user .bubble {
+  max-width: 86%;
+}
+html.pihub-shell .md {
+  font-size: 15px;
+  line-height: 1.55;
+}
+html.pihub-shell .md p,
+html.pihub-shell .md ul,
+html.pihub-shell .md ol,
+html.pihub-shell .md blockquote,
+html.pihub-shell .md pre,
+html.pihub-shell .md .table-wrap {
+  margin: 0 0 6px;
+}
+html.pihub-shell .md h1,
+html.pihub-shell .md h2,
+html.pihub-shell .md h3,
+html.pihub-shell .md h4 {
+  margin: 9px 0 4px;
+}
+html.pihub-shell .md h1 { font-size: 17px; }
+html.pihub-shell .md h2 { font-size: 16px; }
+html.pihub-shell .md h3 { font-size: 15px; }
+html.pihub-shell .md pre {
+  padding: 8px;
+  border-radius: 8px;
+}
+html.pihub-shell .md pre code {
+  font-size: 12px;
+  line-height: 1.45;
+}
+/* 系统通知卡：收紧成单行提示条，展开区也按窄屏字号 */
+html.pihub-shell .sys-tag {
+  border-radius: 10px;
+  font-size: 12px;
+}
+html.pihub-shell .sys-tag > summary {
+  gap: 6px;
+  padding: 7px 10px;
+}
+html.pihub-shell .sys-tag-head,
+html.pihub-shell .sys-tag-tag,
+html.pihub-shell .sys-tag-more {
+  font-size: 12px;
+}
+html.pihub-shell .sys-tag-body {
+  padding: 0 10px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+/* 过程组/工具卡：去双层虚线框，压紧组头与正文，避免一条工具输出占满屏幕 */
+html.pihub-shell .process-group {
+  border: none;
+  border-radius: 10px;
+  background: var(--surface-variant);
+  font-size: 12px;
+}
+html.pihub-shell .process-group > summary {
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+html.pihub-shell .process-group-body {
+  gap: 4px;
+  padding: 0 6px 6px;
+}
+html.pihub-shell .thinking-block,
+html.pihub-shell .tool-card {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+html.pihub-shell .thinking-block > summary,
+html.pihub-shell .tool-card > summary {
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+html.pihub-shell .process-group-body > .thinking-block > .thinking-body,
+html.pihub-shell .process-group-body > .tool-card > .tool-body {
+  border-top: 1px solid var(--line);
+  border-bottom: none;
+}
+html.pihub-shell .thinking-body {
+  padding: 0 8px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 36vh;
+}
+html.pihub-shell .tool-body {
+  padding: 6px 8px;
+  max-height: 36vh;
+}
+html.pihub-shell .tool-body pre {
+  font-size: 11px;
+  line-height: 1.45;
+}
+html.pihub-shell .meta,
+html.pihub-shell .turn-usage {
+  font-size: 10.5px;
+  gap: 6px;
+}
+html.pihub-shell .msg-termination {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+html.pihub-shell .turn-actions {
+  gap: 2px;
+  margin-top: 3px;
+}
+html.pihub-shell .turn-actions button,
+html.pihub-shell .msg-tools button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 4px;
+}
+html.pihub-shell .turn-actions button svg,
+html.pihub-shell .msg-tools button svg {
+  width: 16px;
+  height: 16px;
+}
+/* 轻量提醒 toast：改贴底全宽 snackbar，不再因长文案变成遮住半屏的深色圆球 */
+@keyframes shell-toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+html.pihub-shell .toast {
+  left: 12px;
+  right: 12px;
+  bottom: calc(84px + var(--safe-bottom));
+  transform: none;
+  width: auto;
+  max-width: none;
+  max-height: 34dvh;
+  overflow-y: auto;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #22293a;
+  color: #e6e9ef;
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  animation: shell-toast-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+/* 顶栏：收紧左右留白与图标宽度，标题/副行不再被四颗图标挤成两三个字 */
+html.pihub-shell .topbar {
+  padding: calc(2px + var(--safe-top)) 2px 2px 46px;
+  min-height: calc(48px + var(--safe-top));
+}
+html.pihub-shell .drawer-toggle {
+  top: calc(5px + var(--safe-top));
+  left: 4px;
+  width: 38px;
+  height: 38px;
+  font-size: 19px;
+}
+html.pihub-shell .topbar .title {
+  font-size: 15px;
+}
+html.pihub-shell .topbar .sub {
+  font-size: 9.5px;
+}
+/* 旧端顶栏副行只留面包屑/状态；模型身份在输入条＋面板里，不在标题下占一行噪声 */
+html.pihub-shell .topbar .session-model-meta {
+  display: none;
+}
+html.pihub-shell .topbar #btn-menu,
+html.pihub-shell .topbar #btn-new,
+html.pihub-shell .topbar .auto-read-btn,
+html.pihub-shell .topbar #session-actions .act {
+  width: 34px;
+  height: 34px;
+  min-width: 0;
+  padding: 0;
+  font-size: 18px;
+}
+html.pihub-shell .topbar #session-actions .act svg {
+  width: 18px;
+  height: 18px;
+}
+html.pihub-shell .topbar .auto-read-btn svg {
+  width: 18px;
+  height: 18px;
+}
+/* 输入条：压紧内边距/控件尺寸，保证单行占位不被挤到换行；仍保留 16px 级别字号可读性 */
+html.pihub-shell .composer {
+  padding: 6px 8px calc(6px + var(--safe-bottom));
+}
+html.pihub-shell .composer-row {
+  gap: 2px;
+  padding: 3px 4px 3px 2px;
+  border-radius: 22px;
+}
+html.pihub-shell .composer-row textarea {
+  min-height: 34px;
+  padding: 7px 2px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+html.pihub-shell .composer-row textarea::placeholder {
+  font-size: 14px;
+}
+html.pihub-shell #btn-send-mode,
+html.pihub-shell .composer-plus,
+html.pihub-shell .composer-send-cell,
+html.pihub-shell .composer-send-cell .btn {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border-radius: 16px;
+}
+html.pihub-shell .composer-send-cell {
+  gap: 2px;
+}
+/* 抽屉：手机占满宽度，列表行收紧为旧端密度；面板自身禁选字（输入框除外） */
+html.pihub-shell .drawer {
+  width: min(100vw, 380px);
+  border-right: none;
+  background: var(--bg);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+html.pihub-shell .drawer input,
+html.pihub-shell .drawer textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+html.pihub-shell .drawer-top {
+  min-height: 42px;
+  padding: calc(8px + var(--safe-top)) 46px 2px 14px;
+  gap: 7px;
+}
+html.pihub-shell .drawer-logo {
+  width: 26px;
+  height: 26px;
+  font-size: 15px;
+}
+html.pihub-shell .drawer-head {
+  position: static;
+  padding: 0;
+}
+html.pihub-shell .drawer-head .global-settings-btn {
+  top: calc(4px + var(--safe-top));
+  right: 4px;
+  width: 36px;
+  height: 36px;
+}
+/* 搜索：默认只留「搜索」快捷行（旧端口径），点开后再显示紧凑搜索框；再次失焦空值收起 */
+html.pihub-shell .drawer-head .search-box {
+  display: none;
+}
+html.pihub-shell .drawer.drawer-search-open .drawer-head {
+  padding: 2px 10px 6px;
+}
+html.pihub-shell .drawer.drawer-search-open .drawer-head .search-box,
+html.pihub-shell .drawer-head:focus-within .search-box {
+  display: flex;
+}
+html.pihub-shell .drawer-head .search-box {
+  position: relative;
+  min-height: 36px;
+  padding: 0 4px 0 26px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+html.pihub-shell .drawer-head .search-box::before {
+  content: "⌕";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-dim);
+  font-size: 16px;
+  line-height: 1;
+  pointer-events: none;
+}
+html.pihub-shell .drawer-head .search-box input {
+  height: 34px;
+  padding: 0 50px 0 0;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+}
+html.pihub-shell .drawer-head .search-advanced-btn {
+  right: 4px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+html.pihub-shell .drawer-head .search-clear {
+  right: 44px;
+  width: 24px;
+  height: 24px;
+  font-size: 15px;
+}
+html.pihub-shell .drawer-head .search-box.has-clear input {
+  padding-right: 70px;
+}
+html.pihub-shell .drawer-quick-actions {
+  padding: 0 8px 2px;
+}
+html.pihub-shell .drawer-quick-row {
+  min-height: 38px;
+  gap: 10px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+html.pihub-shell .drawer-quick-row::before {
+  width: 18px;
+  font-size: 16px;
+}
+html.pihub-shell .global-settings {
+  padding: 2px 10px 4px;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+html.pihub-shell .workspace-sort-row {
+  gap: 2px;
+  min-height: 28px;
+}
+html.pihub-shell .drawer-workspace-label,
+html.pihub-shell .workspace-sort-row .live-slot {
+  font-size: 11px;
+}
+html.pihub-shell .workspace-sort-row .drawer-mark-read,
+html.pihub-shell .workspace-sort-row .sort-btn,
+html.pihub-shell .workspace-sort-row .drawer-refresh {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 14px;
+}
+html.pihub-shell .workspace-sort-row .drawer-mark-read:hover,
+html.pihub-shell .workspace-sort-row .sort-btn:hover,
+html.pihub-shell .workspace-sort-row .drawer-refresh:hover {
+  background: var(--bg-raise);
+  color: var(--fg);
+}
+html.pihub-shell .group-tabs {
+  padding: 5px 10px 2px;
+  gap: 6px;
+}
+html.pihub-shell .group-tab {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+html.pihub-shell .session-list {
+  padding: 0 6px 8px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+/* 工作区头：单一网格行（名称/状态/折叠箭头）＋ 路径副行，活跃转圈不再被挤到第三行 */
+html.pihub-shell .group-title {
+  align-items: flex-start;
+  gap: 0;
+  padding: 8px 0 2px;
+}
+html.pihub-shell .group-title .group-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-areas:
+    "name count live chevron"
+    "path path path path";
+  align-items: center;
+  column-gap: 4px;
+  row-gap: 1px;
+  flex-wrap: nowrap;
+}
+html.pihub-shell .group-title .group-toggle::before {
+  content: "▸";
+  grid-area: chevron;
+  order: unset;
+  justify-self: center;
+  font-size: 10px;
+  line-height: 1;
+}
+html.pihub-shell .group-title .group-toggle .cwd {
+  grid-area: name;
+  order: unset;
+  max-width: none;
+  display: block;
+  position: relative;
+  padding-left: 31px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 24px;
+  font-size: 14px;
+  font-weight: 500;
+}
+html.pihub-shell .group-title .group-toggle .cwd::before {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+html.pihub-shell .group-title .group-toggle .cwd-path {
+  grid-area: path;
+  order: unset;
+  flex: none;
+  margin-left: 31px;
+  max-width: calc(100% - 31px);
+  font-size: 10px;
+  opacity: 0.7;
+}
+html.pihub-shell .group-title .group-toggle .count {
+  grid-area: count;
+  order: unset;
+}
+html.pihub-shell .group-title .group-toggle .group-live {
+  grid-area: live;
+  order: unset;
+  width: 12px;
+  height: 12px;
+}
+html.pihub-shell .group-title .group-new,
+html.pihub-shell .group-title .group-more {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+/* 会话行：旧端密度（14px 标题 + 10.5px 副行，6px 竖内边距），隐藏常显复制键、菜单仍可长按 */
+html.pihub-shell .session-item {
+  padding: 6px 8px;
+  gap: 2px;
+  border-radius: 8px;
+}
+html.pihub-shell .session-item .session-body {
+  gap: 1px;
+}
+html.pihub-shell .session-item .name {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+html.pihub-shell .session-item.unread .name {
+  font-weight: 600;
+}
+html.pihub-shell .session-item .line {
+  gap: 4px;
+}
+html.pihub-shell .session-item .line .preview {
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+html.pihub-shell .session-item .line .badge {
+  font-size: 9.5px;
+  padding: 0 4px;
+}
+html.pihub-shell .session-item .session-copy {
+  display: none;
+}
+html.pihub-shell .session-item .session-more {
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+html.pihub-shell .session-item .pin-mark {
+  margin-top: 2px;
+}
+/* 抽屉拖拽中禁用入场/退场 CSS 动画（内联 transform 跟手）；关闭规则在后以免被压住 */
+html.pihub-shell .drawer.drawer-dragging,
+html.pihub-shell .drawer.drawer-dragged {
+  animation: none;
+}
+html.pihub-shell .session-item,
+html.pihub-shell .group-tab,
+html.pihub-shell .group-title .group-new,
+html.pihub-shell .group-title .group-more {
+  transition: background-color 140ms cubic-bezier(0.2, 0.7, 0.2, 1),
+    color 140ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+html.pihub-shell .session-item:active {
+  background: var(--bg-raise);
+}
+@media (prefers-reduced-motion: reduce) {
+  html.pihub-shell .toast {
+    animation: none !important;
+  }
+  html.pihub-shell .session-item,
+  html.pihub-shell .group-tab,
+  html.pihub-shell .group-title .group-new,
+  html.pihub-shell .group-title .group-more {
+    transition: none !important;
+  }
+}
+
 /* ---------- 移动端视觉 R1-D：薄壳轻量过渡动画（仅 html.pihub-shell；浏览器/桌面不变） ----------
    节奏统一 140–220ms + cubic-bezier(0.2, 0.7, 0.2, 1)；只动 transform/opacity 等合成属性，
    不改布局尺寸/滚动锚定；关闭动画的 JS 兜底在 dialogs.js#closeDrawer（animationend + 超时收敛）。 */

@@ -8,14 +8,14 @@ import { $, state, store } from "./state.js";
 import { AUTO_READ_STORE_KEY, encodeAutoReadPref, shouldAutoRead } from "./model-speech.js";
 import { openUsageStats } from "./timeline.js";
 import { openSettings, toggleAgentPanel } from "./panels.js";
-import { closeAnchoredMenu, closeDrawer } from "./dialogs.js";
+import { closeAnchoredMenu, closeDrawer, openDrawer, showDrawer } from "./dialogs.js";
 import { onLocaleChange, t } from "./i18n.js";
 import { applyShellLocaleOverrides } from "./shell-locale.js";
 import { closeAnchoredPopup, currentAnchoredPopup } from "./anchored-popup.js";
 import { hasOpenModal } from "./modal-focus.js";
 import { cancelSessionSelection, cancelTurnSelection } from "./selection.js";
 import { closeChildSession } from "./subagent.js";
-import { composerPanelMaxHeight, isWideScreen, viewportBottomInset } from "./platform-viewport.js";
+import { composerPanelMaxHeight, isWideScreen, prefersReducedMotion, viewportBottomInset } from "./platform-viewport.js";
 import { SHELL_BACK_HANDLED, shellBindBack, shellMobileActive } from "./platform-shell.js";
 export { shellMobileActive };
 
@@ -86,6 +86,222 @@ export function drawerTopBarVisible(state, { searchActive = false, selecting = f
   return !state?.collapsed || Boolean(searchActive) || Boolean(selecting);
 }
 
+
+// ---------- 薄壳抽屉手势（对齐旧端 ModalNavigationDrawer gesturesEnabled=true） ----------
+/** 判定锁轴所需的最小位移（px）：小于它视为点击/抖动，不抢滚动与长按。 */
+export const SHELL_SWIPE_START_PX = 8;
+/** 松手即提交开/关的比例阈值（按抽屉宽度）。 */
+export const SHELL_SWIPE_COMMIT_RATIO = 0.32;
+/** 快速轻扫的速度阈值（px/ms，约 350px/s）：配最小进度 0.08 防止误触。 */
+export const SHELL_SWIPE_VELOCITY = 0.35;
+
+/** 锁轴判据（纯函数）：只接受与当前抽屉状态相反方向的水平拖动，纵向留给列表滚动。 */
+export function shellSwipeAxis({ dx = 0, dy = 0, startedOpen = false } = {}) {
+  const x = Number(dx) || 0;
+  const y = Number(dy) || 0;
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  if (Math.max(ax, ay) < SHELL_SWIPE_START_PX) return "";
+  if (ay >= ax) return "";
+  if (startedOpen ? x >= 0 : x <= 0) return "";
+  return "x";
+}
+
+/** 位移 → 抽屉平移量与遮罩进度（纯函数）：关闭时从 -width 随右拖回到 0，打开时从 0 随左拖到 -width。 */
+export function shellSwipeTransform({ dx = 0, width = 0, startedOpen = false } = {}) {
+  const w = Math.max(1, Number(width) || 0);
+  const d = Number(dx) || 0;
+  const offset = startedOpen
+    ? Math.min(0, Math.max(-w, d))
+    : Math.min(0, Math.max(-w, -w + d));
+  const progress = Math.min(1, Math.max(0, (offset + w) / w));
+  return { offset, progress };
+}
+
+/** 松手提交判据（纯函数）：拖过 32% 宽度或快速轻扫即开/关，否则回弹。 */
+export function shellSwipeCommit({ dx = 0, width = 0, elapsedMs = 0 } = {}) {
+  const dist = Math.abs(Number(dx) || 0);
+  const w = Math.max(1, Number(width) || 0);
+  const progress = Math.min(1, Math.max(0, dist / w));
+  const elapsed = Math.max(1, Number(elapsedMs) || 0);
+  const velocity = dist / elapsed;
+  return {
+    progress,
+    commit: progress >= SHELL_SWIPE_COMMIT_RATIO || (velocity >= SHELL_SWIPE_VELOCITY && progress >= 0.08),
+  };
+}
+
+/** 抽屉跟手开合：右拖打开、左拖关闭；松手按阈值/速度提交，否则 180ms 回弹。仅薄壳窄屏生效。 */
+function bindShellDrawerSwipe() {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  const drawer = $("drawer");
+  const scrim = $("scrim");
+  if (!drawer || !scrim) return;
+  let gesture = null;
+  const clock = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+  const isOpen = () => !drawer.hidden && !drawer.classList?.contains?.("drawer-closing");
+  const drawerWidth = () => {
+    const width = Number(drawer.getBoundingClientRect?.()?.width);
+    if (Number.isFinite(width) && width > 0) return width;
+    const winWidth = typeof window !== "undefined" ? Number(window.innerWidth) : 0;
+    return Number.isFinite(winWidth) && winWidth > 0 ? winWidth : 360;
+  };
+  const ignored = (target, startedOpen) => {
+    if (!target || typeof target.closest !== "function") return true;
+    if (target.closest("input, textarea, select, [contenteditable], .group-tabs, .modal, .menu, .ctx-menu")) return true;
+    if (target.closest("#drawer") || target.closest(".drawer") || target.closest("#scrim")) return false;
+    if (startedOpen) return false;
+    return Boolean(target.closest("button, a, label, .composer-row, #slash, .composer-panel-items, .attach-preview, .image-viewer"));
+  };
+  const clearInline = () => {
+    if (drawer.style) {
+      drawer.style.removeProperty?.("transition");
+      drawer.style.removeProperty?.("transform");
+    }
+    if (scrim.style) {
+      scrim.style.removeProperty?.("transition");
+      scrim.style.removeProperty?.("opacity");
+    }
+  };
+  const settleOpen = () => {
+    clearInline();
+    openDrawer();
+  };
+  const settleClosed = () => {
+    clearInline();
+    drawer.hidden = true;
+    scrim.hidden = true;
+    closeDrawer();
+  };
+  const snapBackOpen = () => {
+    clearInline();
+  };
+  const animateTo = (targetOffset, targetProgress, startedOpen, commit) => {
+    const duration = prefersReducedMotion() ? 0 : 180;
+    if (!duration) {
+      if (commit) {
+        if (startedOpen) settleClosed();
+        else settleOpen();
+      } else if (startedOpen) {
+        snapBackOpen();
+      } else {
+        settleClosed();
+      }
+      return;
+    }
+    if (drawer.style) drawer.style.transition = `transform ${duration}ms cubic-bezier(0.2, 0.7, 0.2, 1)`;
+    if (scrim.style) {
+      scrim.style.transition = `opacity ${duration}ms cubic-bezier(0.2, 0.7, 0.2, 1)`;
+      scrim.style.opacity = String(targetProgress);
+    }
+    drawer.getBoundingClientRect?.();
+    if (drawer.style) drawer.style.transform = `translateX(${targetOffset}px)`;
+    let settled = false;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      drawer.removeEventListener?.("transitionend", onEnd);
+      if (commit) {
+        if (startedOpen) settleClosed();
+        else settleOpen();
+      } else if (startedOpen) {
+        snapBackOpen();
+      } else {
+        settleClosed();
+      }
+    };
+    const onEnd = (event) => {
+      if (event?.target && event.target !== drawer) return;
+      finish();
+    };
+    drawer.addEventListener?.("transitionend", onEnd);
+    timer = setTimeout(finish, duration + 40);
+  };
+
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (gesture) return;
+      if (!shellMobileActive() || isWideScreen()) return;
+      if (event?.button === 1 || event?.button === 2) return;
+      if (hasOpenModal() || currentAnchoredPopup()) return;
+      const panel = $("composer-panel-toggle");
+      if (panel?.checked) return;
+      if (typeof event?.clientX !== "number" || typeof event?.clientY !== "number") return;
+      const startedOpen = isOpen();
+      if (ignored(event.target, startedOpen)) return;
+      // 已关闭时只在主界面区域起手；抽屉关闭时主界面就是 body 下可见内容，交给目标过滤即可。
+      gesture = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        startedAt: clock(),
+        width: drawerWidth(),
+        startedOpen,
+        locked: false,
+      };
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!gesture) return;
+      if (event?.pointerId !== undefined && gesture.pointerId !== undefined && event.pointerId !== gesture.pointerId) return;
+      if (typeof event?.clientX !== "number" || typeof event?.clientY !== "number") return;
+      gesture.lastX = event.clientX;
+      gesture.lastY = event.clientY;
+      const dx = gesture.lastX - gesture.startX;
+      const dy = gesture.lastY - gesture.startY;
+      if (!gesture.locked) {
+        const axis = shellSwipeAxis({ dx, dy, startedOpen: gesture.startedOpen });
+        if (!axis) {
+          if (Math.abs(dy) > SHELL_SWIPE_START_PX && Math.abs(dy) >= Math.abs(dx)) gesture = null;
+          return;
+        }
+        gesture.locked = true;
+        if (!gesture.startedOpen) showDrawer();
+        drawer.classList?.add?.("drawer-dragging");
+        if (drawer.style) drawer.style.transition = "none";
+        if (scrim.style) scrim.style.transition = "none";
+      }
+      if (!gesture) return;
+      const view = shellSwipeTransform({ dx, width: gesture.width, startedOpen: gesture.startedOpen });
+      if (drawer.style) drawer.style.transform = `translateX(${view.offset}px)`;
+      if (scrim.style) scrim.style.opacity = String(view.progress);
+      event.preventDefault?.();
+    },
+    { passive: false },
+  );
+
+  const endGesture = (event, cancelled) => {
+    const active = gesture;
+    gesture = null;
+    if (!active || !active.locked) return;
+    if (event?.pointerId !== undefined && active.pointerId !== undefined && event.pointerId !== active.pointerId) return;
+    if (cancelled) {
+      if (active.startedOpen) animateTo(0, 1, true, false);
+      else animateTo(-active.width, 0, false, false);
+      return;
+    }
+    const dx = active.lastX - active.startX;
+    const verdict = shellSwipeCommit({ dx, width: active.width, elapsedMs: clock() - active.startedAt });
+    if (verdict.commit) {
+      if (active.startedOpen) animateTo(-active.width, 0, true, true);
+      else animateTo(0, 1, false, true);
+      return;
+    }
+    if (active.startedOpen) animateTo(0, 1, true, false);
+    else animateTo(-active.width, 0, false, false);
+  };
+  document.addEventListener("pointerup", (event) => endGesture(event, false), { passive: true });
+  document.addEventListener("pointercancel", (event) => endGesture(event, true), { passive: true });
+}
 
 /** 同步薄壳视口几何：键盘压缩可视视口时抬升 #app 底部，并给 ＋ 面板写入可用最大高度 CSS 变量。 */
 export function syncShellViewport() {
@@ -253,20 +469,26 @@ export function bindShellMobile() {
     let state = { collapsed: false, level: 0, anchor: 0 };
     const searchInput = $("session-search");
     const selectionBar = $("session-selection-bar");
-    const forceVisible = () => {
+    const searchState = () => {
       const search = searchInput?.value ?? "";
       const searching = Boolean(String(search).trim());
       const searchFocused = Boolean(searchInput && typeof document !== "undefined" && document.activeElement === searchInput);
+      return { searching, searchFocused };
+    };
+    const forceVisible = () => {
+      const { searching, searchFocused } = searchState();
       const selecting = Boolean(selectionBar && !selectionBar.hidden);
       return searching || searchFocused || selecting;
     };
     const refreshDrawer = () => {
       const forced = forceVisible();
+      const { searching, searchFocused } = searchState();
       const collapsed = Boolean(state.collapsed) && !forced;
       const level = forced ? 0 : Math.min(2, Math.max(0, Math.trunc(Number(state.level) || 0)));
       drawer.classList.toggle("drawer-top-collapsed", collapsed);
       drawer.classList.toggle("drawer-header-level-1", !forced && level >= 1);
       drawer.classList.toggle("drawer-header-level-2", !forced && level >= 2);
+      drawer.classList?.toggle?.("drawer-search-open", Boolean(searching || searchFocused));
     };
     list.addEventListener(
       "scroll",
@@ -290,4 +512,5 @@ export function bindShellMobile() {
     }
     refreshDrawer();
   }
+  bindShellDrawerSwipe();
 }

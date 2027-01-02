@@ -218,6 +218,7 @@ case "$MODE" in
     run_step "web-sidebar-resize" 120 node "$HUB/test/web-sidebar-resize.mjs"
     run_step "web-drawer-collapse" 120 node "$HUB/test/web-drawer-collapse.mjs"
     run_step "web-motion" 120 node "$HUB/test/web-motion.mjs"
+    run_step "web-mobile-compact" 120 node "$HUB/test/web-mobile-compact.mjs"
     run_step "web-shell-bridge" 120 node "$HUB/test/web-shell-bridge.mjs"
     # A7（platform-intent-r1 / PLAN-IMPL2）：server 侧平台 API 白名单隔离 —— src/**/*.mjs 剥注释后命中
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件

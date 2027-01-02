@@ -573,14 +573,27 @@ function cancelDrawerCloseMotion(drawer = $("drawer"), scrim = $("scrim")) {
 /** 立即收敛到关闭态（不依赖动画事件）。 */
 function finishDrawerClose(drawer = $("drawer"), scrim = $("scrim")) {
   cancelDrawerCloseMotion(drawer, scrim);
-  if (drawer) drawer.hidden = true;
+  if (drawer) {
+    drawer.classList?.remove?.("drawer-dragging", "drawer-dragged");
+    drawer.hidden = true;
+  }
   if (scrim) scrim.hidden = true;
 }
 
 /** 只让抽屉可见（数据已经在 state 里），不重新拉列表。 */
+/** 手势拖拽残留只在从未显示/关闭中重开时清；已显示时（拖拽提交）清类会重播入场动画。 */
+function resetDrawerGesture(drawer) {
+  if (drawer.hidden !== true && !drawer.classList?.contains?.("drawer-closing")) return;
+  drawer.classList?.remove?.("drawer-dragging", "drawer-dragged");
+  drawer.style?.removeProperty?.("transition");
+  drawer.style?.removeProperty?.("transform");
+}
+
 export function showDrawer() {
   cancelDrawerCloseMotion();
-  $("drawer").hidden = false;
+  const drawer = $("drawer");
+  resetDrawerGesture(drawer);
+  drawer.hidden = false;
   $("scrim").hidden = false;
   if (!isWideScreen()) $("btn-drawer")?.setAttribute("aria-expanded", "true");
 }

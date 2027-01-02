@@ -13,6 +13,8 @@ export function pickWorkspace(opener, onPick) {
 export function focusDrawerSearch() {
   const input = $("session-search");
   $("drawer").classList.remove("drawer-header-level-2");
+  // 薄壳默认只显示「搜索」快捷行，聚焦前先展开薄壳专用搜索框（浏览器布局常显，类无副作用）。
+  $("drawer").classList?.add?.("drawer-search-open");
   input.focus(); // focus 由 shell-mobile 接管展开；失焦后按原滚动位置恢复。
   input.scrollIntoView?.({ block: "nearest" });
   input.select?.();
