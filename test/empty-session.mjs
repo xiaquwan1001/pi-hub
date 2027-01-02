@@ -54,7 +54,7 @@ for (const d of [SESSIONS, process.env.PI_HUB_CONFIG_DIR, process.env.PI_HUB_UPL
 
 const SRC_DIR = process.env.PI_HUB_EMPTY_SESSION_SRC ? path.resolve(process.env.PI_HUB_EMPTY_SESSION_SRC) : path.join(REPO, "src");
 const { listSessions, readFilePreview } = await import(pathToFileURL(path.join(SRC_DIR, "sessions-index.mjs")).href);
-const { snapshotLiveSessions, planResume } = await import(pathToFileURL(path.join(SRC_DIR, "admin.mjs")).href);
+const { snapshotLiveSessions, planResume, RESTART_RESUME_PROMPT } = await import(pathToFileURL(path.join(SRC_DIR, "admin.mjs")).href);
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -74,7 +74,7 @@ const sessionRec = (id, cwd = "/w") => ({ type: "session", id, cwd, timestamp: T
 const userMsg = (id, text) => ({ type: "message", id, timestamp: TS, message: { role: "user", content: [{ type: "text", text }] } });
 
 // 1) 只有系统通知（重启续接）的会话仍算空会话
-const notice = "【pi:restart:resume】hub 重启/更新打断了上一轮执行，请检查盘上最新进度并继续。";
+const notice = RESTART_RESUME_PROMPT;
 const notifyFile = writeFile("notify.jsonl", [sessionRec("s-notify"), userMsg("u1", notice)]);
 // 2) 后续提问只改变空会话状态，不改变标题。
 const mixedFile = writeFile("notify-then-real.jsonl", [

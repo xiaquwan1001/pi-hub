@@ -554,7 +554,7 @@ export function resumeSkipReason(err) {
 
 /** 默认续接提示。客户端根据前缀识别系统通知。 */
 export const RESTART_RESUME_PROMPT =
-  "【pi:restart:resume】Hub 重启或更新后已重建会话。请根据最新进度继续未完成的工作，重新派发因中断而未完成的子代理任务。";
+  "【pi:restart:resume】Hub 重启或更新后已重建会话。子代理任务可能已中断。如原任务尚未完成，可从当前进度继续。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
 function withTimeout(promise, ms) {

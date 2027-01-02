@@ -105,9 +105,8 @@ const COMMANDS = {
              不碰 systemd 单元；长期改端口/监听地址用 pi-hub install --port N --host H。
 活跃会话：live>0 时先列出会打断哪些会话并要求确认。非交互终端没有 --yes 时拒绝并退出码 4；
          --dry-run 只打印计划、绝不发信号。
---resume / --no-resume：重启后是否重建中断的会话并投一条「继续」提示（只 open 重建 idle 会话，
-         不重发原请求；默认提示父会话继续工作并重新派发因中断而未完成的子代理任务）；
-         不给 = 按 settings.json 的 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 开关（T5 冻结默认关）。
+--resume / --no-resume：重启后是否重建会话并发送续接提示，不重发原请求。
+         未指定时按 resumeAfterRestart / PI_HUB_RESUME_AFTER_RESTART 配置，默认关闭。
 --resume-sessions / --skip-sessions：只重建白名单 / 排除黑名单（id 或唯一前缀，逗号分隔）；默认全部可重建。
 --resume-prompt：替换选中会话的默认续接提示。
 版本变了（比如刚升级）会顺手打出新版本改了什么。`,

@@ -237,8 +237,8 @@ check("本次重启请求里的 resume:false 优先于已开启的恢复设置",
   });
   check("resumed 会话各收到且仅收到 1 条系统提示（重复候选去重）", registry.prompts.length === 2 && out.resumed.length === 2 && out.continued.join(",") === "a,b", JSON.stringify(registry.prompts.map((p) => p.id)));
   check(
-    "系统提示文案含 【pi:restart:resume】与「继续」且走 prompt/短超时",
-    registry.prompts.every((p) => p.type === "prompt" && p.payload.message.includes("【pi:restart:resume】") && p.payload.message.includes("继续") && p.options.timeoutMs === 100),
+    "通过 prompt 投递默认续接提示并使用短超时",
+    registry.prompts.every((p) => p.type === "prompt" && p.payload.message === RESTART_RESUME_PROMPT && p.options.timeoutMs === 100),
     JSON.stringify(registry.prompts[0]),
   );
   const lockedReg = mkRegistry({ failWith: new HttpError(409, "session is locked by another pi process", "session_locked") });
@@ -788,12 +788,10 @@ function makeAdmin({
   await control.markReady({});
   check("同一快照重复 markReady 不重投继续提示（幂等）", prompts.length === 1, String(prompts.length));
   check(
-    "RESTART_RESUME_PROMPT 文案（前缀 + 子代理重派 + 继续，且不含插件命令名 auto_switch）",
-    RESTART_RESUME_PROMPT.startsWith("【pi:restart:resume】") &&
+    "默认续接通知保留中断风险和继续提醒，不指挥重派或操作插件",
+    RESTART_RESUME_PROMPT.startsWith("【pi:restart:resume】") && RESTART_RESUME_PROMPT.includes("继续") &&
       RESTART_RESUME_PROMPT.includes("子代理") && RESTART_RESUME_PROMPT.includes("中断") &&
-      RESTART_RESUME_PROMPT.includes("重新派发") &&
-      RESTART_RESUME_PROMPT.includes("继续") &&
-      !/auto_switch/i.test(RESTART_RESUME_PROMPT),
+      !/重新派发|重派|auto_switch/i.test(RESTART_RESUME_PROMPT),
     RESTART_RESUME_PROMPT,
   );
 }

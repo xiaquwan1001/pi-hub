@@ -83,8 +83,7 @@ TOKEN=$(pi-hub token); curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.
 - `start` 默认就把**一次性 6 位配对码**（5 分钟、单次）打在屏幕上；码过期/用掉再 `pi-hub token --pair` 要一个；`token --devices` / `--web` 分别看
   已配对设备与网页会话。`start/restart/stop` 都**以实测为准**（等 `/v1/health` 应答 / 确认端口不再应答，本来没跑也算成功）。
 - `restart` / `stop` 在 live 会话 > 0 时会先列出会打断哪些会话并要确认：交互终端问 `继续？[y/N]`；脚本/非交互环境必须加 `--yes`
-  （否则退出码 **4**）；`--dry-run` 只打印计划、绝不发信号。`restart` 另接受 `--resume` / `--no-resume`（默认跟随 `settings.json`
-  的 `resumeAfterRestart`，**默认开**：只重建 **idle** 会话并投一条「继续」系统提示，不重发被中断的那一轮请求、不跑工具）。
+  （否则退出码 **4**）；`--dry-run` 只打印计划、绝不发信号。`restart` 可用 `--resume` / `--no-resume` 覆盖[重启续接](docs/OPS-PROTOCOL.md#resume)设置。默认关闭，开启后会向重建的会话发送续接提示，而非重放原请求。
 - 监听地址/端口优先级：`--host/--port` > `PI_HUB_HOST/PI_HUB_PORT`（`install` 写进 `hub.env`）> `~/.config/pi-hub/listen.json`（旧版遗留）
   > 默认 `127.0.0.1:6768`。长期生效用 `pi-hub install --host 0.0.0.0 --port 6768` 再 `restart`；显式 `--port/--host` 是**临时实例**
   （一律后台 detach、不碰 systemd 单元，`stop --port N` 只按该端口 pidfile 停）。首次启动生成 `~/.config/pi-hub/token`（0600）。

@@ -22,6 +22,7 @@ const check = (name, ok, detail = "") => {
 const {
   AdminControl,
   RESTART_INTENT_FILE,
+  RESTART_RESUME_PROMPT,
   RESTART_RESUME_MAX_AGE_MS,
   clearRestartIntent,
   readRestartIntent,
@@ -121,7 +122,7 @@ function writeSnapshot(configDir, snapshot) {
   check("skipped 原因 = not_a_restart", after.sessions.every((s) => s.reason === "not_a_restart"), after.sessions.map((s) => s.reason).join(","));
 }
 
-// ---------- 4) 重启意图 + 开关开 → 只 open ----------
+// ---------- 4) 重启意图 + 开关开 → 重建并通知 ----------
 {
   const dir = makeConfigDir();
   saveSettings({ resumeAfterRestart: true }, dir);
@@ -133,8 +134,9 @@ function writeSnapshot(configDir, snapshot) {
   const ready = await control.markReady({ startedAt: new Date(fixedNow).toISOString(), host: "127.0.0.1", port: 6768 });
   check("开关开 → 恢复 2 个会话", ready.resume === true && ready.resumed === 2 && opened.length === 2, `resumed=${ready.resumed} opened=${opened.length}`);
   check(
-    "每个 resumed 会话收到 1 条继续系统提示（【pi:restart:resume】+「继续」）",
-    prompts.length === 2 && prompts.every((p) => p.type === "prompt" && p.payload.message.includes("【pi:restart:resume】") && p.payload.message.includes("继续")),
+    "每个重建的会话分别收到一条默认续接提示",
+    prompts.length === LIVE.length && LIVE.every(({ id }) => prompts.some((p) =>
+      p.id === id && p.type === "prompt" && p.payload.message === RESTART_RESUME_PROMPT)),
     JSON.stringify(prompts.map((p) => [p.id, p.type])),
   );
   check("意图文件消费后删除", readRestartIntent(dir) === null);
