@@ -40,6 +40,7 @@
       "cwdExists": true
     },
     "live": true,
+    "ownerUnavailable": false,
     "viewer": {
       "pid": 23456,
       "alive": true,

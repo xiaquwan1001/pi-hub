@@ -46,6 +46,7 @@ import {
   parseProcessFolded,
   PEEK_NOTE_DESKTOP,
   PEEK_NOTE_IDLE,
+  PEEK_NOTE_OWNER_UNAVAILABLE,
   PEEK_NOTE_VIEWER,
   peekState,
   pickSessionModel,
@@ -547,6 +548,7 @@ check("运行态：live parked ⇒ parked", sessionRuntimeStatus({ row: { live: 
 check("运行态：非 live 无写者 ⇒ notRunning（不得绿点）", sessionRuntimeStatus({ row: { live: false, status: "idle" } }) === "notRunning");
 check("运行态：只读 viewer/桌面 owner 有活写者", sessionRuntimeStatus({ peek: { live: false, viewer: { alive: true, mode: "viewer" } } }) === "viewer" && sessionRuntimeStatus({ peek: { live: false, viewer: { alive: true, mode: "owner" } } }) === "desktop");
 check("运行态：非 live + inactive ⇒ inactive", sessionRuntimeStatus({ row: { live: false, inactive: true } }) === "inactive");
+check("运行态：ownerUnavailable ⇒ ownerUnavailable（不落 idle/notRunning）", sessionRuntimeStatus({ peek: { live: false, ownerUnavailable: true } }) === "ownerUnavailable" && sessionRuntimeView({ peek: { live: false, ownerUnavailable: true } }).text === "归属未知" && sessionRuntimeView({ peek: { live: false, ownerUnavailable: true } }).state !== "notRunning");
 check("运行态视图 dot class：未运行=off/生成中=running/空闲=idle", sessionRuntimeView({ row: { live: false } }).dotClass === "dot off" && sessionRuntimeView({ streaming: true }).dotClass === "dot running" && sessionRuntimeView({ row: { live: true, status: "idle" } }).dotClass === "dot idle");
 check("运行态文案：未运行/生成中/空闲/待唤醒走 i18n 键表", sessionRuntimeView({ row: { live: false } }).text === "未运行" && sessionRuntimeView({ streaming: true }).text === "生成中" && sessionRuntimeView({ row: { live: true, status: "idle" } }).text === "空闲" && sessionRuntimeView({ row: { live: true, status: "idle", liveness: "parked" } }).text === "待唤醒");
 
@@ -2138,6 +2140,12 @@ const peekAttachReadOnlyChecks = (peek) =>
   const idle = peekState({ live: false });
   check("peekState：非 live 无 viewer ⇒ 未运行文案（老服务端降级）", idle.readOnly === true && idle.viewer === null && idle.note === PEEK_NOTE_IDLE);
   check("peekState：未运行文案不冒充接管", !idle.note.includes("接管") && idle.note.includes("未运行"));
+
+  // LIVE-1R：归属未知（ownerUnavailable:true）⇒ 不能显示空闲/发送即启动，要明确未知 + 修复入口
+  const unknown = peekState({ live: false, ownerUnavailable: true });
+  check("peekState：ownerUnavailable 透出且不连流/只读", unknown.ownerUnavailable === true && unknown.follow === false && unknown.readOnly === true && unknown.viewer === null);
+  check("peekState：ownerUnavailable 文案不是「未运行 · 发送即启动」且有 doctor 修复入口", unknown.note === PEEK_NOTE_OWNER_UNAVAILABLE && unknown.note !== PEEK_NOTE_IDLE && unknown.note.includes("归属未知") && unknown.note.includes("doctor") && !unknown.note.includes("发送即启动"));
+  check("peekState：自有 live 不标 ownerUnavailable（服务端不给就不冒充）", peekState({ live: true, ownerUnavailable: true }).note === "");
 
   // viewer 存在但字段缺失/坏值：结构稳定（不抛、不造假 pid）
   const thin = peekState({ live: false, viewer: {} });

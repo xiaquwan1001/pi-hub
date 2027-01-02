@@ -316,6 +316,7 @@ test("Registry.open：指针是本进程 ⇒ spawn（hub 自己起的子进程�
 await awaitTest("owner 判据不可用（core+CLI 均缺）⇒ 已有会话 409 session_locked + 修复入口，spawn=0/无写入；新建会话仍可写", async () => {
   const root = path.join(TMP, "no-oracle");
   fs.cpSync(path.join(ROOT, "src"), path.join(root, "src"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "package.json"), path.join(root, "package.json"));
   const emptyBin = path.join(root, "empty-bin");
   const home = path.join(root, "home");
   for (const d of [emptyBin, home, path.join(root, "config"), path.join(root, "sessions"), path.join(root, "uploads"), path.join(root, "mailbox")]) {
@@ -332,10 +333,12 @@ await awaitTest("owner 判据不可用（core+CLI 均缺）⇒ 已有会话 409 
   fs.writeFileSync(
     runner,
     `import fs from "node:fs";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { readOwner, livePlan } from "./src/session-owner.mjs";
 import { ownerConflict } from "./src/pi-session.mjs";
 import { Registry } from "./src/registry.mjs";
+import { createHubServer } from "./src/server.mjs";
 const [ownedFile, plainFile, cwd] = process.argv.slice(2);
 const before = fs.readFileSync(ownedFile, "utf8");
 for (const file of [ownedFile, plainFile]) {
@@ -380,6 +383,31 @@ assert.equal(fs.readFileSync(ownedFile, "utf8"), before, "no message write after
 const created = await registry.open({ id: "brand-new", cwd, sessionFile: null });
 assert.equal(created.id, "brand-new");
 assert.deepEqual(spawned, ["brand-new"], "无插件新建会话仍可写（sessionFile=null）");
+// HTTP 详情：外部归属判据不可用 ⇒ 顶层只增 ownerUnavailable:true，不冒充未运行/可发送。
+{
+  const sessionsRoot = process.env.PI_CODING_AGENT_SESSION_DIR;
+  const httpId = "s-no-oracle-http";
+  const httpCwd = path.join(cwd, "http-proj");
+  fs.mkdirSync(httpCwd, { recursive: true });
+  const projDir = path.join(sessionsRoot, "--" + httpCwd.replace(/^\\//, "").replace(/\\//g, "-") + "--");
+  fs.mkdirSync(projDir, { recursive: true });
+  const ts = new Date().toISOString();
+  fs.writeFileSync(path.join(projDir, ts.replace(/[:.]/g, "-") + "_" + httpId + ".jsonl"), [
+    { type: "session", id: httpId, cwd: httpCwd, timestamp: ts },
+    { type: "message", id: "u1", parentId: null, timestamp: ts, message: { role: "user", content: [{ type: "text", text: "历史只读" }] } },
+  ].map((x) => JSON.stringify(x)).join("\\n") + "\\n");
+  const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+  const addr = await hub.listen({ port: 0, host: "127.0.0.1" });
+  const res = await fetch("http://127.0.0.1:" + addr.port + "/v1/sessions/" + httpId, { headers: { authorization: "Bearer " + hub.token } });
+  const detail = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(detail));
+  assert.equal(detail.live, false);
+  assert.equal(detail.session, null);
+  assert.equal(detail.ownerUnavailable, true, "detail must expose ownerUnavailable");
+  assert.equal(detail.viewer, undefined, "unknown owner must not fabricate viewer");
+  assert.equal(detail.index?.id, httpId);
+  await hub.close?.();
+}
 console.log("NO_ORACLE_OK");
 `,
   );
@@ -503,6 +531,106 @@ console.log("CLI_ONLY_OK");
   });
   assert.equal(run.status, 0, `cli-only child exit=${run.status}\nstdout=${run.stdout}\nstderr=${run.stderr}`);
   assert.match(run.stdout, /CLI_ONLY_OK/);
+});
+
+await awaitTest("LIVE-1R：attach 后 CLI 暂失不误报 settled/owner_gone、不用旧 PID 转发；恢复同一条消息一次，确认离线仍收口", async () => {
+  const root = path.join(TMP, "cli-outage");
+  fs.cpSync(path.join(ROOT, "src"), path.join(root, "src"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "package.json"), path.join(root, "package.json"));
+  const cliBin = path.join(root, "bin");
+  const home = path.join(root, "home");
+  const mailbox = path.join(root, "mailbox");
+  for (const d of [cliBin, home, mailbox, path.join(root, "config"), path.join(root, "sessions"), path.join(root, "uploads")]) fs.mkdirSync(d, { recursive: true });
+  fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, "node_modules", "pi-mailbox"), path.join(root, "node_modules", "pi-mailbox"), "dir");
+  const marker = path.join(root, "cli-enabled");
+  fs.writeFileSync(marker, "1");
+  const cliPath = path.join(ROOT, "node_modules", "pi-session-integrity", "bin", "pi-session-integrity.mjs");
+  fs.writeFileSync(
+    path.join(cliBin, "pi-session-integrity"),
+    `#!/bin/sh\nif [ ! -f ${JSON.stringify(marker)} ]; then exit 1; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cliPath)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const id = "s-cli-outage";
+  const file = sessionFileFixture([
+    { type: "session", id, cwd: TMP, timestamp: nowIso() },
+    { type: "message", id: "u0", parentId: null, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "前文" }] } },
+    { type: "message", id: "a0", parentId: "u0", timestamp: nowIso(), message: { role: "assistant", content: [{ type: "text", text: "答" }], stopReason: "stop" } },
+    { type: "message", id: "u1", parentId: "a0", timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "等待收口" }] } },
+  ]);
+  const pointer = ownerPath(file);
+  writePointer(file);
+  const runner = path.join(root, "runner.mjs");
+  fs.writeFileSync(
+    runner,
+    `import fs from "node:fs";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { AttachedSession } from "./src/attached-session.mjs";
+import { readOwner } from "./src/session-owner.mjs";
+const [root, marker, file, pointer, ownerPid] = process.argv.slice(2);
+const session = new AttachedSession({ id: "s-cli-outage", cwd: root, sessionFile: file, owner: { pid: Number(ownerPid), mode: "owner" }, log: () => {} });
+const events = [];
+session.subscribe((ev) => events.push(ev));
+await session.start();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await sleep(700);
+const before = readOwner(file);
+assert.equal(before.reason, "cli");
+fs.rmSync(marker, { force: true });
+await sleep(1500);
+const during = readOwner(file);
+assert.equal(during.ownerUnavailable, true, "CLI 消失后必须标记 ownerUnavailable");
+assert.equal(events.filter((e) => e.type === "settled").length, 0, "CLI 暂失不得发虚假 settled");
+assert.equal(session.closed, false, "CLI 暂失不得 stop(owner_gone)");
+let refused = null;
+try { await session.command("prompt", { message: "恢复后的同一条消息" }); } catch (err) { refused = { status: err.statusCode ?? err.status, code: err.code, message: String(err.message ?? err) }; }
+assert.equal(refused?.status, 409, JSON.stringify(refused));
+assert.equal(refused?.code, "session_locked", JSON.stringify(refused));
+assert.ok(!refused.message.includes(root) && !refused.message.includes(file), "拒绝错误不得回显主机路径");
+const inbox = path.join(process.env.PI_MAILBOX_DIR, "inbox", String(ownerPid));
+const deliveredNow = () => (fs.existsSync(inbox) ? fs.readdirSync(inbox).filter((f) => f.endsWith(".json")).length : 0);
+assert.equal(deliveredNow(), 0, "CLI 暂失期间不得按旧 PID 投递信箱");
+fs.writeFileSync(marker, "1");
+await sleep(1300);
+const after = readOwner(file);
+assert.equal(after.reason, "cli");
+const done = await session.command("prompt", { message: "恢复后的同一条消息" });
+assert.equal(done.forwarded, true);
+assert.equal(done.owner, Number(ownerPid));
+await sleep(700);
+assert.equal(deliveredNow(), 1, "恢复后同一条消息只投一次");
+assert.equal(events.filter((e) => e.type === "settled").length, 0, "恢复后不得补发虚假 settled");
+// 确实离线（指针移除，判据可用）⇒ 仍可正常收口为 owner_gone。
+fs.rmSync(pointer, { force: true });
+const deadline = Date.now() + 2500;
+while (Date.now() < deadline && !session.closed) await sleep(40);
+assert.equal(session.closed, true, "确认离线后应收口");
+assert.equal(events.filter((e) => e.type === "closed").at(-1)?.reason, "owner_gone");
+assert.equal(events.filter((e) => e.type === "settled").length, 1, "确认离线后 settled 恰好一次");
+session.stop("test-done");
+console.log("CLI_OUTAGE_OK");
+`,
+  );
+  const run = spawnSync(process.execPath, [runner, root, marker, file, pointer, String(LIVE_PID)], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      PATH: `${cliBin}:/usr/bin:/bin`,
+      PI_HUB_AGENT_DIR: AGENT_DIR,
+      PI_CODING_AGENT_DIR: AGENT_DIR,
+      PI_HUB_CONFIG_DIR: path.join(root, "config"),
+      PI_CODING_AGENT_SESSION_DIR: path.join(root, "sessions"),
+      PI_HUB_UPLOAD_DIR: path.join(root, "uploads"),
+      PI_MAILBOX_DIR: mailbox,
+      PI_HUB_WEB: "off",
+    },
+  });
+  assert.equal(run.status, 0, `cli-outage child exit=${run.status}\nstdout=${run.stdout}\nstderr=${run.stderr}`);
+  assert.match(run.stdout, /CLI_OUTAGE_OK/);
 });
 
 // ---------------------------------------------------------------- 3) 只读投影

@@ -25,6 +25,7 @@
  * 内部参数：`PI_HUB_SESSION_DELETED_SRC=<dir>`（selftest 的 src 副本）。
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -318,6 +319,107 @@ try {
   check("④订阅端没有多出帧", extraHolder.length === 0, JSON.stringify(extraHolder.map((x) => x.event)));
   await holder.a.close();
   await holder.b.close();
+
+  // ============================================================
+  // ⑥ LIVE-1R：DELETE?delete=1 被拒时不得先 stop / 广播 / 删文件，也不得在错误里回显主机路径
+  //    （隔离子进程：src 复制到无 node_modules 的临时目录，core 与 CLI 均不可用）。
+  // ============================================================
+  {
+    const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-hub-sd-none-oracle-"));
+    try {
+      const app = path.join(probeRoot, "app");
+      fs.cpSync(path.join(SRC_DIR), path.join(app, "src"), { recursive: true });
+      fs.copyFileSync(path.join(REPO, "package.json"), path.join(app, "package.json"));
+      const runRoot = path.join(probeRoot, "run");
+      const emptyBin = path.join(runRoot, "bin");
+      for (const d of [runRoot, emptyBin, path.join(runRoot, "home")]) fs.mkdirSync(d, { recursive: true });
+      const runner = path.join(app, "delete-probe.mjs");
+      fs.writeFileSync(
+        runner,
+        `import fs from "node:fs";
+import path from "node:path";
+import { createHubServer } from "./src/server.mjs";
+const [root] = process.argv.slice(2);
+const id = "77777777-7777-4777-8777-777777777777";
+const cwd = path.join(root, "proj");
+fs.mkdirSync(cwd, { recursive: true });
+const ts = new Date().toISOString();
+const proj = path.join(process.env.PI_CODING_AGENT_SESSION_DIR, "--" + cwd.replace(/^\\//, "").replace(/\\//g, "-") + "--");
+fs.mkdirSync(proj, { recursive: true });
+const file = path.join(proj, ts.replace(/[:.]/g, "-") + "_" + id + ".jsonl");
+fs.writeFileSync(file, [
+  { type: "session", id, cwd, timestamp: ts },
+  { type: "message", id: "u1", parentId: null, timestamp: ts, message: { role: "user", content: [{ type: "text", text: "受保护会话" }] } },
+].map((x) => JSON.stringify(x)).join("\\n") + "\\n");
+const hub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }) });
+const stops = [];
+hub.registry.live.set(id, {
+  id, cwd, sessionFile: file, closed: false, state: { status: "idle" },
+  stop(reason) { stops.push(reason); this.closed = true; },
+  snapshot() { return { id, cwd, status: "idle", sessionFile: file }; },
+});
+const addr = await hub.listen({ port: 0, host: "127.0.0.1" });
+const base = "http://127.0.0.1:" + addr.port;
+const ac = new AbortController();
+const sse = await fetch(base + "/v1/events", { headers: { authorization: "Bearer " + hub.token }, signal: ac.signal });
+const frames = [];
+const reader = sse.body.getReader();
+const decoder = new TextDecoder();
+let buf = "";
+const pumping = (async () => {
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\\n\\n")) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const line = block.split("\\n").find((l) => l.startsWith("data: "));
+        if (!line) continue;
+        try { frames.push(JSON.parse(line.slice(6))); } catch {}
+      }
+    }
+  } catch {}
+})();
+await new Promise((r) => setTimeout(r, 120));
+const res = await fetch(base + "/v1/sessions/" + id + "?delete=1", { method: "DELETE", headers: { authorization: "Bearer " + hub.token } });
+const body = await res.json().catch(() => null);
+await new Promise((r) => setTimeout(r, 300));
+ac.abort();
+await pumping.catch(() => {});
+console.log(JSON.stringify({ sseStatus: sse.status, sseDeleted: frames.filter((f) => f.type === "session_deleted").length, status: res.status, body, stops, fileExists: fs.existsSync(file), filePath: file }));
+await hub.close?.();
+`,
+      );
+      const run = spawnSync(process.execPath, [runner, runRoot], {
+        cwd: app,
+        encoding: "utf8",
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          HOME: path.join(runRoot, "home"),
+          PATH: emptyBin,
+          PI_HUB_AGENT_DIR: path.join(runRoot, "agent"),
+          PI_CODING_AGENT_DIR: path.join(runRoot, "agent"),
+          PI_HUB_CONFIG_DIR: path.join(runRoot, "config"),
+          PI_CODING_AGENT_SESSION_DIR: path.join(runRoot, "sessions"),
+          PI_HUB_UPLOAD_DIR: path.join(runRoot, "uploads"),
+          PI_MAILBOX_DIR: path.join(runRoot, "mailbox"),
+          PI_HUB_WEB: "off",
+        },
+      });
+      const runOut = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+      let parsed = null;
+      try { parsed = JSON.parse(runOut.trim().split("\n").pop()); } catch {}
+      const errMsg = String(parsed?.body?.error?.message ?? "");
+      check("⑥DELETE?delete=1 归属判据不可用 ⇒ 409 session_locked", run.status === 0 && parsed?.status === 409 && parsed?.body?.error?.code === "session_locked", `${run.status} ${runOut.slice(0, 300)}`);
+      check("⑥拒绝前不 stop 子进程、不删会话文件、不广播 session_deleted", parsed && parsed.stops.length === 0 && parsed.fileExists === true && parsed.sseStatus === 200 && parsed.sseDeleted === 0, JSON.stringify({ stops: parsed?.stops, fileExists: parsed?.fileExists, sseStatus: parsed?.sseStatus, sseDeleted: parsed?.sseDeleted }));
+      check("⑥错误不回显主机路径（不含会话文件/临时根）", Boolean(parsed) && !errMsg.includes(String(parsed.filePath ?? "\u0000")) && !errMsg.includes(probeRoot) && !errMsg.includes(runRoot) && !errMsg.includes("/tmp/"), errMsg);
+    } finally {
+      fs.rmSync(probeRoot, { recursive: true, force: true });
+    }
+  }
 } finally {
   await hub.close?.();
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -336,7 +438,7 @@ function replaceOnce(src, find, replace, label) {
 }
 
 const CALL = "            broadcastSessionDeleted(sessionId);\n";
-const STOP = '          if (live) live.stop(isDelete ? "deleted" : "stopped");\n';
+const STOP_ONLY = '          if (live) live.stop("stopped");\n';
 const MUTANTS = [
   {
     name: "删掉广播（删完不告诉任何人）",
@@ -352,8 +454,8 @@ const MUTANTS = [
       let out = replaceOnce(src, CALL, "", "广播调用");
       out = replaceOnce(
         out,
-        STOP,
-        `${STOP}          broadcastSessionDeleted(sessionId);\n`,
+        STOP_ONLY,
+        `${STOP_ONLY}          broadcastSessionDeleted(sessionId);\n`,
         "stop 分支",
       );
       return out;
@@ -363,7 +465,7 @@ const MUTANTS = [
     name: "stop 路径的 closed.reason 改回 \"deleted\"（旧形状）",
     expect: 'reason === "stopped"',
     apply(src) {
-      return replaceOnce(src, 'live.stop(isDelete ? "deleted" : "stopped")', 'live.stop("deleted")', "stop reason");
+      return replaceOnce(src, '          if (live) live.stop("stopped");\n', '          if (live) live.stop("deleted");\n', "stop reason");
     },
   },
 ];

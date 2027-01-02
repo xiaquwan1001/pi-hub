@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 63b5dc32198f7f0329a6c8048cd3776089038cfe49fd6a4a7a859a86ffc832b7）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 95c19cb1d90e5625dca6361365565352b9fad29360d99373653288a42a5529b1）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -2024,6 +2024,7 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "cwdExists", type: "boolean", required: false, nullable: false }),
         ]) }),
       Object.freeze({ name: "live", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "ownerUnavailable", type: "boolean", required: false, nullable: false }),
       Object.freeze({ name: "readOnly", type: "boolean", required: false, nullable: false }),
       Object.freeze({ name: "viewer", type: "object", required: false, nullable: false,
         fields: Object.freeze([

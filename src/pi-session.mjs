@@ -126,7 +126,7 @@ export function ownerConflict(sessionFile, { childPid = null, sessionId = null }
   // owner 判据不可用（core+CLI 都不可用）≠ 确认无主人：已有会话且没有本会话自己的 pi 子进程时，
   // 用现有 409 session_locked + 修复入口拒绝自动接管（历史只读不受影响）。
   if (plan.ownerUnavailable && !childPid) {
-    const err = new Error(ownerUnavailableMessage(sessionId ?? sessionFile));
+    const err = new Error(ownerUnavailableMessage(sessionId));
     err.statusCode = 409;
     err.code = "session_locked";
     throw err;
