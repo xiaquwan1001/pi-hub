@@ -43,6 +43,35 @@ try {
   const defaults = (body) => fetch(`http://127.0.0.1:${port}/v1/${body ? "settings/session-defaults" : "thinking"}`, {
     method: body ? "POST" : "GET", headers: { authorization: `Bearer ${hub.token}`, "content-type": "application/json" }, body: JSON.stringify(body),
   });
+  // 预热后在进程外新增、替换、删除 models.json，不能等五分钟才重查 Pi。
+  const catalogFile = path.join(process.env.PI_HUB_AGENT_DIR, "models.json");
+  const spawns = path.join(cwd, "catalog-spawns.log");
+  process.env.FAKE_PI_SPAWN_LOG = spawns;
+  const catalog = async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/v1/models`, { headers: { authorization: `Bearer ${hub.token}` } });
+    assert.equal(res.status, 200);
+    return (await res.json()).models.map(({ id, provider }) => ({ id, provider }));
+  };
+  const spawnCount = () => fs.readFileSync(spawns, "utf8").trim().split("\n").length;
+  assert.deepEqual(await catalog(), [fallback, selected]);
+  await catalog();
+  assert.equal(spawnCount(), 1, "unchanged catalog stays cached");
+  fs.writeFileSync(catalogFile, "{}");
+  await Promise.all([catalog(), catalog()]);
+  assert.equal(spawnCount(), 2, "concurrent reads share one reload");
+  fs.writeFileSync(catalogFile + ".tmp", '{"providers":{}}');
+  fs.renameSync(catalogFile + ".tmp", catalogFile);
+  await catalog();
+  assert.equal(spawnCount(), 3, "replace invalidates a warm catalog");
+  fs.unlinkSync(catalogFile);
+  await catalog();
+  assert.equal(spawnCount(), 4, "remove invalidates a warm catalog");
+  const authFile = path.join(process.env.PI_HUB_AGENT_DIR, "auth.json");
+  fs.writeFileSync(authFile, "{}", { mode: 0o600 });
+  await catalog();
+  assert.equal(spawnCount(), 5, "auth changes invalidate the available models too");
+  delete process.env.FAKE_PI_SPAWN_LOG;
+
   const { readSettings, saveSettings } = await import("../src/settings.mjs");
   saveSettings({ maxLive: 8 });
   const native = await (await defaults()).json();

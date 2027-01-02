@@ -77,6 +77,7 @@ globalThis.Option = function Option(text, value) {
 };
 globalThis.document = {
   getElementById: (id) => elementOf(id),
+  addEventListener(type, fn) { this[type] = fn; },
   createElement: (tag) => (String(tag).toLowerCase() === "option" ? createOption() : { tagName: String(tag).toUpperCase(), dataset: {}, children: [], append() {} }),
   querySelector: () => null,
   documentElement: { classList: { contains: () => false }, lang: "" },
@@ -225,6 +226,78 @@ check("无 operator 授权时只读", model.disabled && level.disabled && model.
 prefs = {};
 await panel.loadSessionDefaults();
 check("旧服务端无配置字段时不显示可写设置", elementOf("settings-session-defaults").hidden && !state.supportsSessionDefaults);
+
+// 长期开着同一个页面：展开浏览器模型栏 / 薄壳 ＋ 面板、直接使用下拉框时读新目录。
+resetBase();
+ui.selectSessionModel(modelSelect, "prov/m1");
+globalThis.addEventListener = () => {};
+const composer = await import(pathToFileURL(path.join(WEB, "composer.js")).href);
+composer.bindComposer();
+const toggle = elementOf("composer-model-toggle");
+const plus = elementOf("composer-panel-toggle");
+const requests = [];
+let catalog = [...state.models, { provider: "prov", id: "new/model", name: "New" }];
+let pending;
+globalThis.fetch = async (url, { method }) => {
+  requests.push([method, url]);
+  return pending ?? Response.json({ models: catalog });
+};
+toggle.checked = false;
+await toggle.change();
+check("收起模型栏不发请求", requests.length === 0);
+toggle.checked = true;
+await toggle.change();
+check("展开模型栏即补新模型，保持已有会话选项", modelSelect.options.some((o) => o.value === "prov/new/model") && modelSelect.value === "prov/m1");
+const original = modelSelect.options[1];
+await Promise.all([modelSelect.pointerdown(), modelSelect.focus()]);
+check("同次点按合并读取，目录未变不重建原生选项", requests.length === 2 && original === modelSelect.options[1]);
+let release;
+pending = new Promise((resolve) => { release = resolve; });
+plus.checked = true;
+const opening = plus.change();
+state.sessionId = null;
+state.pendingModel = "prov/new/model";
+state.pendingLevel = "high";
+catalog = [...catalog, { provider: "prov", id: "mobile" }];
+release(Response.json({ models: catalog }));
+await opening;
+check("＋ 面板刷新晚到按最新草稿恢复，不切模型或强度", modelSelect.value === state.pendingModel && state.pendingLevel === "high" && modelSelect.options.some((o) => o.value === "prov/mobile"));
+pending = Response.json({}, { status: 403 });
+await modelSelect.pointerdown();
+check("刷新失败保留原列表与选择", modelSelect.options.length === 4 && modelSelect.value === "prov/new/model");
+pending = null;
+catalog = [{ provider: "prov", id: "m1" }];
+document.visibilityState = "visible";
+await document.visibilitychange();
+check("恢复前台刷新，已移除的草稿选择仍明确标注", modelSelect.value === "prov/new/model" && modelSelect.options.some((o) => o.dataset.current === "1"));
+check("后台刷新只读模型列表", requests.length === 5 && requests.every(([method, url]) => method === "GET" && url === "/v1/models"));
+
+// 切会话预取，不轮询，不用每次切换都联网。
+const now = Date.now;
+try {
+  const later = now() + 60_000;
+  Date.now = () => later;
+  catalog = [...state.models, { provider: "prov", id: "prefetched" }];
+  ui.resetSessionModelUi();
+  await new Promise((resolve) => setImmediate(resolve));
+  ui.resetSessionModelUi();
+  check("旧页面切换会话预取，快速连切不重复", requests.length === 6 && modelSelect.options.some((o) => o.value === "prov/prefetched"));
+} finally {
+  Date.now = now;
+}
+
+// 手动选中后、POST 确认前，目录更新不能把选项改回上一个模型。
+resetBase();
+catalog = [...state.models, { provider: "prov", id: "next" }];
+await toggle.change();
+const switching = new Promise((resolve) => { release = resolve; });
+globalThis.fetch = async (url) => url === "/v1/models" ? Response.json({ models: catalog }) : switching;
+const changed = change(modelSelect, "prov/next");
+catalog.push({ provider: "prov", id: "late" });
+await modelSelect.focus();
+check("切换模型在途时，刷新不覆盖用户点选", modelSelect.value === "prov/next" && state.session.model === "prov/m1");
+release(Response.json({ model: "prov/next" }));
+check("切换成功后仍选中目标模型", await changed && state.session.model.id === "next" && modelSelect.value === "prov/next");
 
 console.log(failures === 0 ? "WEB-MODEL-SELECTION: OK" : `WEB-MODEL-SELECTION: ${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

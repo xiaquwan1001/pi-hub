@@ -200,6 +200,8 @@ export function resetSessionModelUi({ expanded = true } = {}) {
   state.level = null;
   state.pendingLevel = "";
   setModelSelectorsExpanded(expanded);
+  // 已打开很久的页面切会话或新建草稿时预取，避免原生菜单先拍下过期选项。
+  if (catalogLoadedAt && Date.now() - catalogLoadedAt > 30_000) void refreshModelCatalog();
   const el = $("session-model-meta");
   if (el) { el.hidden = true; el.textContent = ""; }
   refreshPickerLabels();
@@ -231,6 +233,10 @@ export function selectSessionModel(select, model) {
     return;
   }
   const label = typeof model === "object" ? [model.provider, model.id].filter(Boolean).join("/") : String(model);
+  selectMissingModel(select, label);
+}
+
+function selectMissingModel(select, label) {
   if (!label) return;
   const option = document.createElement("option");
   option.value = label;
@@ -240,36 +246,69 @@ export function selectSessionModel(select, model) {
   select.value = label;
 }
 
-/** 拉可选模型表和全局默认（/v1/models + /v1/thinking），重建模型下拉默认项。 */
+// 列表请求可能晚于切会话、换草稿或点选模型。只认回包时的选择，不触发 change。
+function applyModelCatalog(data) {
+  const models = data?.models;
+  if (!Array.isArray(models)) return;
+  catalogLoadedAt = Date.now();
+  const old = state.models;
+  state.models = models;
+  // 同一轮点按可能已经拉起系统选择器；选项没变时不要拆掉它的 DOM。
+  if (old.length === models.length && models.every(({ provider, id, name }, i) =>
+    provider === old[i].provider && id === old[i].id && name === old[i].name)) return;
+  const select = $("model-select");
+  if (!select) return;
+  const previous = state.sessionId ? select.value : state.pendingModel;
+  select.textContent = "";
+  select.append(new Option(modelDefaultLabel(), ""));
+  for (const model of models) {
+    select.append(new Option(model.name || model.id, `${model.provider}/${model.id}`));
+  }
+  const current = state.sessionId && pickSessionModel(state.session?.model, state.items);
+  if (current && !modelChangeFor(state.sessionId)) selectSessionModel(select, current);
+  else if (previous) {
+    select.value = previous;
+    if (!select.value) selectMissingModel(select, previous);
+  }
+  refreshPickerLabels();
+}
+
+let catalogLoadedAt = 0;
+let catalogRequest;
+function refreshModelCatalog() {
+  // 共享面板、pointerdown、键盘焦点与启动时的在途请求；失败保留上次可用的选项。
+  catalogRequest ??= api(endpointPath("models"))
+    .then(applyModelCatalog, () => {})
+    .finally(() => { catalogRequest = null; });
+  return catalogRequest;
+}
+
+/** 桌面顶栏、薄壳 ＋ 面板、已经展开的草稿选择器都走同一条只读刷新路径。 */
+export function bindModelCatalogRefresh() {
+  for (const id of ["composer-model-toggle", "composer-panel-toggle"]) {
+    const toggle = $(id);
+    toggle.addEventListener("change", () => {
+      if (toggle.checked) return refreshModelCatalog();
+    });
+  }
+  const select = $("model-select");
+  select.addEventListener("pointerdown", refreshModelCatalog);
+  select.addEventListener("focus", refreshModelCatalog);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !$("app").hidden) return refreshModelCatalog();
+  });
+}
+
+/** 启动和打开设置才需要额外取全局默认值（普通刷新不动推理档位）。 */
 export async function loadModels() {
   const revision = state.defaultsRevision;
-  const [modelsResult, defaultsResult] = await Promise.allSettled([
-    api(endpointPath("models")),
+  const [, defaultsResult] = await Promise.allSettled([
+    refreshModelCatalog(),
     api(endpointPath("thinking-defaults")),
   ]);
   if (revision !== state.defaultsRevision) return null;
-  if (modelsResult.status === "fulfilled") state.models = modelsResult.value?.models ?? [];
   const defaults = defaultsResult.status === "fulfilled" ? defaultsResult.value : null;
   applyPickerDefaults(defaults);
-  const select = $("model-select");
-  if (select) {
-    const previous = select.value;
-    select.textContent = "";
-    select.append(new Option(defaultModelOptionLabel(state.defaultModel, state.models), ""));
-    for (const model of state.models) {
-      const value = `${model.provider}/${model.id}`;
-      select.append(new Option(model.name || model.id, value));
-    }
-    if (!state.sessionId) {
-      select.value = state.pendingModel;
-    } else {
-      // 列表晚到也要把已打开会话拉回它真正的模型（别停在默认项/上次残留值）
-      const current = pickSessionModel(state.session?.model, state.items);
-      if (current) selectSessionModel(select, current);
-      else if (previous && [...select.options].some((option) => option.value === previous)) select.value = previous;
-    }
-    refreshPickerLabels();
-  }
   return defaults;
 }
 

@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { PI_BIN } from "./config.mjs";
+import { AGENT_DIR, PI_BIN } from "./config.mjs";
 import { piArgs } from "./pi-args.mjs";
 import { stripBridgeEnv } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec } from "./pi-spawn.mjs";
@@ -87,13 +89,40 @@ export function rpcOnce(type, payload = {}, opts = {}) {
   });
 }
 
-let modelsCache = { at: 0, value: null };
+let modelsCache;
 
-/** 缓存 5 分钟的可选模型列表。`timeoutMs` 给 CLI doctor 这类自检用（不要让开箱自检卡住）。 */
+// 只看元数据，目录内容和可用性仍由 Pi 判断。ino 覆盖编辑器的同名原子替换。
+function catalogStamp() {
+  try {
+    return ["models.json", "auth.json"].map((name) => {
+      const file = statSync(path.join(AGENT_DIR, name), { bigint: true, throwIfNoEntry: false });
+      return file ? `${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}` : "-";
+    }).join("|");
+  } catch {
+    return null; // 无法判断是否变化时不复用缓存，也不阻止 Pi 自行读取。
+  }
+}
+
+/** 最多缓存 5 分钟。相同配置共享在途查询；配置变化后旧请求不得回填新缓存。 */
 export async function listModels({ cwd, timeoutMs } = {}) {
-  if (Date.now() - modelsCache.at < 5 * 60 * 1000 && modelsCache.value) return modelsCache.value;
+  const stamp = catalogStamp();
+  if (stamp !== null && modelsCache?.stamp === stamp && modelsCache.cwd === cwd &&
+      Date.now() - modelsCache.at < 5 * 60 * 1000) {
+    return modelsCache.request;
+  }
+  const request = readModels(cwd, timeoutMs);
+  modelsCache = { at: Date.now(), stamp, cwd, request };
+  try {
+    return await request;
+  } catch (err) {
+    if (modelsCache?.request === request) modelsCache = null;
+    throw err;
+  }
+}
+
+async function readModels(cwd, timeoutMs) {
   const data = await rpcOnce("get_available_models", {}, { cwd, timeoutMs });
-  const models = (data?.models ?? []).map((m) => ({
+  return (data?.models ?? []).map((m) => ({
     provider: m.provider,
     id: m.id,
     name: m.name ?? m.id,
@@ -103,6 +132,4 @@ export async function listModels({ cwd, timeoutMs } = {}) {
     cost: m.cost ?? null,
     maxTokens: m.maxTokens ?? null,
   }));
-  modelsCache = { at: Date.now(), value: models };
-  return models;
 }

@@ -8,7 +8,7 @@ import { ApiError, api, refreshStats, toast } from "./net.js";
 import { appendItemEl, removeItem, scrollToBottom } from "./messages.js";
 import { applyStats } from "./timeline.js";
 import { applyLocalLiveStatus, becomeLive, loadSessions, openSession, renderSessionTopbar } from "./sessions.js";
-import { applyThinkingLevel, changeSessionModel, changeSessionThinking, loadModels, refreshPickerLabels, renderSessionModelMeta, selectSessionModel, setModelSelectorsExpanded, setModelPlaceholder } from "./session-model-meta.js";
+import { applyThinkingLevel, bindModelCatalogRefresh, changeSessionModel, changeSessionThinking, loadModels, refreshPickerLabels, renderSessionModelMeta, selectSessionModel, setModelSelectorsExpanded, setModelPlaceholder } from "./session-model-meta.js";
 export { loadModels, selectSessionModel, setModelPlaceholder };
 import {
   attachmentsFor, draftCwdOfKey, draftKeyOf, draftStorageKey, dropAttachmentsKey, EMPTY_ATTACHMENTS, withAttachments,
@@ -764,6 +764,7 @@ export function bindComposer() {
   renderSendMode();
   // 附件入口（图片/文档多选 + 全页面拖拽）总装在 drop-zone.js：本模块只提供 addImages/addDoc 两个入口。
   bindAttachInputs({ addImages, addDoc });
+  bindModelCatalogRefresh();
   $("model-select").addEventListener("change", (event) => {
     const raw = event.target.value;
     if (!raw) {
