@@ -103,14 +103,12 @@ export const DELTA_FLUSH_MS = 80;
 // X1 长按阈值（与安卓 Compose `combinedClickable` 默认 400ms 同值；INTERACTION-SPEC X1）。
 export const LONG_PRESS_MS = 400;
 
-// 历史分页（X5）：首屏/每页的原始消息条数、本地缓存上限与保留期。
+// 历史分页（X5）：首屏/每页的原始消息条数、本地缓存上限（保留期策略见 model-settings.js#historyCachePolicy）。
 export const HISTORY_PAGE_SIZE = 60;
 
 // 上翻自动加载阈值（px）：单一真源在 model-view.js#AUTO_LOAD_TOP_PX（此处仅为兼容旧引用转出）。
 export const OLDER_SCROLL_THRESHOLD_PX = AUTO_LOAD_TOP_PX;
 export const HISTORY_CACHE_MAX = 300;
-
-export const HISTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const state = {
   csrf: null,

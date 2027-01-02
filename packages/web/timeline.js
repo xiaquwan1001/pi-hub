@@ -20,6 +20,7 @@ export {
   clearHistoryCaches,
   loadHistoryCache,
   loadOlderHistory,
+  pruneHistoryCaches,
   renderHistoryMore,
   renderHistoryPreservingLive,
   restoreScrollAnchor,

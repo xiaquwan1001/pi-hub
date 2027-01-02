@@ -6,7 +6,7 @@ import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
 import { bindSessionDefaults, loadSessionDefaults, renderSessionDefaults } from "./session-defaults.js";
 import { bindPiConfigPanel } from "./pi-config-panel.js";
-import { clearHistoryCaches, progressRemeasure } from "./timeline.js";
+import { clearHistoryCaches, progressRemeasure, pruneHistoryCaches } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
 import { applyGroupTabsLayout } from "./group-tabs.js";
@@ -173,7 +173,7 @@ function renderSettingsExtras() {
         state.expandedGroups = new Map();
         renderDrawer();
       }
-      if (row.id === "cacheEnabled" && next === "0") { const n = clearHistoryCaches(); toast(n ? t("settings.cacheCleared", { count: n }) : t("settings.cacheNothing")); }
+      if (row.id === "cacheEnabled" || row.id === "cacheRetentionDays") { const n = pruneHistoryCaches(); if (next === "0" || n) toast(n ? t("settings.cacheCleared", { count: n }) : t("settings.cacheNothing")); }
       if (row.id === "unreadCleanupDays") { state.readAt = pruneReadAt(state.readAt, Date.now(), Number(next)); store(STORE_KEYS.readAt, JSON.stringify(state.readAt)); renderDrawer(); }
       if (row.id === "groupTabsLayout") applyGroupTabsLayout();
       renderSettings();

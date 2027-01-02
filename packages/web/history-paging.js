@@ -4,7 +4,8 @@
 // 解析且不再用旧下标猜；P2 增量 prepend 走 scroll-prepend.js（整段替换仅留给 jumpToOldest / 回滚 / 重连 / 无游标降级）。
 "use strict";
 
-import { $, HISTORY_CACHE_MAX, HISTORY_CACHE_TTL_MS, HISTORY_PAGE_SIZE, state, store, unstore } from "./state.js";
+import { $, HISTORY_CACHE_MAX, HISTORY_PAGE_SIZE, state, store, unstore } from "./state.js";
+import { SETTINGS_STORE_KEYS, historyCachePolicy } from "./model-settings.js";
 import { api, showError, toast } from "./net.js";
 import { t } from "./i18n.js";
 import { withoutAnchor } from "./scroll-anchor.js";
@@ -38,24 +39,39 @@ export function historyCooldownUntil() {
   return historyLoadCooldownUntil;
 }
 
+/** 当前设置面策略（开关 + 保留期）；读/写/清理都必须在动作发生时现取，迟到响应不能沿用旧策略。 */
+function currentHistoryCachePolicy() {
+  return historyCachePolicy(store(SETTINGS_STORE_KEYS.cacheEnabled), store(SETTINGS_STORE_KEYS.cacheRetentionDays));
+}
+
 export function loadHistoryCache(id) {
+  const policy = currentHistoryCachePolicy();
+  if (!policy.enabled) {
+    // 关闭或 0 天（不保留）：残留旧缓存也不读，并立即清掉，避免界面统计/下次误用。
+    clearHistoryCaches();
+    return [];
+  }
+  const key = historyCacheKey(id);
   try {
-    const raw = store(historyCacheKey(id));
+    const raw = store(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.messages)) return [];
-    if (historyCacheExpired(parsed.at, Date.now(), HISTORY_CACHE_TTL_MS)) {
-      unstore(historyCacheKey(id));
+    if (!parsed || !Array.isArray(parsed.messages)) { unstore(key); return []; }
+    if (historyCacheExpired(parsed.at, Date.now(), policy.ttlMs)) {
+      unstore(key);
       return [];
     }
     return parsed.messages;
   } catch {
+    unstore(key);
     return [];
   }
 }
 
 export function saveHistoryCache(id, messages) {
   if (!id || !Array.isArray(messages) || !messages.length) return;
+  // 响应晚到时按当前设置判断：请求发出后才关闭/选 0 天，也不得回填持久缓存。
+  if (!currentHistoryCachePolicy().enabled) return;
   try {
     // 只留尾部（最新）HISTORY_CACHE_MAX 条：往上翻过很多页也不至于把 localStorage 写爆。
     store(historyCacheKey(id), JSON.stringify({ at: Date.now(), messages: messages.slice(-HISTORY_CACHE_MAX) }));
@@ -73,6 +89,39 @@ export function clearHistoryCaches() {
       if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key);
     }
     for (const key of keys) {
+      localStorage.removeItem(key);
+      removed += 1;
+    }
+  } catch {
+    // 隐私模式：没得清
+  }
+  return removed;
+}
+
+/**
+ * 按当前设置收敛历史缓存：关闭或 0 天 ⇒ 清空全部；否则只清过期/损坏条目。
+ * 设置面切换缓存开关/保留天数后立即调用，让存储与界面选择一致。
+ */
+export function pruneHistoryCaches() {
+  const policy = currentHistoryCachePolicy();
+  if (!policy.enabled) return clearHistoryCaches();
+  let removed = 0;
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key);
+    }
+    const now = Date.now();
+    for (const key of keys) {
+      let expired = false;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || "");
+        expired = !parsed || !Array.isArray(parsed.messages) || historyCacheExpired(parsed.at, now, policy.ttlMs);
+      } catch {
+        expired = true;
+      }
+      if (!expired) continue;
       localStorage.removeItem(key);
       removed += 1;
     }
