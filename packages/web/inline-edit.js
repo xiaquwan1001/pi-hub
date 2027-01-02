@@ -440,7 +440,7 @@ export async function submitInlineEdit() {
   const item = edit.item;
   restoreAndClear(item);
   const selected = explicitModel(id);
-  const echoItem = optimisticUserItem(finalText);
+  const echoItem = optimisticUserItem(finalText, undefined, [], id);
   state.items.push(echoItem);
   appendItemEl(echoItem);
   state.pinned = true;
@@ -455,6 +455,11 @@ export async function submitInlineEdit() {
       setStreamingUi(true);
     }
   } catch (err) {
+    // 已被回显认领 = 服务端已落盘：保留气泡，不回填草稿/不误删。
+    if (echoItem.pending === false) {
+      if (edit.recordKey) dropDraftEdit(edit.recordKey);
+      return true;
+    }
     // /tree 成功但 prompt 失败：文本写回 composer 草稿 + 删 edit record（避免同一段字两份）
     if (edit.recordKey) dropDraftEdit(edit.recordKey);
     if (state.sessionId === id && state.draftKey) saveDraft(state.draftKey, finalText);
