@@ -67,22 +67,14 @@ export function handleEvent(ev) {
       composer.setStreamingUi(true); sessions.applyLocalLiveStatus({ id: state.sessionId, status: "thinking", streaming: true, compacting: false });
       break;
     }
-    case "text_delta": {
-      messages.schedulePatch(messages.textEvent(ev, "text", ev.delta, true));
+    case "text_delta":
+    case "thinking_delta":
+      messages.schedulePatch(messages.textEvent(ev, ev.type === "text_delta" ? "text" : "thinking", ev.delta, true));
       break;
-    }
-    case "text_end": {
-      messages.flushPatch(messages.textEvent(ev, "text", ev.text));
+    case "text_end":
+    case "thinking_end":
+      messages.flushPatch(messages.textEvent(ev, ev.type === "text_end" ? "text" : "thinking", ev.text));
       break;
-    }
-    case "thinking_delta": {
-      messages.schedulePatch(messages.textEvent(ev, "thinking", ev.delta, true));
-      break;
-    }
-    case "thinking_end": {
-      messages.flushPatch(messages.textEvent(ev, "thinking", ev.text));
-      break;
-    }
     case "tool_call":
     case "tool_start":
     case "tool_progress":
