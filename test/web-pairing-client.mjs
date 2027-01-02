@@ -264,5 +264,36 @@ check(
   );
 }
 
+// ---------- 8) 更新待查单与重新登录身份隔离（HU-3 复用配对环境） ----------
+{
+  const um = await load("update-model.js");
+  const origin = "https://hub.example.test";
+  const store = um.putPendingClue(um.parsePendingStore(null), origin, "sid-a", { clientRequestId: "cid-a", targetVersion: "0.93.23", updateId: null, token: "SECRET", cookie: "SECRET" });
+  const raw = um.pendingStoreSerialize(store);
+  check(
+    "更新待查单按 host+sessionId 隔离且只存非秘密线索（剔除 token/cookie）",
+    raw.includes("cid-a") && !/SECRET|token|cookie/.test(raw) && um.getPendingClue(store, origin, "sid-b") === null && um.listHostClues(store, origin).length === 1,
+    raw,
+  );
+  const adopted = um.recoverUpdateLookup({ origin, currentSessionId: "sid-b", currentClue: null, hostClues: um.listHostClues(store, origin), status: { update: { last: { id: "u1", clientRequestId: "cid-a" } } } });
+  check(
+    "OTP/设备重登换 sessionId：服务端 update.last.clientRequestId 匹配同源旧线索才接管原单",
+    adopted.action === "query" && adopted.updateId === "u1" && adopted.reason === "adopted_session" && adopted.clue.clientRequestId === "cid-a",
+    JSON.stringify(adopted),
+  );
+  const other = um.recoverUpdateLookup({ origin, currentSessionId: "sid-c", currentClue: null, hostClues: um.listHostClues(store, origin), status: { update: { last: { id: "u-other", clientRequestId: "other-cid" } } } });
+  check(
+    "另一身份的待查单不交给新登录者（即使服务端返回最近成功，本地无线索匹配不接管）",
+    other.action === "none" && other.updateId === null,
+    JSON.stringify(other),
+  );
+  const mismatch = um.recoverUpdateLookup({ origin, currentSessionId: "sid-a", currentClue: { clientRequestId: "cid-a", targetVersion: "0.93.23", updateId: null }, hostClues: [], status: { update: { last: { id: "u-other", clientRequestId: "other-cid" } } } });
+  check(
+    "当前身份丢失 202 且 update.last 无法唯一对应 ⇒ unconfirmed（不借用他人成功、不猜测 ID）",
+    mismatch.action === "unconfirmed" && mismatch.updateId === null,
+    JSON.stringify(mismatch),
+  );
+}
+
 console.log(failures === 0 ? "WEB-PAIRING-CLIENT: OK" : `WEB-PAIRING-CLIENT: ${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

@@ -390,6 +390,17 @@ async function selftest(source, realResults) {
 const source = fs.readFileSync(SRC, "utf8");
 const mod = await import(pathToFileURL(SRC).href);
 const results = runAssertions(mod);
+// HU-3 网络恢复：更新查单轮询在后台/离线/终态停，回线后只重查
+{
+  const updateModel = await import(pathToFileURL(path.join(HERE, "..", "packages", "web", "update-model.js")).href);
+  const hidden = updateModel.updatePollDecision({ task: { phase: "switching", terminal: false }, hidden: true, online: true });
+  const offline = updateModel.updatePollDecision({ task: { phase: "installed", terminal: false, errorCode: "busy" }, hidden: false, online: false });
+  const terminal = updateModel.updatePollDecision({ task: { phase: "failed", terminal: true }, hidden: false, online: true });
+  const active = updateModel.updatePollDecision({ task: { phase: "switching", terminal: false }, hidden: false, online: true });
+  const unknown = updateModel.updatePollDecision({ task: { state: "ok", phase: null, terminal: true }, hidden: false, online: true });
+  results.push({ name: "UPDATE 网络恢复：后台隐藏/离线/终态/未知阶段停轮询，活动非终态继续（回线只重查不重发）", ok: hidden.poll === false && offline.poll === false && terminal.poll === false && active.poll === true && unknown.poll === false, detail: JSON.stringify({ hidden, offline, terminal, active, unknown }) });
+}
+
 const failures = report(results);
 const total = results.length;
 console.log(`断言 ${total} 条${total >= 14 ? "（≥14）" : "（<14，K4 未达标）"}`);

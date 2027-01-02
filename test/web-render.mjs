@@ -4086,6 +4086,416 @@ function allReadRenderChecks(obs) {
   return results;
 }
 
+/** 场景 UPDATE（HU-3）：Web 更新入口/确认提交/查单恢复/严格成功核验（真 DOM + 合成 HTTP 夹具）。 */
+const SCENARIO_UPDATE_CENTER = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const updatePanel = await import(modUrl("update-panel.js"));
+    const i18nMod = await import(modUrl("i18n.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 2500) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        try { const v = fn(); if (v) return v; } catch {}
+        await wait(20);
+      }
+      return null;
+    };
+    const jsonResponse = (status, payload) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(payload),
+    });
+    const prevFetch = window.fetch;
+    const prevStorage = (() => { try { return localStorage.getItem("pihub.updatePending.v1"); } catch { return null; } })();
+    const prevSessionId = stateMod.state.sessionId;
+    const prevDraftKey = stateMod.state.draftKey;
+    const promptEl = document.getElementById("prompt");
+    const prevPrompt = promptEl ? promptEl.value : "";
+    const itemsRef = stateMod.state.items;
+    const itemsLen = stateMod.state.items.length;
+    const syncCalls = { post: 0, query: [], status: 0 };
+    const fixture = {
+      running: "0.93.22", installed: "0.93.22", webAssets: "web-v1", versionSkew: false, webAssetsSkew: false,
+      sessionId: "sid-A", canOperate: true, canUpdate: true, updateDisabledReason: null,
+      installable: { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null },
+      updateLast: null, mode: "accept",
+      task: { id: "upd-1", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } },
+    };
+    let lastPost = null;
+    const calls = [];
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = String(opts.method || "GET").toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      const rec = { url: u, method, body };
+      calls.push(rec);
+      if (u.indexOf("/v1/admin/update") === 0 && method === "POST" && u === "/v1/admin/update") {
+        syncCalls.post += 1;
+        lastPost = body;
+        if (fixture.mode === "accept") {
+          fixture.updateLast = { id: "upd-1", clientRequestId: body.clientRequestId };
+          fixture.task = { ...fixture.task, id: "upd-1", phase: "installed", terminal: false, errorCode: "busy",
+            versions: { ...fixture.task.versions, installed: "0.93.23" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-1", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "accept_failed") {
+          fixture.updateLast = { id: "upd-3", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-3", phase: "failed", terminal: true, errorCode: "rollback_failed",
+            versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-3", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "accept_rolled_back") {
+          fixture.updateLast = { id: "upd-4", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-4", phase: "rolled_back", terminal: true, errorCode: "switch_failed",
+            versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-4", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "lose_recover") {
+          fixture.updateLast = { id: "upd-2", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-2", phase: "installed", terminal: false, errorCode: "busy",
+            versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+          throw new TypeError("network lost after submit");
+        }
+        if (fixture.mode === "lose_unconfirmed") {
+          fixture.updateLast = { id: "upd-other", clientRequestId: "someone-other-request" };
+          throw new TypeError("network lost after submit");
+        }
+        return jsonResponse(409, { error: { code: "update_conflict", message: "conflict" } });
+      }
+      if (u.indexOf("/v1/admin/update/") === 0 && method === "GET") {
+        const id = decodeURIComponent(u.slice("/v1/admin/update/".length));
+        syncCalls.query.push(id);
+        if (fixture.task && fixture.task.id === id) return jsonResponse(200, fixture.task);
+        return jsonResponse(404, { error: { code: "unknown_update_id", message: "unknown" } });
+      }
+      if (u === "/v1/admin/status") {
+        syncCalls.status += 1;
+        return jsonResponse(200, {
+          ok: true, version: fixture.running,
+          service: { mode: "reexec", installedVersion: fixture.installed, versionSkew: fixture.versionSkew },
+          canOperate: fixture.canOperate, canUpdate: fixture.canUpdate, updateDisabledReason: fixture.updateDisabledReason,
+          counts: { live: 1, working: 1, parked: 0, inactive: 0, revivable: 0 },
+          liveSessions: [{ id: "s-live", title: "任务甲", work: "working", cwd: "/work/a" }],
+          update: { inProgress: Boolean(fixture.updateLast), last: fixture.updateLast },
+        });
+      }
+      if (u === "/v1/update") {
+        return jsonResponse(200, { server: { current: fixture.running, latest: fixture.running, installable: fixture.installable } });
+      }
+      if (u === "/v1/health") {
+        return jsonResponse(200, { ok: true, version: fixture.running, installedVersion: fixture.installed,
+          webAssetsVersion: fixture.webAssets, versionSkew: fixture.versionSkew, webAssetsSkew: fixture.webAssetsSkew, liveSessions: 1 });
+      }
+      if (u === "/v1/web/session") return jsonResponse(200, { ok: true, sessionId: fixture.sessionId });
+      if (u === "/v1/web/csrf") return jsonResponse(200, { csrf: "csrf-fixture" });
+      if (u === "/v1/sessions/sess-update-case") return jsonResponse(200, { session: { id: "sess-update-case" }, index: { id: "sess-update-case" }, live: true });
+      return jsonResponse(200, { ok: true });
+    };
+    try {
+      stateMod.state.sessionId = "sess-update-case";
+      stateMod.state.draftKey = "sess-update-case";
+      if (promptEl) promptEl.value = "保留中的草稿";
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      document.getElementById("btn-settings").click();
+      await wait(30);
+      document.getElementById("btn-ops-panel").click();
+      const loaded = await waitFor(() => document.getElementById("ops-update-state")?.textContent.includes("可更新到"), 2500);
+      const versionsText0 = document.getElementById("ops-update-versions")?.textContent ?? "";
+      const stateText0 = document.getElementById("ops-update-state")?.textContent ?? "";
+      const impactText = document.getElementById("ops-update-impact")?.textContent ?? "";
+      const startBtn = document.getElementById("btn-ops-update-start");
+      const confirmBtn = document.getElementById("btn-ops-update-confirm");
+      const cancelBtn = document.getElementById("btn-ops-update-cancel");
+      const confirmBox = document.getElementById("ops-update-confirm");
+      const progressText = () => document.getElementById("ops-update-progress")?.textContent ?? "";
+      const reasonText = () => document.getElementById("ops-update-reason")?.textContent ?? "";
+
+      // 只读 / 主机禁用 / 检查失败：准确原因、不显示已最新、零写入
+      fixture.canOperate = false; fixture.canUpdate = false; fixture.updateDisabledReason = "host-disabled-fixture";
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const readonlyReason = reasonText();
+      const readonlyStartDisabled = startBtn.disabled === true;
+      const postsReadonly = syncCalls.post;
+      fixture.canOperate = true; fixture.canUpdate = false;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const disabledReason = reasonText();
+      const disabledStartDisabled = startBtn.disabled === true;
+      fixture.canUpdate = true; fixture.installable = { ...fixture.installable, errorCode: "npm_unreachable", checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const failStateText = document.getElementById("ops-update-state")?.textContent ?? "";
+      const failStartDisabled = startBtn.disabled === true;
+      const failNoLatest = !failStateText.includes("已是最新");
+      fixture.installable = { ...fixture.installable, errorCode: null, checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+
+      // 确认前零写：点开始只展开确认区，不 POST；取消后仍零写
+      startBtn.click(); await wait(20);
+      const confirmShown = confirmBox.hidden === false;
+      const confirmTitle = document.getElementById("ops-update-confirm-title")?.textContent ?? "";
+      const postsBeforeConfirm = syncCalls.post;
+      cancelBtn.click(); await wait(20);
+      const confirmCanceled = confirmBox.hidden === true;
+      const postsAfterCancel = syncCalls.post;
+
+      // 确认一次只写一次（body 冻结字段 + clientRequestId 预先生成）
+      startBtn.click(); await wait(20);
+      const confirmFocused = document.activeElement === confirmBtn && confirmBtn.tagName === "BUTTON" && confirmBtn.getAttribute("type") === "button";
+      confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1 && syncCalls.query.length >= 1, 2500);
+      await wait(120);
+      const postBody = lastPost ? JSON.parse(JSON.stringify(lastPost)) : null;
+      const postCountAfterConfirm = syncCalls.post;
+      const acceptedProgress = progressText();
+      const acceptedNotSuccess = !acceptedProgress.includes("升级成功");
+      const storedRaw = (() => { try { return localStorage.getItem("pihub.updatePending.v1") || ""; } catch { return ""; } })();
+      const storedHasSecret = /token|cookie|password|authorization|csrf/i.test(storedRaw);
+      const storedHasCid = Boolean(postBody && storedRaw.includes(postBody.clientRequestId));
+
+      // installed/busy（目标已装但未生效）不算成功
+      const installedProgress = progressText();
+      const installedNotSuccess = !installedProgress.includes("升级成功") && installedProgress.includes("终态 否");
+
+      // switching 且目标版本在 health/status 可见也不算成功
+      fixture.task.phase = "switching"; fixture.task.errorCode = null;
+      fixture.task.versions = { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" };
+      fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v1";
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const switchingProgress = progressText();
+      const switchingNotSuccess = !switchingProgress.includes("升级成功") && switchingProgress.includes("切换中");
+
+      // 终态 succeeded 但 Web 构建不符 → 不报成功
+      fixture.task.phase = "succeeded"; fixture.task.terminal = true;
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const mismatchProgress = progressText();
+      const mismatchNotSuccess = !mismatchProgress.includes("升级成功") && mismatchProgress.includes("核验未通过");
+
+      // Web 构建/运行/安装版本/无 skew/会话核对一致 → 才报成功；草稿与当前会话保留
+      fixture.webAssets = "web-v2"; fixture.versionSkew = false; fixture.webAssetsSkew = false;
+      await updatePanel.refreshUpdatePanel(); await waitFor(() => progressText().includes("升级成功"), 2500);
+      const successProgress = progressText();
+      const postCountAfterSuccess = syncCalls.post;
+      const draftPreserved = promptEl ? promptEl.value === "保留中的草稿" : false;
+      const sessionPreserved = stateMod.state.sessionId === "sess-update-case";
+      const branchPreserved = stateMod.state.items === itemsRef && stateMod.state.items.length === itemsLen;
+      const sessionDetailChecked = calls.some((c) => c.method === "GET" && c.url === "/v1/sessions/sess-update-case");
+      const clueClearedAfterSuccess = (() => { try { return !localStorage.getItem("pihub.updatePending.v1"); } catch { return true; } })();
+      const queryUsedSuccess = syncCalls.query.includes("upd-1");
+
+      // 英文文案切换（同一入口）
+      i18nMod.setLocale("en", { persist: false });
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const enProgress = progressText();
+      const enHasKeys = enProgress.includes("opsUpdate.");
+      i18nMod.setLocale("zh-CN", { persist: false });
+
+      // 丢失 202：按 update.last.clientRequestId 精确恢复 updateId，不补发
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-B"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "lose_recover";
+      fixture.task = { id: "upd-2", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1, 1500);
+      await waitFor(() => syncCalls.query.includes("upd-2"), 2500);
+      await wait(60);
+      const lostPostBody = lastPost ? JSON.parse(JSON.stringify(lastPost)) : null;
+      const lostRecovered = syncCalls.query.includes("upd-2");
+      const lostPostCount = syncCalls.post;
+      const lostProgress = progressText();
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await wait(120);
+      const onlinePostCount = syncCalls.post;
+      const onlineNoResubmit = onlinePostCount === lostPostCount;
+      fixture.task.phase = "succeeded"; fixture.task.terminal = true; fixture.task.errorCode = null;
+      fixture.task.versions = { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" };
+      fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v2";
+      await updatePanel.refreshUpdatePanel(); await waitFor(() => progressText().includes("升级成功"), 2500);
+      const lostSuccess = progressText().includes("升级成功");
+
+      // 无法唯一对应：不借用最近一次他人成功，不重发，仅重查
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-C"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "lose_unconfirmed";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1, 1500);
+      await wait(150);
+      const unconfirmedProgress = progressText();
+      const unconfirmedNotSuccess = !unconfirmedProgress.includes("升级成功");
+      const unconfirmedNoBorrow = !syncCalls.query.includes("upd-other");
+      const unconfirmedStartDisabled = startBtn.disabled === true;
+      document.getElementById("btn-ops-update-refresh").click();
+      await wait(180);
+      const unconfirmedPostCount = syncCalls.post;
+      const unconfirmedRequeriesOnly = unconfirmedPostCount === 1 && !syncCalls.query.includes("upd-other");
+      const unconfirmedClueKept = (() => { try { return Boolean(localStorage.getItem("pihub.updatePending.v1")); } catch { return false; } })();
+
+      // 失败 + 回退（终态 failed / rolled_back）不报成功
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-D"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept_failed";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => progressText().includes("回退："), 2500);
+      const failedProgress = progressText();
+      const failedNotSuccess = !failedProgress.includes("升级成功") && failedProgress.includes("失败");
+
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-E"; fixture.updateLast = null; fixture.mode = "accept_rolled_back";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => progressText().includes("已回退"), 2500);
+      const rolledProgress = progressText();
+      const rolledNotSuccess = !rolledProgress.includes("升级成功") && rolledProgress.includes("已回退");
+
+      // 冷启动重入：旧 sessionId 线索 + 服务端重新鉴权返回匹配 update.last ⇒ 接管并核验成功
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-F"; fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v2";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = { id: "upd-5", clientRequestId: "cid-cold" };
+      fixture.task = { id: "upd-5", phase: "succeeded", terminal: true, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      fixture.mode = "accept";
+      const updateModelMod = await import(modUrl("update-model.js"));
+      const seeded = updateModelMod.putPendingClue(updateModelMod.parsePendingStore(null), location.origin, "sid-old", { clientRequestId: "cid-cold", targetVersion: "0.93.23", updateId: null, at: Date.now() });
+      localStorage.setItem(updateModelMod.UPDATE_PENDING_STORAGE_KEY, updateModelMod.pendingStoreSerialize(seeded));
+      updatePanel.resetUpdateCenter();
+      await updatePanel.resumeUpdateCenter();
+      await waitFor(() => progressText().includes("升级成功"), 2500);
+      const coldSuccess = progressText().includes("升级成功") && progressText().includes("0.93.23");
+      const coldQueried = syncCalls.query.includes("upd-5");
+      const coldClueCleared = !localStorage.getItem(updateModelMod.UPDATE_PENDING_STORAGE_KEY);
+
+      document.getElementById("btn-ops-close")?.click();
+      await wait(20);
+      document.getElementById("settings-close")?.click();
+      return {
+        __upd: "center", loaded: Boolean(loaded), versionsText0, stateText0, impactText,
+        readonlyReason, readonlyStartDisabled, postsReadonly,
+        disabledReason, disabledStartDisabled,
+        failStateText, failStartDisabled, failNoLatest,
+        confirmShown, confirmTitle, postsBeforeConfirm, confirmCanceled, postsAfterCancel, confirmFocused,
+        postBody, postCountAfterConfirm, acceptedProgress, acceptedNotSuccess,
+        storedHasSecret, storedHasCid,
+        installedProgress, installedNotSuccess,
+        switchingProgress, switchingNotSuccess,
+        mismatchProgress, mismatchNotSuccess,
+        successProgress, postCountAfterSuccess, draftPreserved, sessionPreserved, branchPreserved, sessionDetailChecked,
+        clueClearedAfterSuccess, queryUsedSuccess, enProgress, enHasKeys,
+        lostPostBody, lostRecovered, lostPostCount, lostProgress, onlineNoResubmit, lostSuccess,
+        unconfirmedProgress, unconfirmedNotSuccess, unconfirmedNoBorrow, unconfirmedStartDisabled,
+        unconfirmedPostCount, unconfirmedRequeriesOnly, unconfirmedClueKept,
+        failedProgress, failedNotSuccess, rolledProgress, rolledNotSuccess,
+        coldSuccess, coldQueried, coldClueCleared,
+      };
+    } finally {
+      window.fetch = prevFetch;
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      try {
+        if (prevStorage === null) localStorage.removeItem("pihub.updatePending.v1");
+        else localStorage.setItem("pihub.updatePending.v1", prevStorage);
+      } catch {}
+      stateMod.state.sessionId = prevSessionId;
+      stateMod.state.draftKey = prevDraftKey;
+      if (promptEl) promptEl.value = prevPrompt;
+    }
+  } catch (e) { return { __upd: "center", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 UPDATE 判据（HU-3）：确认前零写、一次确认只写一次、终态核验严格、丢单恢复与隔离。 */
+function updateCenterChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const u = (obs.steps ?? []).find((step) => step && step.__upd === "center") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 UPDATE（HU-3）：面板显示运行/已安装/可安装版本 + 受影响任务清单",
+    u?.loaded === true && u.versionsText0.includes("0.93.22") && u.versionsText0.includes("0.93.23") && u.versionsText0.includes("npm") && u.impactText.includes("任务甲"),
+    err(u) || JSON.stringify({ versions: u?.versionsText0, impact: u?.impactText, loaded: u?.loaded }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：只读/主机禁用/检查失败给准确原因、不显示已最新、不提交",
+    u?.readonlyReason && /只读|operator/.test(u.readonlyReason) && u.readonlyStartDisabled === true && u.postsReadonly === 0 &&
+      u.disabledReason.includes("host-disabled-fixture") && u.disabledStartDisabled === true &&
+      u.failStateText && !u.failStateText.includes("已是最新") && /失败/.test(u.failStateText) && u.failStartDisabled === true && u.failNoLatest === true,
+    err(u) || JSON.stringify({ ro: u?.readonlyReason, dis: u?.disabledReason, fail: u?.failStateText, posts: u?.postsReadonly }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：确认前只展开确认区不 POST；取消零写；确认后 clientRequestId/targetVersion/restart 冻结字段只写一次",
+    u?.confirmShown === true && u.confirmTitle.includes("0.93.23") && u.postsBeforeConfirm === 0 && u.confirmCanceled === true && u.postsAfterCancel === 0 &&
+      u.postCountAfterConfirm === 1 && u.postBody && u.postBody.confirm === "update" && u.postBody.restart === true &&
+      u.postBody.targetVersion === "0.93.23" && typeof u.postBody.clientRequestId === "string" &&
+      u.postBody.clientRequestId.length >= 1 && u.postBody.clientRequestId.length <= 128 &&
+      Object.keys(u.postBody).sort().join(",") === "clientRequestId,confirm,restart,targetVersion" && u.confirmFocused === true,
+    err(u) || JSON.stringify({ post: u?.postBody, posts: u?.postCountAfterConfirm, shown: u?.confirmShown }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：线索只存非秘密标识（无 token/cookie/csrf）且含原 clientRequestId",
+    u?.storedHasSecret === false && u.storedHasCid === true,
+    err(u) || `secret=${u?.storedHasSecret} cid=${u?.storedHasCid}`,
+  );
+  add(
+    "场景 UPDATE（HU-3）：202/installed-busy/switching（目标版本可见）/终态成功但 Web 构建不符 均不算成功",
+    u?.acceptedNotSuccess === true && u.installedNotSuccess === true && u.switchingNotSuccess === true && u.mismatchNotSuccess === true &&
+      !String(u.successProgress ?? "").includes("核验未通过"),
+    err(u) || JSON.stringify({ accepted: u?.acceptedProgress, installed: u?.installedProgress, switching: u?.switchingProgress, mismatch: u?.mismatchProgress }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：仅当终态 succeeded + 原地址健康/目标运行与安装版本/Web 构建一致 + 无 skew + 会话核对一致才报成功；草稿与当前会话保留、线索清除",
+    u?.successProgress.includes("升级成功") && u.successProgress.includes("0.93.23") && u.successProgress.includes("web-v2") &&
+      u.postCountAfterSuccess === 1 && u.draftPreserved === true && u.sessionPreserved === true && u.branchPreserved === true &&
+      u.sessionDetailChecked === true && u.clueClearedAfterSuccess === true && u.queryUsedSuccess === true,
+    err(u) || JSON.stringify({ progress: u?.successProgress, draft: u?.draftPreserved, sess: u?.sessionPreserved, clue: u?.clueClearedAfterSuccess }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：英文文案走键表（不泄漏 opsUpdate.* 键名）",
+    u?.enHasKeys === false && /succeeded/i.test(String(u.enProgress ?? "")),
+    err(u) || `en=${u?.enProgress}`,
+  );
+  add(
+    "场景 UPDATE（HU-3）：丢失 202 按 update.last.clientRequestId 精确恢复 upd-2，不补发；离线/回线不重复 POST；恢复后可核验成功",
+    u?.lostRecovered === true && u.lostPostCount === 1 && u.onlineNoResubmit === true && u.lostSuccess === true,
+    err(u) || JSON.stringify({ recovered: u?.lostRecovered, posts: u?.lostPostCount, online: u?.onlineNoResubmit, success: u?.lostSuccess, progress: u?.lostProgress }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：无法唯一对应时保持未确认、不借用最近一次他人成功、不重发、仅重查、线索保留",
+    u?.unconfirmedNotSuccess === true && u.unconfirmedNoBorrow === true && u.unconfirmedStartDisabled === true &&
+      u.unconfirmedRequeriesOnly === true && u.unconfirmedClueKept === true,
+    err(u) || JSON.stringify({ progress: u?.unconfirmedProgress, borrow: u?.unconfirmedNoBorrow, posts: u?.unconfirmedPostCount }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：冷启动重入（新 sessionId 重新鉴权）凭服务端 update.last 匹配旧线索接管原单并核验成功，线索清除",
+    u?.coldSuccess === true && u.coldQueried === true && u.coldClueCleared === true,
+    err(u) || JSON.stringify({ success: u?.coldSuccess, queried: u?.coldQueried, cleared: u?.coldClueCleared }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：失败/回退终态展示原因与回退信息且不报成功",
+    u?.failedNotSuccess === true && u.failedProgress.includes("回退失败") && u.failedProgress.includes("0.93.22") &&
+      u.rolledNotSuccess === true && u.rolledProgress.includes("切换失败") && u.rolledProgress.includes("0.93.22"),
+    err(u) || JSON.stringify({ failed: u?.failedProgress, rolled: u?.rolledProgress }),
+  );
+  return results;
+}
+
 /** 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置弹层入口 → 概览/计数/会话/诊断 → 关闭）。 */
 const SCENARIO_OPS_PANEL = `(async () => {
   try {
@@ -7319,6 +7729,10 @@ const RUNTIME_STEPS = [
   SCENARIO_ALL_READ,
   // 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置入口 → 概览/计数/会话/诊断 → 关闭）
   SCENARIO_OPS_PANEL,
+  // 场景 UPDATE（HU-3）：更新入口/确认提交/查单恢复/严格成功核验（真 DOM + 合成 HTTP 夹具）
+  { viewport: { width: 390, height: 844 } },
+  SCENARIO_UPDATE_CENTER,
+  { viewport: { width: 1400, height: 900 } },
   // 场景 P（web-scroll-top-jitter-r1 T1–T5）：上翻加载更早的回拉/级联/整屏重建/触发闸/保锚回归
   ...P_STEPS,
   // 场景 N5（user-todo-20261220-r2）：每轮 5 键 icon + 用户气泡 icon（真 DOM）
@@ -9841,6 +10255,7 @@ if (ORCHESTRATE) {
       reportResults(qrRenderChecks(obs));
       reportResults(allReadRenderChecks(obs));
       reportResults(opsPanelRenderChecks(obs));
+      reportResults(updateCenterChecks(obs));
       reportResults(prependRenderChecks(obs));
       reportResults(n5RenderChecks(obs));
       const trees = obs.steps.filter((st) => st?.__rw === "tree");

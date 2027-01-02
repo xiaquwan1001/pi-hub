@@ -242,7 +242,7 @@ export async function start() {
   composer.loadCommands().catch(() => {});
   // 两件「新手友好」的事与主流程解耦：失败不挡聊天
   panels.maybeShowFirstRun();
-  panels.checkUpdateNotice();
+  panels.checkUpdateNotice(); panels.resumeUpdateCenter();
   const remembered = store(STORE_KEYS.session);
   if (remembered && state.sessions.some((s) => s.id === remembered)) {
     await sessions.openSession(remembered);

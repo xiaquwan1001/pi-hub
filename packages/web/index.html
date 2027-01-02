@@ -406,6 +406,10 @@
         <a id="update-banner-link" href="https://github.com/xiaquwan1001/pi-hub/releases/latest" target="_blank" rel="noopener" data-i18n="updateBanner.releasePage"></a>
         <button id="update-banner-close" type="button" data-i18n-attr="aria-label:updateBanner.closeAria;title:common.close">✕</button>
       </div>
+      <div id="update-install-row" class="notice-banner-row" hidden>
+        <span id="update-install-text"></span>
+        <button id="update-install-open" class="btn" type="button" data-i18n="opsUpdate.openPanel"></button>
+      </div>
       <ul id="update-banner-notes" class="update-notes" hidden></ul>
       <button id="update-banner-more" class="update-more" type="button" data-i18n="panels.expandChanges" hidden></button>
       <ul id="update-banner-all" class="update-notes" hidden></ul>
@@ -712,6 +716,31 @@
         <div class="ops-section">
           <div class="settings-label" data-i18n="ops.counts"></div>
           <p id="ops-counts" class="hint small"></p>
+        </div>
+        <div class="ops-section" id="ops-update-section">
+          <div class="settings-label" data-i18n="opsUpdate.title"></div>
+          <p class="hint small" data-i18n="opsUpdate.subtitle"></p>
+          <div class="settings-label" data-i18n="opsUpdate.versions"></div>
+          <div id="ops-update-versions" class="ops-kv"></div>
+          <p id="ops-update-state" class="hint small"></p>
+          <p id="ops-update-reason" class="hint small ops-degrade" hidden></p>
+          <div class="settings-label" data-i18n="opsUpdate.impact"></div>
+          <div id="ops-update-impact" class="ops-kv"></div>
+          <div class="ops-actions">
+            <button id="btn-ops-update-refresh" class="btn" type="button" data-i18n="opsUpdate.refresh"></button>
+            <button id="btn-ops-update-start" class="btn primary" type="button" hidden></button>
+          </div>
+          <div id="ops-update-confirm" class="ops-section" hidden>
+            <p id="ops-update-confirm-title" class="ops-sub"></p>
+            <p id="ops-update-confirm-body" class="hint small"></p>
+            <p id="ops-update-confirm-hint" class="hint small" data-i18n="opsUpdate.confirmingHint"></p>
+            <div class="ops-actions">
+              <button id="btn-ops-update-confirm" class="btn primary" type="button" data-i18n="opsUpdate.confirm"></button>
+              <button id="btn-ops-update-cancel" class="btn" type="button" data-i18n="opsUpdate.cancel"></button>
+            </div>
+          </div>
+          <div class="settings-label" data-i18n="opsUpdate.progressTitle"></div>
+          <div id="ops-update-progress" class="ops-kv"></div>
         </div>
         <div class="ops-section">
           <div class="settings-label" data-i18n="ops.sessions"></div>

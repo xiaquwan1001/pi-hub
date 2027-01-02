@@ -854,7 +854,103 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
   check("更新横幅有前 3 条 + 展开全部两处列表", /id="update-banner-notes"/.test(html) && /id="update-banner-all"/.test(html) && /id="update-banner-more"/.test(html));
   check("横幅文案与条目由 API 字段驱动（不在前端写死 changelog）", app.includes("updateBannerView(") && app.includes("fillNotes($(\"update-banner-notes\")") && !/0\.13\.0|更新了什么[：:]/.test(app));
   check("设置面板有「关于 / 服务端」组（本版更新列表）", /id="settings-notes"/.test(html) && /id="settings-server"/.test(html) && app.includes("renderServerInfo(") && app.includes("releaseView("));
-  check("运维只读：网页不调 /v1/admin 写路由", !/\/v1\/admin\/(restart|update|settings)/.test(app) && app.includes("/v1/health"));
+  const updatePanelSrc = read("web/update-panel.js");
+  const updateModelSrc = read("web/update-model.js");
+  const opsPanelSrc = read("web/ops-panel.js");
+  check(
+    "运维更新（HU-3）：未授权/未确认不写；ops-panel 保持只读，确认后只经 update-panel 提交 admin-update 一次",
+    !/\/v1\/admin\/(restart|update|settings)/.test(app) &&
+      !/method:\s*["'](POST|DELETE|PUT|PATCH)["']/.test(opsPanelSrc) && !/admin-update/.test(opsPanelSrc) &&
+      (updatePanelSrc.match(/endpointPath\("admin-update"\)/g) ?? []).length === 1 &&
+      updatePanelSrc.includes('endpointPath("admin-update-state"') &&
+      updatePanelSrc.includes('endpointPath("admin-status")') &&
+      updatePanelSrc.includes('endpointPath("update-check")') &&
+      updatePanelSrc.includes('endpointPath("health")') &&
+      updatePanelSrc.includes('endpointPath("web-session")') &&
+      /method:\s*"POST",\s*body:\s*\{\s*confirm:\s*"update",\s*restart:\s*true,\s*targetVersion,\s*clientRequestId/.test(updatePanelSrc) &&
+      updatePanelSrc.includes("newClientRequestId()") && updatePanelSrc.includes("recoverUpdateLookup") &&
+      updatePanelSrc.includes("verifyUpdateSuccess") &&
+      !/server\?\.latest|server\.latest/.test((updatePanelSrc + "\n" + updateModelSrc).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")),
+  );
+  check(
+    "运维更新（HU-3）：index.html 更新面板/横幅入口 + 双语 opsUpdate.* 键齐（含确认/失败/未确认/只读禁用原因）",
+    ["ops-update-section", "ops-update-versions", "ops-update-impact", "btn-ops-update-start", "ops-update-confirm", "btn-ops-update-confirm", "btn-ops-update-refresh", "update-install-row", "update-install-open"].every((id) => html.includes(`id="${id}"`)) &&
+      ["opsUpdate.title", "opsUpdate.confirm", "opsUpdate.success", "opsUpdate.reason.readonly", "opsUpdate.reason.disabled", "opsUpdate.reason.unconfirmed", "opsUpdate.state.check_failed", "opsUpdate.error.rollback_failed"].every((k) => ZH[k] && EN_TABLE[k]),
+  );
+  const updateModelMod = await import(pathToFileURL(path.join(WEB, "update-model.js")).href);
+  check(
+    "运维更新模型：只信 server.installable；检查失败/过期/缺时间不显示已最新也不提交",
+    (() => {
+      const valid = { server: { current: "0.93.22", latest: "9.9.9", installable: { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null } } };
+      const ok = updateModelMod.updateSummaryView({ update: valid, health: { version: "0.93.22", installedVersion: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const fail = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", latest: "9.9.9", installable: { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: "registry_down" } } }, health: { version: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const stale = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", installable: { version: "0.93.23", source: "npm-registry", checkedAt: "2020-01-01T00:00:00.000Z", errorCode: null } } }, health: { version: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const latestOnly = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", latest: "0.93.30" } }, health: { version: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const ro = updateModelMod.updateSummaryView({ update: valid, health: { version: "0.93.22" }, status: { canOperate: false, canUpdate: false } });
+      const same = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", installable: { version: "0.93.22", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null } } }, health: { version: "0.93.22", installedVersion: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      return ok.state === "available" && ok.targetVersion === "0.93.23" && ok.submitAllowed === true && ok.running === "0.93.22" &&
+        fail.state === "check_failed" && fail.submitAllowed === false &&
+        stale.state === "unverified" && stale.submitAllowed === false &&
+        latestOnly.state === "unsupported" && latestOnly.targetVersion === null &&
+        ro.state === "available" && ro.canOperate === false && ro.submitAllowed === false &&
+        same.state === "up_to_date" && same.submitAllowed === false;
+    })(),
+  );
+  check(
+    "运维更新模型：只用 phase/terminal 判进度；202/installed/switching/退出0 不成功，严格健康+Web构建+skew+会话核验",
+    (() => {
+      const acc = updateModelMod.updateTaskView({ id: "u1", state: "ok", phase: "installed", terminal: false, versions: { target: "0.93.23" } });
+      const sw = updateModelMod.updateTaskView({ id: "u1", state: "ok", phase: "switching", terminal: false });
+      const okTask = { id: "u1", phase: "succeeded", terminal: true, errorCode: null, versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" }, rollback: { attempted: false } };
+      const healthOk = { version: "0.93.23", installedVersion: "0.93.23", webAssetsVersion: "web-v2", versionSkew: false, webAssetsSkew: false };
+      const good = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const badHealth = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, version: "0.93.22" }, session: { ok: true }, sessionPreserved: true });
+      const badAssets = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, webAssetsVersion: "web-v1" }, session: { ok: true }, sessionPreserved: true });
+      const badSkew = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, webAssetsSkew: true }, session: { ok: true }, sessionPreserved: true });
+      const badSession = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: false });
+      const badPhase = updateModelMod.verifyUpdateSuccess({ ...okTask, phase: "installed", terminal: false }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const rolled = updateModelMod.verifyUpdateSuccess({ ...okTask, rollback: { attempted: true } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      return acc && acc.terminal === false && sw && sw.terminal === false &&
+        good.ok === true && badHealth.ok === false && badAssets.ok === false && badSkew.ok === false && badSession.ok === false && badPhase.ok === false && rolled.ok === false;
+    })(),
+  );
+  check(
+    "运维更新模型：丢失202按 update.last.clientRequestId 精确恢复；不唯一=unconfirmed；跨身份/他人成功不接管",
+    (() => {
+      const clue = { clientRequestId: "cid-1", targetVersion: "0.93.23", updateId: null };
+      const matched = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s1", currentClue: clue, status: { update: { last: { id: "u1", clientRequestId: "cid-1" } } } });
+      const mismatch = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s1", currentClue: clue, status: { update: { last: { id: "u9", clientRequestId: "other" } } } });
+      const missing = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s1", currentClue: clue, status: { update: { last: { id: "u9", clientRequestId: "cid-1" } } } });
+      const stored = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s1", currentClue: { ...clue, updateId: "u2" }, status: null });
+      const adopted = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s2", currentClue: null, hostClues: [{ sessionId: "s1", ...clue }], status: { update: { last: { id: "u1", clientRequestId: "cid-1" } } } });
+      const otherIdentity = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s3", currentClue: null, hostClues: [{ sessionId: "s1", ...clue }], status: { update: { last: { id: "u9", clientRequestId: "someone-else" } } } });
+      const none = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s4", currentClue: null, hostClues: [], status: { update: { last: { id: "u9", clientRequestId: "cid-1" } } } });
+      return matched.action === "query" && matched.updateId === "u1" && matched.reason === "last_matched" &&
+        mismatch.action === "unconfirmed" && mismatch.updateId === null &&
+        missing.action === "query" && missing.updateId === "u9" &&
+        stored.action === "query" && stored.updateId === "u2" &&
+        adopted.action === "query" && adopted.updateId === "u1" && adopted.reason === "adopted_session" &&
+        otherIdentity.action === "none" && otherIdentity.updateId === null &&
+        none.action === "none";
+    })(),
+  );
+  check(
+    "运维更新模型：线索只存非秘密字段按 origin+sessionId 隔离；poll 在 hidden/offline/terminal 停",
+    (() => {
+      const store = updateModelMod.putPendingClue(updateModelMod.parsePendingStore(null), "https://h", "s1", { clientRequestId: "cid-1", targetVersion: "0.93.23", token: "SECRET", cookie: "SECRET", at: 1 });
+      const raw = updateModelMod.pendingStoreSerialize(store);
+      const hidden = updateModelMod.updatePollDecision({ task: { phase: "switching", terminal: false }, hidden: true, online: true });
+      const offline = updateModelMod.updatePollDecision({ task: { phase: "switching", terminal: false }, hidden: false, online: false });
+      const term = updateModelMod.updatePollDecision({ task: { phase: "succeeded", terminal: true }, hidden: false, online: true });
+      const active = updateModelMod.updatePollDecision({ task: { phase: "switching", terminal: false }, hidden: false, online: true });
+      const id = updateModelMod.newClientRequestId();
+      return !/SECRET|token|cookie/.test(raw) && raw.includes("cid-1") &&
+        updateModelMod.getPendingClue(store, "https://h", "s2") === null &&
+        updateModelMod.listHostClues(store, "https://h").length === 1 &&
+        hidden.poll === false && offline.poll === false && term.poll === false && active.poll === true &&
+        typeof id === "string" && id.length >= 1 && id.length <= 128;
+    })(),
+  );
 }
 
 // ---------- 25c) 设置面板宽度 + 分组折叠/缩进（bug 2） ----------
