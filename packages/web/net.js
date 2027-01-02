@@ -146,12 +146,12 @@ async function request(path, options = {}) {
   }
 }
 
-/** CSRF 过期/会话重建时刷新一次再重试（其余错误原样抛）。 */
+/** CSRF 过期/会话重建时刷新一次再重试（其余错误原样抛）；noCsrfRetry 的写请求不自动重发。 */
 export async function api(path, options = {}) {
   try {
     return await request(path, options);
   } catch (err) {
-    if (!options.sensitive && err instanceof ApiError && err.code === "csrf") {
+    if (!options.sensitive && !options.noCsrfRetry && err instanceof ApiError && err.code === "csrf") {
       await loadCsrf();
       return await request(path, options);
     }

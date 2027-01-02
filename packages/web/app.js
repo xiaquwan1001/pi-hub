@@ -213,7 +213,7 @@ export function handleEvent(ev) {
   }
 }
 export function showLogin(message) {
-  closeSessionTree(); $("boot")?.remove(); $("app").hidden = true;
+  panels.resetUpdateCenter(); closeSessionTree(); $("boot")?.remove(); $("app").hidden = true;
   // 更新横幅现在是 `<body>` 直接子节点（不再继承 `#app` 的 hidden）：退出登录时得自己收起来，
   // 否则登录页上方会挂着一条「有新版本」提示
   $("update-banner").hidden = true;
@@ -242,7 +242,6 @@ export async function start() {
   composer.loadCommands().catch(() => {});
   // 两件「新手友好」的事与主流程解耦：失败不挡聊天
   panels.maybeShowFirstRun();
-  panels.checkUpdateNotice(); panels.resumeUpdateCenter();
   const remembered = store(STORE_KEYS.session);
   if (remembered && state.sessions.some((s) => s.id === remembered)) {
     await sessions.openSession(remembered);
@@ -253,10 +252,11 @@ export async function start() {
     // 不要再 loadSessions 一次（那会整块重建抽屉 = 第二次闪烁）。
     dialogs.showDrawer();
   }
+  panels.checkUpdateNotice(); panels.resumeUpdateCenter().catch(() => {});
 }
 async function logout() {
   // 即使 csrf 过期也要清本地状态
-  await net.api(endpointPath("web-logout"), { method: "POST", body: {} }).catch(() => {});
+  panels.resetUpdateCenter(); await net.api(endpointPath("web-logout"), { method: "POST", body: {} }).catch(() => {});
   net.stopStream(); net.stopGlobalStream();
   state.sessionId = null; state.csrf = null; clearPairedDevice(); net.markAuthed(false); // 退出同时清 Keystore 设备令牌/登录标记
   resetNegotiationState(state);

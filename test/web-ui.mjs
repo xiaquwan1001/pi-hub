@@ -868,6 +868,10 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       updatePanelSrc.includes('endpointPath("health")') &&
       updatePanelSrc.includes('endpointPath("web-session")') &&
       /method:\s*"POST",\s*body:\s*\{\s*confirm:\s*"update",\s*restart:\s*true,\s*targetVersion,\s*clientRequestId/.test(updatePanelSrc) &&
+      updatePanelSrc.includes("noCsrfRetry: true") && updatePanelSrc.includes("preflighting") &&
+      updatePanelSrc.includes("endpointPath(\"web-csrf\")") &&
+      read("web/app.js").includes("panels.resetUpdateCenter()") &&
+      read("web/app.js").indexOf("panels.resumeUpdateCenter()") > read("web/app.js").indexOf("await sessions.openSession(remembered)") &&
       updatePanelSrc.includes("newClientRequestId()") && updatePanelSrc.includes("recoverUpdateLookup") &&
       updatePanelSrc.includes("verifyUpdateSuccess") &&
       !/server\?\.latest|server\.latest/.test((updatePanelSrc + "\n" + updateModelSrc).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")),
@@ -888,12 +892,17 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       const latestOnly = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", latest: "0.93.30" } }, health: { version: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
       const ro = updateModelMod.updateSummaryView({ update: valid, health: { version: "0.93.22" }, status: { canOperate: false, canUpdate: false } });
       const same = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", installable: { version: "0.93.22", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null } } }, health: { version: "0.93.22", installedVersion: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const unknown = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", installable: { version: "0.93.23", source: "unknown", checkedAt: new Date().toISOString(), errorCode: null } } }, health: { version: "0.93.22", installedVersion: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
+      const unknownSame = updateModelMod.updateSummaryView({ update: { server: { current: "0.93.22", installable: { version: "0.93.22", source: "unknown", checkedAt: new Date().toISOString(), errorCode: null } } }, health: { version: "0.93.22", installedVersion: "0.93.22" }, status: { canOperate: true, canUpdate: true } });
       return ok.state === "available" && ok.targetVersion === "0.93.23" && ok.submitAllowed === true && ok.running === "0.93.22" &&
         fail.state === "check_failed" && fail.submitAllowed === false &&
         stale.state === "unverified" && stale.submitAllowed === false &&
         latestOnly.state === "unsupported" && latestOnly.targetVersion === null &&
         ro.state === "available" && ro.canOperate === false && ro.submitAllowed === false &&
-        same.state === "up_to_date" && same.submitAllowed === false;
+        same.state === "up_to_date" && same.submitAllowed === false &&
+        unknown.state === "unverified" && unknown.checkReason === "source_unknown" && unknown.submitAllowed === false &&
+        unknownSame.state === "unverified" && unknownSame.submitAllowed === false &&
+        updateModelMod.updateInstallNotice({ server: { current: "0.93.22", installable: { version: "0.93.23", source: "unknown", checkedAt: new Date().toISOString() } } }) === null;
     })(),
   );
   check(
@@ -902,16 +911,24 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       const acc = updateModelMod.updateTaskView({ id: "u1", state: "ok", phase: "installed", terminal: false, versions: { target: "0.93.23" } });
       const sw = updateModelMod.updateTaskView({ id: "u1", state: "ok", phase: "switching", terminal: false });
       const okTask = { id: "u1", phase: "succeeded", terminal: true, errorCode: null, versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" }, rollback: { attempted: false } };
-      const healthOk = { version: "0.93.23", installedVersion: "0.93.23", webAssetsVersion: "web-v2", versionSkew: false, webAssetsSkew: false };
+      const healthOk = { ok: true, version: "0.93.23", installedVersion: "0.93.23", webAssetsVersion: "web-v2", versionSkew: false, webAssetsSkew: false };
       const good = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
       const badHealth = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, version: "0.93.22" }, session: { ok: true }, sessionPreserved: true });
+      const badHealthOk = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, ok: false }, session: { ok: true }, sessionPreserved: true });
       const badAssets = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, webAssetsVersion: "web-v1" }, session: { ok: true }, sessionPreserved: true });
       const badSkew = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: { ...healthOk, webAssetsSkew: true }, session: { ok: true }, sessionPreserved: true });
+      const badTaskRunning = updateModelMod.verifyUpdateSuccess({ ...okTask, versions: { ...okTask.versions, running: "0.93.22" } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const badTaskInstalled = updateModelMod.verifyUpdateSuccess({ ...okTask, versions: { ...okTask.versions, installed: "0.93.22" } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const missingEvidence = updateModelMod.verifyUpdateSuccess({ ...okTask, versions: { target: "0.93.23", webAssetsVersion: "web-v2" } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
       const badSession = updateModelMod.verifyUpdateSuccess(okTask, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: false });
       const badPhase = updateModelMod.verifyUpdateSuccess({ ...okTask, phase: "installed", terminal: false }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const noRollbackFact = updateModelMod.verifyUpdateSuccess(updateModelMod.updateTaskView({ ...okTask, rollback: {} }), { targetVersion: "0.93.23", health: healthOk, session: { ok: true } });
       const rolled = updateModelMod.verifyUpdateSuccess({ ...okTask, rollback: { attempted: true } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
+      const rolledReason = updateModelMod.verifyUpdateSuccess({ ...okTask, rollback: { attempted: false, restoredVersion: "0.93.22", reasonCode: "switch_failed" } }, { targetVersion: "0.93.23", health: healthOk, session: { ok: true }, sessionPreserved: true });
       return acc && acc.terminal === false && sw && sw.terminal === false &&
-        good.ok === true && badHealth.ok === false && badAssets.ok === false && badSkew.ok === false && badSession.ok === false && badPhase.ok === false && rolled.ok === false;
+        good.ok === true && badHealth.ok === false && badHealthOk.ok === false && badAssets.ok === false && badSkew.ok === false &&
+        badTaskRunning.ok === false && badTaskInstalled.ok === false && missingEvidence.ok === false &&
+        badSession.ok === false && badPhase.ok === false && noRollbackFact.ok === false && rolled.ok === false && rolledReason.ok === false;
     })(),
   );
   check(
@@ -925,13 +942,23 @@ check("组头 ⋮ 按钮有样式", /\.group-title\s+\.group-more\s*\{/.test(css
       const adopted = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s2", currentClue: null, hostClues: [{ sessionId: "s1", ...clue }], status: { update: { last: { id: "u1", clientRequestId: "cid-1" } } } });
       const otherIdentity = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s3", currentClue: null, hostClues: [{ sessionId: "s1", ...clue }], status: { update: { last: { id: "u9", clientRequestId: "someone-else" } } } });
       const none = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s4", currentClue: null, hostClues: [], status: { update: { last: { id: "u9", clientRequestId: "cid-1" } } } });
+      const conflictId = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s1", currentClue: { ...clue, updateId: "u-202" }, status: { update: { last: { id: "u-other", clientRequestId: "cid-1" } } } });
+      const adoptKnown = (id) => updateModelMod.recoverUpdateLookup({
+        origin: "https://h", currentSessionId: "s2", hostClues: [{ ...clue, sessionId: "s1", updateId: "u-202" }],
+        status: { update: { last: { id, clientRequestId: clue.clientRequestId } } },
+      });
+      const changedId = adoptKnown("u-other");
+      const ambiguousAdopt = updateModelMod.recoverUpdateLookup({ origin: "https://h", currentSessionId: "s2", currentClue: null, hostClues: [{ sessionId: "s1", ...clue }, { sessionId: "s0", ...clue, targetVersion: "0.93.24" }], status: { update: { last: { id: "u1", clientRequestId: "cid-1" } } } });
       return matched.action === "query" && matched.updateId === "u1" && matched.reason === "last_matched" &&
         mismatch.action === "unconfirmed" && mismatch.updateId === null &&
         missing.action === "query" && missing.updateId === "u9" &&
         stored.action === "query" && stored.updateId === "u2" &&
         adopted.action === "query" && adopted.updateId === "u1" && adopted.reason === "adopted_session" &&
         otherIdentity.action === "none" && otherIdentity.updateId === null &&
-        none.action === "none";
+        none.action === "none" &&
+        conflictId.action === "query" && conflictId.updateId === "u-202" &&
+        adoptKnown("u-202").updateId === "u-202" && changedId.action === "unconfirmed" && changedId.updateId === null &&
+        ambiguousAdopt.action === "unconfirmed" && ambiguousAdopt.updateId === null && ambiguousAdopt.reason === "ambiguous_match";
     })(),
   );
   check(

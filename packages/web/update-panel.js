@@ -4,7 +4,7 @@
 import { $, state } from "./state.js";
 import { api, loadCsrf, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
-import { t, tError } from "./i18n.js";
+import { t } from "./i18n.js";
 import {
   UPDATE_PENDING_STORAGE_KEY,
   getPendingClue,
@@ -15,12 +15,11 @@ import {
   putPendingClue,
   recoverUpdateLookup,
   removePendingClue,
-  updateErrorTextKey,
-  updatePhaseTextKey,
   updateSummaryView,
   updateTaskView,
   verifyUpdateSuccess,
 } from "./update-model.js";
+import { blockedReason, hasActiveTask, hasPendingClue, renderUpdatePanel } from "./update-view.js";
 
 const runtime = {
   identity: null,
@@ -39,6 +38,7 @@ const runtime = {
   verified: false,
   confirming: false,
   clientRequestId: null,
+  preflighting: false,
   submitting: false,
   postAttempted: false,
   unconfirmedReason: null,
@@ -48,12 +48,12 @@ const runtime = {
   verifyTimer: null,
   bound: false,
   openPanelCallback: null,
+  epoch: 0,
+  originalSessionId: undefined,
 };
 
 const isOnline = () => !runtime.offline;
 const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
-const UNCONFIRMED_REASONS = new Set(["unconfirmed", "missing_id", "last_mismatch", "needs_auth", "unknown_update", "unknown_phase", "unreachable"]);
-const isUnconfirmedReason = (reason) => Boolean(reason && UNCONFIRMED_REASONS.has(reason));
 const errorInfo = (err) => ({ status: Number(err?.status) || 0, code: err?.code ?? null, message: String(err?.message ?? err ?? "") });
 const safe = async (promise) => {
   try { return { ok: true, value: await promise, error: null }; } catch (err) { return { ok: false, value: null, error: errorInfo(err) }; }
@@ -95,6 +95,54 @@ function stopVerifyTimer() {
   if (runtime.verifyTimer) { clearTimeout(runtime.verifyTimer); runtime.verifyTimer = null; }
 }
 function stopTimers() { stopPollTimer(); stopVerifyTimer(); }
+const nonEmpty = (value) => (typeof value === "string" && value.trim() ? value.trim() : null);
+const stale = (epoch) => epoch !== runtime.epoch;
+
+function clearTransientState() {
+  stopTimers();
+  runtime.update = null;
+  runtime.health = null;
+  runtime.status = null;
+  runtime.summary = null;
+  runtime.errors = { update: null, health: null, status: null, identity: null };
+  runtime.clue = null;
+  runtime.clueSessionId = null;
+  runtime.updateId = null;
+  runtime.targetVersion = null;
+  runtime.task = null;
+  runtime.verifying = false;
+  runtime.verifyReasons = [];
+  runtime.verified = false;
+  runtime.confirming = false;
+  runtime.clientRequestId = null;
+  runtime.preflighting = false;
+  runtime.submitting = false;
+  runtime.postAttempted = false;
+  runtime.unconfirmedReason = null;
+  runtime.lastError = null;
+  runtime.originalSessionId = undefined;
+}
+
+/** 身份变化（换 sessionId 或会话失效）：停定时器、清内存态并递增 epoch 使陈旧异步响应失效。 */
+function applyIdentity(identity) {
+  const prev = runtime.identity;
+  const prevSid = prev?.sessionId ?? null;
+  const nextSid = identity?.sessionId ?? null;
+  const changed = Boolean(prev) && prevSid !== nextSid;
+  if (changed) {
+    stopTimers();
+    runtime.epoch += 1;
+    clearTransientState();
+    runtime.identity = identity;
+    render();
+    return true;
+  }
+  runtime.identity = identity;
+  return false;
+}
+function ensureOriginalSession() {
+  if (runtime.originalSessionId === undefined) runtime.originalSessionId = state.sessionId ?? null;
+}
 
 function schedulePoll(ms = 800) {
   stopPollTimer();
@@ -115,247 +163,44 @@ function scheduleVerify(fn, ms = 1200) {
   }, ms);
 }
 
-function line(box, text, className = "hint small") {
-  const div = document.createElement("div");
-  if (className) div.className = className;
-  div.textContent = text;
-  box.append(div);
-  return div;
-}
-
-function sessionStateLabel(row) {
-  if (row?.work === "working") return t("ops.stateActive");
-  if (row?.presence === "external") return t("ops.stateExternal");
-  if (row?.presence === "attached") return t("ops.stateAttached");
-  if (row?.parked === true) return t("ops.stateParked");
-  if (row?.presence === "closed") return t("ops.stateClosed");
-  return t("ops.stateInactive");
-}
-
-function sourceLabel(source) {
-  if (source === "npm-registry" || source === "custom-command") return t(`opsUpdate.source.${source}`);
-  return t("opsUpdate.source.unknown");
-}
-
-function checkReasonLabel(reason) {
-  if (!reason) return t("opsUpdate.check.unsupported");
-  if (reason === "unsupported" || reason === "installable_missing" || reason === "checked_at_missing" || reason === "stale" || reason === "version_unparsed") {
-    return t(`opsUpdate.check.${reason}`);
-  }
-  return String(reason);
-}
-
-function hasPendingClue() {
-  return Boolean(runtime.clue || runtime.updateId || runtime.postAttempted);
-}
-function hasActiveTask() {
-  return Boolean(runtime.task && !runtime.task.terminal && runtime.task.phase);
-}
-
-function blockedReason() {
-  if (runtime.offline || !isOnline()) return t("opsUpdate.reason.offline");
-  const statusErr = runtime.errors.status;
-  if (statusErr?.status === 403) return t("opsUpdate.reason.needsAuth");
-  if (statusErr?.status === 404) return t("opsUpdate.reason.needUpgrade");
-  const s = runtime.summary;
-  if (!s) return t("opsUpdate.reason.unavailable");
-  if (!s.canOperate) return t("opsUpdate.reason.readonly");
-  if (!s.canUpdate) return s.disabledReason ? t("opsUpdate.reason.disabled", { reason: s.disabledReason }) : t("opsUpdate.reason.disabledNoReason");
-  if (s.state === "check_failed") return t("opsUpdate.state.check_failed", { reason: checkReasonLabel(s.checkReason) });
-  if (s.state === "unverified") return t("opsUpdate.state.unverified", { reason: checkReasonLabel(s.checkReason) });
-  if (s.state === "unsupported") return t("opsUpdate.reason.needUpgrade");
-  if (!s.submitAllowed) {
-    if (s.state === "up_to_date") return t("opsUpdate.state.up_to_date");
-    if (s.state === "ahead") return t("opsUpdate.state.ahead");
-    return t("opsUpdate.reason.unavailable");
-  }
-  if (!runtime.identity?.ok || !currentSessionId()) return t("opsUpdate.reason.identityMissing");
-  if (hasPendingClue()) {
-    if (isUnconfirmedReason(runtime.unconfirmedReason)) return t("opsUpdate.reason.unconfirmed");
-    if (runtime.confirming) return t("opsUpdate.confirmingHint");
-    return t("opsUpdate.phase.installed");
-  }
-  if (hasActiveTask()) return t("opsUpdate.phase.switching");
-  return "";
-}
-
-function renderVersions() {
-  const box = $("ops-update-versions");
-  if (!box) return;
-  box.textContent = "";
-  const s = runtime.summary;
-  if (!s) { line(box, t("opsUpdate.state.unsupported")); return; }
-  const targetText = s.installable?.version ?? "?";
-  line(box, t("opsUpdate.versionsLine", { running: s.running ?? "?", installed: s.installed ?? "?", target: targetText }));
-  if (s.installable?.version) {
-    line(box, t("opsUpdate.installableLine", {
-      target: s.installable.version,
-      source: sourceLabel(s.installable.source),
-      checkedAt: s.installable.checkedAt ?? "?",
-    }));
-  } else {
-    line(box, t("opsUpdate.installableMissing"));
-  }
-  if (s.installable?.errorCode) line(box, t("opsUpdate.state.check_failed", { reason: s.installable.errorCode }));
-}
-
-function renderStateAndReason() {
-  const stateEl = $("ops-update-state");
-  const reasonEl = $("ops-update-reason");
-  const s = runtime.summary;
-  if (stateEl) {
-    stateEl.textContent = "";
-    if (!s) stateEl.textContent = t("opsUpdate.state.unsupported");
-    else if (s.state === "available") stateEl.textContent = t("opsUpdate.state.available", { target: s.targetVersion ?? s.installable?.version ?? "?" });
-    else if (s.state === "up_to_date") stateEl.textContent = t("opsUpdate.state.up_to_date");
-    else if (s.state === "ahead") stateEl.textContent = t("opsUpdate.state.ahead");
-    else if (s.state === "pending_switch") stateEl.textContent = t("opsUpdate.state.pending_switch", { target: s.targetVersion ?? "?", running: s.running ?? "?" });
-    else if (s.state === "check_failed") stateEl.textContent = t("opsUpdate.state.check_failed", { reason: checkReasonLabel(s.checkReason) });
-    else if (s.state === "unverified") stateEl.textContent = t("opsUpdate.state.unverified", { reason: checkReasonLabel(s.checkReason) });
-    else stateEl.textContent = t("opsUpdate.state.unsupported");
-  }
-  if (reasonEl) {
-    const blocked = blockedReason();
-    const extra = isUnconfirmedReason(runtime.unconfirmedReason) ? t("opsUpdate.reason.unconfirmed") : "";
-    const msg = runtime.lastError && runtime.lastError.status
-      ? `${tError(runtime.lastError)}${blocked ? ` · ${blocked}` : ""}`
-      : (hasPendingClue() ? extra || blocked : blocked);
-    reasonEl.textContent = msg;
-    reasonEl.hidden = !msg;
-  }
-}
-
-function renderImpact() {
-  const box = $("ops-update-impact");
-  if (!box) return;
-  box.textContent = "";
-  const s = runtime.summary;
-  if (!s || !s.liveSessions) { line(box, t("opsUpdate.impactUnavailable")); return; }
-  const c = s.counts ?? {};
-  line(box, t("opsUpdate.impact", { live: c.live ?? s.liveSessions.length ?? 0, working: c.working ?? 0, parked: c.parked ?? 0 }));
-  if (!s.liveSessions.length) { line(box, t("opsUpdate.impactNone")); return; }
-  for (const row of s.liveSessions) {
-    const title = row.title || row.name || row.id || "?";
-    line(box, t("ops.sessionRow", { title, state: sessionStateLabel(row), cwd: row.cwd ?? "-" }), "hint small ops-session-row");
-  }
-}
-
-function renderProgress() {
-  const box = $("ops-update-progress");
-  if (!box) return;
-  box.textContent = "";
-  if (runtime.verified) {
-    const target = runtime.task?.versions?.target ?? runtime.targetVersion ?? "?";
-    const web = runtime.task?.versions?.webAssetsVersion ?? runtime.health?.webAssetsVersion ?? "?";
-    line(box, t("opsUpdate.success", { target, web }));
-    return;
-  }
-  if (runtime.verifying) { line(box, t("opsUpdate.verifyPending")); return; }
-  if (runtime.verifyReasons?.length) {
-    line(box, t("opsUpdate.verifyFailed", { reasons: runtime.verifyReasons.join(", ") }));
-  }
-  if (isUnconfirmedReason(runtime.unconfirmedReason)) {
-    line(box, t("opsUpdate.reason.unconfirmed"));
-  }
-  const task = runtime.task;
-  if (task) {
-    const phaseText = task.phase ? t(updatePhaseTextKey(task.phase)) : t("opsUpdate.phase.unknown");
-    line(box, t("opsUpdate.taskLine", {
-      id: task.id ?? runtime.updateId ?? "?",
-      phase: phaseText,
-      terminal: task.terminal ? t("opsUpdate.terminalYes") : t("opsUpdate.terminalNo"),
-    }));
-    if (task.versions) {
-      line(box, t("opsUpdate.versionsTask", {
-        target: task.versions.target ?? "?",
-        installed: task.versions.installed ?? "?",
-        running: task.versions.running ?? "?",
-        web: task.versions.webAssetsVersion ?? "?",
-      }));
-    }
-    if (task.rollback?.attempted || task.rollback?.restoredVersion || task.rollback?.reasonCode) {
-      line(box, t("opsUpdate.rollbackLine", {
-        attempted: task.rollback?.attempted ? t("opsUpdate.terminalYes") : t("opsUpdate.terminalNo"),
-        restored: task.rollback?.restoredVersion ?? "-",
-        reason: task.rollback?.reasonCode ?? "-",
-      }));
-    }
-    if (task.errorCode) {
-      const key = updateErrorTextKey(task.errorCode);
-      line(box, key ? t(key) : String(task.errorCode));
-    }
-  } else if (!isUnconfirmedReason(runtime.unconfirmedReason) && !runtime.verifyReasons?.length) {
-    if (runtime.verifying) { /* already rendered */ }
-    else if (runtime.clue && !runtime.updateId) line(box, t("opsUpdate.reason.unconfirmed"));
-    else if (!runtime.lastError && !hasPendingClue()) line(box, t("opsUpdate.noTask"));
-  }
-}
-
-function renderButtons() {
-  const start = $("btn-ops-update-start");
-  const confirm = $("ops-update-confirm");
-  const confirmBtn = $("btn-ops-update-confirm");
-  const s = runtime.summary;
-  const target = s?.targetVersion ?? s?.installable?.version ?? null;
-  if (start) {
-    start.hidden = !target;
-    if (target) start.textContent = t("opsUpdate.start", { target });
-    start.disabled = Boolean(blockedReason()) || runtime.confirming || runtime.submitting || !s?.submitAllowed;
-    start.setAttribute("aria-disabled", start.disabled ? "true" : "false");
-  }
-  if (confirm) confirm.hidden = !runtime.confirming;
-  if (confirm) {
-    const tEl = $("ops-update-confirm-title");
-    const bEl = $("ops-update-confirm-body");
-    const targetNow = runtime.targetVersion ?? target ?? "?";
-    if (tEl) tEl.textContent = t("opsUpdate.confirmTitle", { target: targetNow });
-    if (bEl) bEl.textContent = t("opsUpdate.confirmBody", { target: targetNow });
-  }
-  if (confirmBtn) confirmBtn.disabled = runtime.submitting || runtime.postAttempted;
-}
-
-function render() {
-  if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
-  if (!$("ops-update-section")) return;
-  renderVersions();
-  renderStateAndReason();
-  renderImpact();
-  renderProgress();
-  renderButtons();
-}
+const render = () => renderUpdatePanel(runtime);
 
 async function fetchIdentity() {
+  const epoch = runtime.epoch;
   const res = await safe(api(endpointPath("web-session")));
+  if (stale(epoch)) return null;
   runtime.errors.identity = res.error;
   if (res.ok) {
     const session = res.value;
-    runtime.identity = {
+    applyIdentity({
       ok: session?.ok === true,
       sessionId: typeof session?.sessionId === "string" && session.sessionId ? session.sessionId : null,
-    };
+    });
   } else {
-    runtime.identity = { ok: false, sessionId: null };
+    applyIdentity({ ok: false, sessionId: null });
   }
   return runtime.identity;
 }
 
 async function fetchBundle() {
+  const epoch = runtime.epoch;
   const [u, h, s, id] = await Promise.all([
     safe(api(endpointPath("update-check"))),
     safe(api(endpointPath("health"))),
     safe(api(endpointPath("admin-status"))),
     safe(api(endpointPath("web-session"))),
   ]);
+  if (stale(epoch)) return runtime;
   runtime.errors = { update: u.error, health: h.error, status: s.error, identity: id.error };
   runtime.update = u.ok ? u.value : null;
   runtime.health = h.ok ? h.value : null;
   runtime.status = s.ok ? s.value : null;
   if (id.ok) {
-    runtime.identity = {
+    applyIdentity({
       ok: id.value?.ok === true,
       sessionId: typeof id.value?.sessionId === "string" && id.value.sessionId ? id.value.sessionId : null,
-    };
-  } else runtime.identity = { ok: false, sessionId: null };
+    });
+  } else applyIdentity({ ok: false, sessionId: null });
   runtime.summary = updateSummaryView({ update: runtime.update, health: runtime.health, status: runtime.status });
   return runtime;
 }
@@ -379,6 +224,7 @@ async function reconcileWithStatus(status, { currentClue = undefined, hostClues 
     runtime.unconfirmedReason = null;
     runtime.postAttempted = false;
     runtime.verifyReasons = [];
+    ensureOriginalSession();
     if (sid) {
       let next = readPendingStore();
       if (lookup.reason === "adopted_session" && lookup.adoptedFromSessionId && lookup.adoptedFromSessionId !== sid) {
@@ -392,10 +238,18 @@ async function reconcileWithStatus(status, { currentClue = undefined, hostClues 
     return lookup;
   }
   if (lookup.action === "unconfirmed") {
-    runtime.clue = lookup.clue;
-    runtime.clueSessionId = sid || runtime.clueSessionId;
-    runtime.updateId = lookup.clue.updateId ?? null;
-    runtime.targetVersion = lookup.clue.targetVersion;
+    if (lookup.clue) {
+      runtime.clue = lookup.clue;
+      runtime.clueSessionId = sid || runtime.clueSessionId;
+      runtime.updateId = lookup.clue.updateId ?? null;
+      runtime.targetVersion = lookup.clue.targetVersion;
+      ensureOriginalSession();
+    } else {
+      runtime.clue = null;
+      runtime.clueSessionId = sid || runtime.clueSessionId;
+      runtime.updateId = null;
+      runtime.targetVersion = null;
+    }
     runtime.unconfirmedReason = lookup.reason;
     runtime.postAttempted = true;
     render();
@@ -407,9 +261,11 @@ async function reconcileWithStatus(status, { currentClue = undefined, hostClues 
 
 /** 面板打开时的数据加载（含待查单恢复）。 */
 export async function loadUpdateCenter() {
+  const epoch = runtime.epoch;
   stopTimers();
   runtime.offline = runtime.offline === true;
   await fetchBundle();
+  if (stale(epoch)) return runtime;
   const origin = originOf();
   const sid = currentSessionId();
   const store = readPendingStore();
@@ -425,6 +281,7 @@ export async function loadUpdateCenter() {
 
 /** 冷启动重入 / 网络或后台恢复：重新校验身份与 CSRF，只查单，不补发。 */
 export async function resumeUpdateCenter() {
+  const epoch = runtime.epoch;
   const origin = originOf();
   const store = readPendingStore();
   let hostClues = listHostClues(store, origin);
@@ -433,10 +290,13 @@ export async function resumeUpdateCenter() {
   }
   if (!hostClues.length) return { action: "none", reason: "no_clue" };
   await safe(loadCsrf());
+  if (stale(epoch)) return { action: "stale", reason: "identity_changed" };
   await fetchIdentity();
+  if (stale(epoch)) return { action: "stale", reason: "identity_changed" };
   const sid = currentSessionId();
   const currentClue = getPendingClue(store, origin, sid) || (runtime.clue && runtime.clueSessionId === sid ? runtime.clue : null);
   const statusRes = await safe(api(endpointPath("admin-status")));
+  if (stale(epoch) || currentSessionId() !== sid) return { action: "stale", reason: "identity_changed" };
   runtime.errors.status = statusRes.error;
   if (statusRes.ok) {
     runtime.status = statusRes.value;
@@ -460,9 +320,10 @@ export async function refreshUpdatePanel() {
 async function refreshTask() {
   const id = runtime.updateId;
   if (!id) { render(); return null; }
+  const epoch = runtime.epoch;
   stopPollTimer();
   const res = await safe(api(endpointPath("admin-update-state", { id })));
-  if (runtime.updateId !== id) return null;
+  if (stale(epoch) || runtime.updateId !== id) return null;
   if (!res.ok) {
     const info = res.error;
     runtime.lastError = info;
@@ -473,14 +334,23 @@ async function refreshTask() {
     return null;
   }
   const view = updateTaskView(res.value);
-  runtime.task = view;
-  runtime.lastError = null;
-  runtime.verifyReasons = [];
   if (!view || !view.phase) {
-    runtime.unconfirmedReason = "unknown_phase";
+    runtime.task = view;
+    runtime.unconfirmedReason = view?.id && view.id !== id ? "id_mismatch" : "unknown_phase";
     render();
     return view;
   }
+  if (!view.id || view.id !== id) {
+    runtime.task = null;
+    runtime.lastError = null;
+    runtime.verifyReasons = [];
+    runtime.unconfirmedReason = "id_mismatch";
+    render();
+    return null;
+  }
+  runtime.task = view;
+  runtime.lastError = null;
+  runtime.verifyReasons = [];
   if (view.terminal && view.phase === "succeeded") {
     runtime.unconfirmedReason = null;
     render();
@@ -492,6 +362,7 @@ async function refreshTask() {
     runtime.unconfirmedReason = null;
     clearCurrentClue();
     runtime.updateId = null;
+    runtime.originalSessionId = undefined;
     render();
     return view;
   }
@@ -503,25 +374,39 @@ async function refreshTask() {
 }
 
 async function verifySuccess(task) {
+  if (!runtime.updateId || (task?.id && runtime.updateId !== task.id)) return false;
+  const epoch = runtime.epoch;
   stopTimers();
   runtime.verifying = true;
   runtime.verified = false;
   runtime.verifyReasons = [];
   render();
   const target = runtime.targetVersion || runtime.clue?.targetVersion || task?.versions?.target || null;
+  const expectedId = task?.id ?? runtime.updateId ?? null;
+  const expectedSessionId = runtime.originalSessionId !== undefined ? runtime.originalSessionId : (state.sessionId ?? null);
   const [healthRes, sessionRes] = await Promise.all([
     safe(api(endpointPath("health"))),
     safe(api(endpointPath("web-session"))),
   ]);
-  let sessionPreserved = true;
-  if (state.sessionId) {
-    const detail = await safe(api(endpointPath("session-detail", { id: state.sessionId })));
-    const got = detail.ok ? (detail.value?.index?.id ?? detail.value?.session?.id ?? detail.value?.session?.sessionId ?? null) : null;
-    sessionPreserved = detail.ok && got === state.sessionId;
-  }
+  if (stale(epoch)) return false;
   const health = healthRes.ok ? healthRes.value : null;
   const session = sessionRes.ok ? sessionRes.value : null;
-  const verdict = verifyUpdateSuccess(task, { targetVersion: target, health, session, sessionPreserved });
+  let sessionPreserved = false;
+  if (sessionRes.ok && session?.ok === true && session.sessionId && session.sessionId === currentSessionId()) {
+    if (expectedSessionId) {
+      sessionPreserved = state.sessionId === expectedSessionId;
+      if (sessionPreserved) {
+        const detail = await safe(api(endpointPath("session-detail", { id: expectedSessionId })));
+        if (stale(epoch)) return false;
+        const got = detail.ok ? (detail.value?.index?.id ?? detail.value?.session?.id ?? detail.value?.session?.sessionId ?? null) : null;
+        sessionPreserved = detail.ok && got === expectedSessionId && state.sessionId === expectedSessionId;
+      }
+    } else {
+      sessionPreserved = !state.sessionId;
+    }
+  }
+  const verdict = verifyUpdateSuccess(task, { targetVersion: target, health, session, sessionPreserved, updateId: expectedId });
+  if (stale(epoch) || runtime.updateId !== expectedId) return false;
   runtime.verifying = false;
   if (verdict.ok) {
     runtime.verified = true;
@@ -530,6 +415,7 @@ async function verifySuccess(task) {
     runtime.summary = updateSummaryView({ update: runtime.update, health, status: runtime.status });
     clearCurrentClue();
     runtime.updateId = null;
+    runtime.originalSessionId = undefined;
     runtime.unconfirmedReason = null;
     runtime.lastError = null;
     render();
@@ -544,13 +430,14 @@ async function verifySuccess(task) {
 }
 
 function beginUpdateConfirm() {
-  if (blockedReason()) { render(); return; }
+  if (blockedReason(runtime)) { render(); return; }
   const s = runtime.summary;
   if (!s || !s.submitAllowed || !s.targetVersion) return;
-  if (runtime.confirming || runtime.submitting || hasPendingClue() || hasActiveTask()) return;
+  if (runtime.confirming || runtime.submitting || hasPendingClue(runtime) || hasActiveTask(runtime)) return;
   if (!runtime.identity?.ok || !currentSessionId()) { render(); return; }
   runtime.clientRequestId = newClientRequestId();
   runtime.targetVersion = s.targetVersion;
+  runtime.originalSessionId = state.sessionId ?? null;
   runtime.confirming = true;
   runtime.postAttempted = false;
   runtime.verified = false;
@@ -564,12 +451,15 @@ function beginUpdateConfirm() {
 function cancelUpdateConfirm() {
   if (runtime.submitting) return;
   runtime.confirming = false;
+  runtime.preflighting = false;
   runtime.clientRequestId = null;
   render();
 }
 
 async function reconcileAfterSubmit(clue, sid) {
+  const epoch = runtime.epoch;
   const statusRes = await safe(api(endpointPath("admin-status")));
+  if (stale(epoch)) return;
   if (statusRes.ok) {
     runtime.status = statusRes.value;
     runtime.errors.status = null;
@@ -582,6 +472,7 @@ async function reconcileAfterSubmit(clue, sid) {
       runtime.targetVersion = clue.targetVersion;
       runtime.postAttempted = false;
       runtime.unconfirmedReason = null;
+      ensureOriginalSession();
       if (sid) saveClue(sid, runtime.clue);
       render();
       await refreshTask();
@@ -598,7 +489,8 @@ async function reconcileAfterSubmit(clue, sid) {
 }
 
 async function confirmUpdateSubmit() {
-  if (!runtime.confirming || runtime.submitting || runtime.postAttempted) return;
+  if (!runtime.confirming || runtime.preflighting || runtime.submitting || runtime.postAttempted) return;
+  const epoch = runtime.epoch;
   const targetVersion = runtime.targetVersion || runtime.summary?.targetVersion;
   const clientRequestId = runtime.clientRequestId;
   const sid = currentSessionId();
@@ -607,6 +499,62 @@ async function confirmUpdateSubmit() {
     render();
     return;
   }
+  if (!isOnline() || isHidden()) {
+    runtime.confirming = false;
+    runtime.clientRequestId = null;
+    runtime.lastError = { status: 409, code: null, message: t("opsUpdate.reason.recheck") };
+    render();
+    return;
+  }
+  runtime.preflighting = true;
+  runtime.postAttempted = false;
+  runtime.lastError = null;
+  runtime.unconfirmedReason = null;
+  runtime.verifyReasons = [];
+  runtime.verified = false;
+  render();
+
+  // 提交前只读复核：当前身份 / 能力与禁用原因 / 可安装目标 / 健康 / CSRF，全部一致才允许写。
+  const [idRes, statusRes, updRes, healthRes, csrfRes] = await Promise.all([
+    safe(api(endpointPath("web-session"))),
+    safe(api(endpointPath("admin-status"))),
+    safe(api(endpointPath("update-check"))),
+    safe(api(endpointPath("health"))),
+    safe(api(endpointPath("web-csrf"))),
+  ]);
+  if (stale(epoch) || runtime.clientRequestId !== clientRequestId) return;
+  const freshSessionId = idRes.ok && idRes.value?.ok === true && typeof idRes.value.sessionId === "string" && idRes.value.sessionId ? idRes.value.sessionId : null;
+  const freshIdentity = { ok: idRes.ok && idRes.value?.ok === true, sessionId: freshSessionId };
+  if (applyIdentity(freshIdentity)) return;
+  if (stale(epoch)) return;
+  if (!runtime.confirming) { runtime.preflighting = false; render(); return; }
+  const freshStatus = statusRes.ok ? statusRes.value : null;
+  const freshUpdate = updRes.ok ? updRes.value : null;
+  const freshHealth = healthRes.ok ? healthRes.value : null;
+  const freshSummary = updateSummaryView({ update: freshUpdate, health: freshHealth, status: freshStatus });
+  const freshCsrf = csrfRes.ok && typeof csrfRes.value?.csrf === "string" && csrfRes.value.csrf ? csrfRes.value.csrf : null;
+  if (freshCsrf) state.csrf = freshCsrf;
+  const identityOk = freshIdentity.ok && freshSessionId === sid && currentSessionId() === sid;
+  const targetStill = freshSummary.submitAllowed === true && freshSummary.canOperate === true && freshSummary.canUpdate === true
+    && freshSummary.targetVersion === targetVersion && freshUpdate?.server?.installable?.version === targetVersion
+    && freshStatus?.update?.inProgress !== true;
+  if (!identityOk || !freshStatus || !freshUpdate || freshHealth?.ok !== true || !freshCsrf || !targetStill || !isOnline() || isHidden()) {
+    runtime.preflighting = false;
+    runtime.submitting = false;
+    runtime.confirming = false;
+    runtime.clientRequestId = null;
+    if (freshStatus) runtime.status = freshStatus;
+    if (freshUpdate) runtime.update = freshUpdate;
+    if (freshHealth) runtime.health = freshHealth;
+    runtime.summary = freshSummary;
+    runtime.errors = { update: updRes.error, health: healthRes.error, status: statusRes.error, identity: idRes.error };
+    runtime.lastError = { status: 409, code: null, message: t("opsUpdate.reason.recheck") };
+    render();
+    return;
+  }
+  if (!runtime.confirming || stale(epoch)) { runtime.preflighting = false; render(); return; }
+
+  runtime.preflighting = false;
   runtime.submitting = true;
   runtime.postAttempted = true;
   runtime.lastError = null;
@@ -616,12 +564,15 @@ async function confirmUpdateSubmit() {
   const clue = { clientRequestId, targetVersion, updateId: null, at: Date.now() };
   runtime.clue = clue;
   runtime.clueSessionId = sid;
+  ensureOriginalSession();
   saveClue(sid, clue);
   render();
   const res = await safe(api(endpointPath("admin-update"), {
     method: "POST",
     body: { confirm: "update", restart: true, targetVersion, clientRequestId },
+    noCsrfRetry: true,
   }));
+  if (stale(epoch)) return;
   runtime.submitting = false;
   if (res.ok) {
     const updateId = typeof res.value?.updateId === "string" && res.value.updateId ? res.value.updateId : null;
@@ -650,6 +601,7 @@ async function confirmUpdateSubmit() {
     runtime.clue = null;
     runtime.clueSessionId = null;
     runtime.updateId = null;
+    runtime.originalSessionId = undefined;
     clearCurrentClue();
     runtime.lastError = { ...info, conflict: true };
     runtime.unconfirmedReason = "conflict";
@@ -661,6 +613,7 @@ async function confirmUpdateSubmit() {
     runtime.clue = null;
     runtime.clueSessionId = null;
     runtime.updateId = null;
+    runtime.originalSessionId = undefined;
     clearCurrentClue();
     runtime.lastError = info;
     runtime.unconfirmedReason = null;
@@ -682,7 +635,7 @@ async function resumeOrContinue() {
     else render();
     return;
   }
-  if (hasPendingClue()) await resumeUpdateCenter();
+  if (hasPendingClue(runtime)) await resumeUpdateCenter();
 }
 
 export function bindUpdateCenter({ onOpenPanel = null } = {}) {
@@ -708,27 +661,10 @@ export function bindUpdateCenter({ onOpenPanel = null } = {}) {
 
 /** 测试/退出清理：停计时器并复位内存态（默认不动本地线索）。 */
 export function resetUpdateCenter({ clearAllStorage = false } = {}) {
+  runtime.epoch += 1;
   stopTimers();
+  clearTransientState();
   runtime.identity = null;
-  runtime.update = null;
-  runtime.health = null;
-  runtime.status = null;
-  runtime.summary = null;
-  runtime.errors = { update: null, health: null, status: null, identity: null };
-  runtime.clue = null;
-  runtime.clueSessionId = null;
-  runtime.updateId = null;
-  runtime.targetVersion = null;
-  runtime.task = null;
-  runtime.verifying = false;
-  runtime.verifyReasons = [];
-  runtime.verified = false;
-  runtime.confirming = false;
-  runtime.clientRequestId = null;
-  runtime.submitting = false;
-  runtime.postAttempted = false;
-  runtime.unconfirmedReason = null;
-  runtime.lastError = null;
   if (clearAllStorage) {
     try { if (typeof localStorage !== "undefined") localStorage.removeItem(UPDATE_PENDING_STORAGE_KEY); } catch { /* ignore */ }
   }

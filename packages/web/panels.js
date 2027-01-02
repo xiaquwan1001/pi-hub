@@ -28,7 +28,7 @@ import {
 } from "./model-settings.js";
 import { pruneReadAt } from "./model-status.js";
 import { parsePathList, serializePathList } from "./workspaces.js";
-import { updateDecision } from "./model-update.js"; import { updateInstallNotice, updateSummaryView } from "./update-model.js";
+import { updateDecision } from "./model-update.js"; import { updateCheckReasonText, updateInstallNotice, updateSummaryView } from "./update-model.js";
 import { applyI18nDom, LOCALE_MODES, normalizeLocaleMode, setLocale, t, tError } from "./i18n.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js"; import { applyShellLocaleOverrides } from "./shell-locale.js";
 // 子代理只读页（lane W）：panels 只判断这一行能不能点，打开/轮询/关闭在 subagent.js（单向防环）。
@@ -57,7 +57,7 @@ let anchoredMenu, closeAnchoredMenu, openMenuAt;
 export function link(deps) {
   ({ anchoredMenu, closeAnchoredMenu, openMenuAt } = deps);
 }
-export { loadThinking } from "./session-apply.js"; export { resumeUpdateCenter } from "./update-panel.js";
+export { loadThinking } from "./session-apply.js"; export { resumeUpdateCenter, resetUpdateCenter } from "./update-panel.js";
 // ---------- 设置面（X4：字号 / 主题 / 本地缓存 / 服务端地址） ----------
 export function applyTheme() {
   const mode = normalizeTheme(store(STORE_KEYS.theme));
@@ -607,8 +607,9 @@ export async function checkUpdate() {
     if (summary.state === "available" && summary.targetVersion) parts.push(t("opsUpdate.state.available", { target: summary.targetVersion }));
     else if (summary.state === "up_to_date") parts.push(t("opsUpdate.state.up_to_date"));
     else if (summary.state === "ahead") parts.push(t("opsUpdate.state.ahead"));
-    else if (summary.state === "check_failed") parts.push(t("opsUpdate.state.check_failed", { reason: summary.checkReason ?? "?" }));
-    else if (summary.state === "unverified") parts.push(t("opsUpdate.state.unverified", { reason: summary.checkReason ?? "?" }));
+    else if (summary.state === "check_failed" || summary.state === "unverified") {
+      parts.push(t(summary.state === "check_failed" ? "opsUpdate.state.check_failed" : "opsUpdate.state.unverified", { reason: updateCheckReasonText(summary.checkReason) }));
+    }
     else if (summary.state === "pending_switch" && summary.targetVersion) parts.push(t("opsUpdate.state.pending_switch", { target: summary.targetVersion, running: summary.running ?? "?" }));
     toast(parts.join(" · "));
   } catch (err) { toast(t("settings.updateCheckFailed", { message: tError(err) })); }

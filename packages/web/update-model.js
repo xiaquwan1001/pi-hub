@@ -54,6 +54,7 @@ export function updateSummaryView({ update = null, health = null, status = null,
   if (!update || !isObject(update.server)) return { ...base, state: "unsupported", checkReason: "unsupported" };
   if (!installable) return { ...base, state: "unsupported", checkReason: "unsupported" };
   if (installable.errorCode) return { ...base, state: "check_failed", checkReason: installable.errorCode };
+  if (installable.source === "unknown") return { ...base, state: "unverified", checkReason: "source_unknown" };
   if (!installable.version) return { ...base, state: "check_failed", checkReason: "installable_missing" };
   if (!installable.checkedAt) return { ...base, state: "unverified", checkReason: "checked_at_missing" };
   const checkedMs = Date.parse(installable.checkedAt);
@@ -94,7 +95,7 @@ export function updateTaskView(task) {
   } : null;
   const rollbackRaw = isObject(task.rollback) ? task.rollback : null;
   const rollback = rollbackRaw ? {
-    attempted: rollbackRaw.attempted === true,
+    attempted: typeof rollbackRaw.attempted === "boolean" ? rollbackRaw.attempted : null,
     restoredVersion: nonEmpty(rollbackRaw.restoredVersion),
     reasonCode: nonEmpty(rollbackRaw.reasonCode),
   } : null;
@@ -112,22 +113,30 @@ export function updateTaskView(task) {
 }
 
 /** 严格成功核验：终态 succeeded + 原地址 health 目标运行/安装版本 + Web 构建一致 + 无 skew + 会话核对。 */
-export function verifyUpdateSuccess(task, { targetVersion = null, health = null, session = null, sessionPreserved = true } = {}) {
+export function verifyUpdateSuccess(task, { targetVersion = null, health = null, session = null, sessionPreserved = true, updateId = null } = {}) {
   const reasons = [];
   const view = updateTaskView(task);
   const target = nonEmpty(targetVersion);
+  const expectedId = nonEmpty(updateId);
   if (!view) reasons.push("task");
   else {
+    if (expectedId && view.id !== expectedId) reasons.push("task_id");
     if (view.phase !== "succeeded") reasons.push("phase");
     if (view.terminal !== true) reasons.push("terminal");
     if (view.errorCode) reasons.push("error_code");
-    if (view.rollback?.attempted === true) reasons.push("rollback");
+    if (!view.rollback || view.rollback.attempted !== false || view.rollback.restoredVersion || view.rollback.reasonCode) reasons.push("rollback");
     if (!view.versions) reasons.push("versions");
-    else if (target && view.versions.target !== target) reasons.push("task_target");
+    else {
+      if (!target || view.versions.target !== target) reasons.push("task_target");
+      if (!view.versions.running || view.versions.running !== target) reasons.push("task_running");
+      if (!view.versions.installed || view.versions.installed !== target) reasons.push("task_installed");
+      if (!view.versions.webAssetsVersion) reasons.push("task_web_assets_missing");
+    }
   }
   if (!target) reasons.push("target");
   if (!isObject(health)) reasons.push("health");
   else {
+    if (health.ok !== true) reasons.push("health_ok");
     if (health.version !== target) reasons.push("running_version");
     if (health.installedVersion !== target) reasons.push("installed_version");
     if (health.versionSkew === true || health.webAssetsSkew === true) reasons.push("skew");
@@ -229,17 +238,32 @@ export function recoverUpdateLookup({ origin = "", currentSessionId = "", curren
   const lastId = nonEmpty(last?.id);
   const lastRequestId = nonEmpty(last?.clientRequestId);
   const current = normalizeClue(currentClue);
+  const allHost = (Array.isArray(hostClues) ? hostClues : [])
+    .map((c) => ({ ...(normalizeClue(c) ?? {}), sessionId: typeof c?.sessionId === "string" && c.sessionId ? c.sessionId : null }))
+    .filter((c) => clueValid(c));
   if (current) {
+    // 已有 202 ID 是权威线索：同键异 ID 的 update.last 不得覆盖它。
+    if (current.updateId) return { action: "query", updateId: current.updateId, clue: current, reason: "stored_id" };
+    if (!currentSessionId) return { action: "unconfirmed", updateId: null, clue: current, reason: "needs_auth" };
+    const sameKey = allHost.filter((c) => c.clientRequestId === current.clientRequestId);
+    const distinct = new Map();
+    for (const c of sameKey) distinct.set(`${c.sessionId ?? ""}|${c.updateId ?? ""}|${c.targetVersion}`, c);
+    if (distinct.size > 1) return { action: "unconfirmed", updateId: null, clue: current, reason: "ambiguous_match" };
     if (lastId && lastRequestId && lastRequestId === current.clientRequestId) {
       return { action: "query", updateId: lastId, clue: current, reason: "last_matched" };
     }
-    if (current.updateId) return { action: "query", updateId: current.updateId, clue: current, reason: "stored_id" };
     return { action: "unconfirmed", updateId: null, clue: current, reason: lastId ? "last_mismatch" : "missing_id" };
   }
   if (lastId && lastRequestId && currentSessionId) {
-    const matched = (Array.isArray(hostClues) ? hostClues : [])
-      .map((c) => ({ ...(normalizeClue(c) ?? {}), sessionId: c?.sessionId ?? null }))
-      .find((c) => clueValid(c) && c.clientRequestId === lastRequestId);
+    const matches = allHost.filter((c) => c.clientRequestId === lastRequestId);
+    const distinct = new Map();
+    for (const c of matches) distinct.set(`${c.sessionId ?? ""}|${c.updateId ?? ""}|${c.targetVersion}`, c);
+    if (distinct.size > 1) return { action: "unconfirmed", updateId: null, clue: null, reason: "ambiguous_match" };
+    const matched = matches[0];
+    // 换登录态也不能让同键的另一订单覆盖已确认的 202，保留原线索等重新核实。
+    if (matched?.updateId && matched.updateId !== lastId) {
+      return { action: "unconfirmed", updateId: null, clue: null, reason: "id_mismatch" };
+    }
     if (matched) {
       return {
         action: "query",
@@ -264,6 +288,12 @@ export function updateInstallNotice(payload, { now = Date.now() } = {}) {
     targetVersion: view.targetVersion,
     state: view.state,
   };
+}
+
+export function updateCheckReasonText(reason) {
+  const r = nonEmpty(reason) ?? "unsupported";
+  const known = ["unsupported", "source_unknown", "installable_missing", "checked_at_missing", "stale", "version_unparsed"];
+  return known.includes(r) ? t(`opsUpdate.check.${r}`) : r;
 }
 
 export function updatePhaseTextKey(phase) {
