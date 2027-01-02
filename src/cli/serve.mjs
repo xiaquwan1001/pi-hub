@@ -79,6 +79,12 @@ export async function run(ctx) {
   } catch (err) {
     console.error(`重启后恢复会话失败（不影响启动）：${err.message}`);
   }
+  // HU-R：进程交接后由新生命周期入口续办原授权延后单（同 ID、有界可取消；不在 GET/POST 中触发）。
+  try {
+    hub.admin.resumePendingUpdate?.();
+  } catch (err) {
+    console.error(`续办延后更新任务失败（不影响启动）：${err.message}`);
+  }
   // listen.json 只在**监听真的成功之后**才落盘：以前先写后启动，端口被占时留下一个
   // 占着旧端口的文件，下一次 serve 直接读它又崩一次，而且再也不提问（从零安装实测）。
   if (listen.prompted) {
@@ -150,6 +156,12 @@ export async function run(ctx) {
       if (closing) return;
       closing = true;
       console.log(`\n${signal}: closing hub + child sessions`);
+      // HU-R：收到停止信号后不再安排新的延后单再检查；正在进行的更新由 runHotUpdate 自己收尾锁。
+      try {
+        hub.admin.cancelUpdateResume?.({ final: true });
+      } catch {
+        // 关闭阶段不因取消失败拒绝停服
+      }
       // 被信号停掉也要留快照：下次启动才能告诉用户「上次中断了 N 个会话」（默认不恢复）。
       try {
         hub.admin.captureInterrupted({ reason: signal });
