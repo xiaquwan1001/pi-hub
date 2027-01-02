@@ -6,7 +6,6 @@ import { historyTsFloor } from "./model-view.js";
 import { createStream } from "./stream.js";
 import { endpointPath } from "./protocol-path.js";
 import { PROTOCOL_VERSION } from "./protocol.generated.js";
-import { echoRelayBodyOf } from "./echo.js";
 import {
   DEFAULT_RETRY_AFTER_MS,
   capabilitiesOf,
@@ -320,7 +319,7 @@ let replayFrames = [];
  * 为什么不能像以前那样整段丢弃：正在流式的那条 assistant 还没落盘（pi 只在 message_end 写 jsonl），
  * 恢复只靠回放里的 `thinking_delta`/`text_delta` 续接；丢弃会让刷新后的思考前缀丢到 `*_end` 全文为止。
  * 去重口径：
- * - `user_message`：历史里已有同文本项（按出现次数）就跳过，否则照常落地（历史拉取与连流之间的新消息）；
+ * - `user_message`：优先按 entryId，缺 id 时按已确认的服务端文本计数；已覆盖就跳过，否则照常落地（历史拉取与连流之间的新消息）；
  * - 命中历史项的 assistant 内容帧：只按 `mergeStreamText` 把重放文本并进历史块（前缀不丢不重）；
  * - 未命中历史项的内容帧 / `queue`：按原顺序走 `handleEvent`（在飞的那条消息就此重建）；
  * - 其它帧（status/settled/turn_end/ready…）：丢弃，live 边界后服务端会补状态快照。
@@ -334,7 +333,7 @@ export function consumeReplayFrames(frames) {
   const list = Array.isArray(frames) ? frames : [];
   if (!list.length) return;
   /** 回放水位（ms）：历史已覆盖到的服务端时间；0 = 不知道（不按时间过滤）。 */
-  const floor = Math.max(Number(state.replayFloorMs) || 0, historyTsFloor(state.items));
+  const floor = Math.max(Number(state.replayFloorMs) || 0, historyTsFloor(state.items.filter((it) => !it?.pending)));
   const tsMsOf = (value) => {
     if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
     if (typeof value === "string" && value) return Date.parse(value);
@@ -392,11 +391,19 @@ export function consumeReplayFrames(frames) {
     }
     return completed ? sigOf({ text: text.trim(), thinking, toolIds }) : null;
   };
-  const userCounts = new Map();
+  // 先保留回放中有确定身份的记录。仅一侧缺 id 时才允许按正文抵扣，且一条只能抵扣一次。
+  // pending 的时间来自手机本地，不能推高服务端水位；它要由 handleEvent 认领，不能在此吞掉。
+  const replayIds = new Set(list.filter((ev) => ev?.type === "user_message" && ev.entryId).map((ev) => ev.entryId));
+  const knownUsers = new Set();
+  const anonymous = new Map();
+  const identified = new Map();
   for (const item of state.items) {
-    if (item?.role !== "user" || item.messageType === "custom_message") continue;
-    const text = String(item.text ?? "").trim();
-    userCounts.set(text, (userCounts.get(text) ?? 0) + 1);
+    if (item?.role !== "user" || item.messageType === "custom_message" || item.pending) continue;
+    if (item.entryId) knownUsers.add(item.entryId);
+    if (item.entryId && replayIds.has(item.entryId)) continue;
+    const text = String(item.echoText ?? item.text ?? "").trim();
+    const counts = item.entryId ? identified : anonymous;
+    counts.set(text, (counts.get(text) ?? 0) + 1);
   }
   const grouped = new Map();
   const unmatched = new Map();
@@ -412,21 +419,14 @@ export function consumeReplayFrames(frames) {
         passthrough.push(ev);
         continue;
       }
-      const replayEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : "";
-      if (replayEntryId && state.items.some((it) => it?.role === "user" && it.entryId === replayEntryId)) continue;
+      if (ev.entryId && knownUsers.has(ev.entryId)) continue;
       const text = String(ev.text ?? "").trim();
-      let left = userCounts.get(text) ?? 0;
+      const counts = !ev.entryId && identified.get(text) ? identified : anonymous;
+      const left = counts.get(text) ?? 0;
       if (left > 0) {
-        userCounts.set(text, left - 1);
+        counts.set(text, left - 1);
+        if (ev.entryId) knownUsers.add(ev.entryId);
         continue;
-      }
-      const relayBody = echoRelayBodyOf(ev);
-      if (relayBody !== null) {
-        left = userCounts.get(relayBody) ?? 0;
-        if (left > 0) {
-          userCounts.set(relayBody, left - 1);
-          continue;
-        }
       }
       // 活动路径历史里没有这句、且时间早于水位 ⇒ 被回滚掉的旧分支回放，丢弃
       if (staleByFloor(ev.ts)) continue;

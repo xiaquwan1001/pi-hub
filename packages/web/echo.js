@@ -6,7 +6,7 @@
 // 判据（`docs/archive/attach-echo-r1/PLAN.md` §3，安卓端同一套）：
 //   1. 只认**本机发送**的乐观气泡（`pending === true`）：历史/刷新进来的用户消息一律 `pending` 缺省，
 //      所以它们永远不会被回显「认领」，也不会互相吞掉；
-//   2. 文本按 `trim()` 比较（服务端回显同一段正文）；
+//   2. trim 后精确匹配优先；仅 attach 可再比较一层信箱转送前缀；
 //   3. 只看 `USER_ECHO_WINDOW_MS`（120 s）内的最近 `USER_ECHO_SCAN_MAX` 条：很久以前说过同一句话不能被误确认。
 // 不按 ts 对齐：乐观气泡的 ts 是本地时钟，桌面可能另一台机器（跨设备时区/时钟不可赌）。
 "use strict";
@@ -41,14 +41,6 @@ export function mailboxRelayBody(text) {
 export function echoRelayBodyOf(ev) {
   if (ev?.source !== "attach") return null;
   return mailboxRelayBody(ev?.text);
-}
-
-/** 回显正文与乐观气泡原文是否同一句：精确相等，或 attach 信箱投递只包了一层 `【pi:mailbox】 `。 */
-export function echoTextMatches(itemText, evText, source = null) {
-  const want = normText(itemText);
-  const got = normText(evText);
-  if (want === got) return true;
-  return source === "attach" && mailboxRelayBody(got) === want;
 }
 
 let liveUserSeq = 0;
@@ -92,25 +84,20 @@ export function planUserEcho(items, ev, { nowMs = Date.now(), windowMs = USER_EC
   const evSession = typeof ev?.sessionId === "string" && ev.sessionId ? ev.sessionId : null;
   if (sessionId && evSession && evSession !== sessionId) return { action: "append" };
   const start = Math.max(0, list.length - scanMax);
-  const candidates = [];
+  // 先记下信箱候选，继续找手打同形前缀的精确项；最多认领一个气泡。
+  const relayBody = echoRelayBodyOf(ev);
+  let relayIndex = -1;
   for (let index = list.length - 1; index >= start; index -= 1) {
     const item = list[index];
     if (item?.role !== "user" || item.pending !== true) continue;
     if (sessionId && item.sessionId && item.sessionId !== sessionId) continue;
     const at = tsMs(item.ts);
-    // 时间戳不可解析的乐观气泡不认领（宁可多一条气泡，也不把早先那句吞掉）。
     if (!Number.isFinite(at) || Math.abs(nowMs - at) > windowMs) continue;
-    if (normText(item.text) === got) return { action: "confirm", index };
-    candidates.push(index);
+    const text = normText(item.text);
+    if (text === got) return { action: "confirm", index };
+    if (relayIndex < 0 && text === relayBody) relayIndex = index;
   }
-  // 第二轮只看 attach 信箱转送：只剥**一层** `【pi:mailbox】 ` 与仍待确认的一条对齐。
-  // 精确匹配优先（用户手打的同形前缀不会被当成别人）；一次事件最多认领一条。
-  const relayBody = echoRelayBodyOf(ev);
-  if (relayBody !== null) {
-    for (const index of candidates) {
-      if (normText(list[index].text) === relayBody) return { action: "confirm", index };
-    }
-  }
+  if (relayIndex >= 0) return { action: "confirm", index: relayIndex };
   return { action: "append" };
 }
 

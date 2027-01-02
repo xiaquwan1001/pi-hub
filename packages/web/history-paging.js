@@ -12,7 +12,7 @@ import { refreshJumpRow } from "./jump-row.js";
 import { renderMessages } from "./messages.js";
 import { prependHistoryItems } from "./scroll-prepend.js";
 import { AUTO_LOAD_COOLDOWN_MS } from "./model-view.js";
-import { mailboxRelayBody } from "./echo.js";
+import { MAILBOX_ECHO_PREFIX } from "./echo.js";
 import {
   HISTORY_CACHE_PREFIX,
   historyCacheExpired,
@@ -168,23 +168,24 @@ function itemContentSig(item) {
  * 否则重连 gap 重拉历史 / 跳检查点重画时，同一条已落盘的汇报会同时以「历史项 + live 项」出现两遍。
  * @param {Array<any>} liveItems `state.items` 里的 live 项
  * @param {Array<any>} historyItems 本次重画用的历史项
+ * @param {Array<any>} [previousItems] 重画前的完整视图（含历史与 live）
  * @returns {Array<any>}
  */
-export function dropLiveCoveredByHistory(liveItems, historyItems) {
+export function dropLiveCoveredByHistory(liveItems, historyItems, previousItems = state.items) {
   const historyKeys = new Set();
   const historyEntryIds = new Set();
   const historyUserTexts = new Map();
-  const historyUserRelays = new Map();
+  // 已和旧视图按 id 对上的历史，不能再抵扣一次新发送的同文气泡（重复重画也一样）。
+  const knownIds = new Set();
+  for (const item of previousItems) if (item?.role === "user" && item.entryId) knownIds.add(item.entryId);
   const historySigs = new Map();
   for (const it of historyItems ?? []) {
     if (!it) continue;
     if (it.key) historyKeys.add(it.key);
     if (it.entryId) historyEntryIds.add(it.entryId);
-    if (it.role === "user" && it.messageType !== "custom_message") {
+    if (it.role === "user" && it.messageType !== "custom_message" && !knownIds.has(it.entryId)) {
       const text = String(it.text ?? "").trim();
       historyUserTexts.set(text, (historyUserTexts.get(text) ?? 0) + 1);
-      const body = mailboxRelayBody(text);
-      if (body !== null) historyUserRelays.set(body, (historyUserRelays.get(body) ?? 0) + 1);
     }
     if (it.role === "assistant") {
       const sig = itemContentSig(it);
@@ -200,15 +201,12 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
     }
     if (it.entryId && historyEntryIds.has(it.entryId)) continue;
     if (it.role === "user" && !it.entryId && it.messageType !== "custom_message") {
-      const text = String(it.text ?? "").trim();
-      const left = historyUserTexts.get(text) ?? 0;
+      const text = String(it.echoText ?? it.text ?? "").trim();
+      // 裸正文和带前缀原文共用同一份库存，禁止一条历史抵两条 live。
+      const match = it.pending && !historyUserTexts.get(text) ? MAILBOX_ECHO_PREFIX + text : text;
+      const left = historyUserTexts.get(match) ?? 0;
       if (left > 0) {
-        historyUserTexts.set(text, left - 1);
-        continue;
-      }
-      const relayLeft = historyUserRelays.get(text) ?? 0;
-      if (relayLeft > 0) {
-        historyUserRelays.set(text, relayLeft - 1);
+        historyUserTexts.set(match, left - 1);
         continue;
       }
     }

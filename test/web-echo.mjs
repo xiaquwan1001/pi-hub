@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// web/echo.js 的单测（纯逻辑，不启浏览器）：attach/ spawn 的 `user_message` 回显怎么落。
+// web/echo.js 单测及真实事件链回归（假 DOM，不启浏览器）：attach/ spawn 的 `user_message` 回显怎么落。
 //
 // 钉的行为（attach-echo-r1 PLAN §3）：
 //   同文本 + 本机乐观气泡（`pending`）+ 120 s 窗内 ⇒ `confirm`（认领，不新增气泡）；
 //   超窗 / 文本不同 / 历史项（`pending` 缺省）/ 空表 ⇒ `append`；
-//   `source` 缺省（spawn）与 `"attach"` 同一套判据（去重不看来源，只看「是不是我发的」）。
+//   普通正文不区分来源；只有 attach 可按一层信箱前缀对账。
 // 每组都带阴性对照：把判据写回坏变体（无时间窗 / 不看 pending / 永不匹配）必须得到相反结论，
 // 证明断言真在钉行为；对真实现的三种变异（见本轮回报）也应红。
 import {
@@ -12,7 +12,6 @@ import {
   USER_ECHO_SCAN_MAX,
   USER_ECHO_WINDOW_MS,
   echoRelayBodyOf,
-  echoTextMatches,
   mailboxRelayBody,
   optimisticUserItem,
   planUserEcho,
@@ -151,7 +150,10 @@ const ev = (text, source) => ({ type: "user_message", text, ts: at(0), ...(sourc
   check("mailboxRelayBody 只剥一层前缀", mailboxRelayBody("【pi:mailbox】 原句") === "原句" && mailboxRelayBody("【pi:mailbox】 【pi:mailbox】 原句") === "【pi:mailbox】 原句");
   check("mailboxRelayBody 不裁用户手打的其它前缀/无空格同形", mailboxRelayBody("【pi:auto:timer】 原句") === null && mailboxRelayBody("【pi:mailbox】原句") === null);
   check("echoRelayBodyOf 仅认 source=attach", echoRelayBodyOf(relayed) === "请继续" && echoRelayBodyOf(ev("【pi:mailbox】 请继续")) === null && echoRelayBodyOf(ev("【pi:mailbox】 请继续", "spawn")) === null);
-  check("echoTextMatches：精确或一层信箱前缀匹配，否则不匹配", echoTextMatches("请继续", "【pi:mailbox】 请继续", "attach") === true && echoTextMatches("请继续", "【pi:mailbox】 请继续", null) === false && echoTextMatches("请继续", "【pi:mailbox】 别的", "attach") === false);
+  check("只有 attach 的信箱正文可匹配，普通或其他正文不能认领",
+    planUserEcho([optimisticUserItem("请继续")], relayed).action === "confirm" &&
+    planUserEcho([optimisticUserItem("请继续")], ev("【pi:mailbox】 请继续")).action === "append" &&
+    planUserEcho([optimisticUserItem("请继续")], ev("【pi:mailbox】 别的", "attach")).action === "append");
   check("非 attach source 不按信箱前缀认领（只走精确匹配）", planUserEcho([optimisticUserItem("请继续", at(1_000))], ev("【pi:mailbox】 请继续"), { nowMs: NOW }).action === "append");
   check("只剥一层：双层前缀不误认领", planUserEcho([optimisticUserItem("请继续", at(1_000))], ev("【pi:mailbox】 【pi:mailbox】 请继续", "attach"), { nowMs: NOW }).action === "append");
   check("信箱前缀回显同样受 120s 时间窗约束", planUserEcho([optimisticUserItem("请继续", at(USER_ECHO_WINDOW_MS + 1))], relayed, { nowMs: NOW }).action === "append");
@@ -445,6 +447,44 @@ const addPending = (text, sessionId = state.sessionId, ts = new Date().toISOStri
   state.historyTotal = 1;
   timeline.renderHistoryPreservingLive();
   check("链 F6 无 entryId 历史重画：live 乐观项被历史覆盖，只剩一条", state.items.length === 1 && userMsgs().length === 1 && state.items[0].text === "【pi:mailbox】 旧服务端", JSON.stringify({ items: state.items.length, texts: state.items.map((it) => it.text) }));
+}
+
+// 重连时有 entryId 就不能退回纯文本相等；待确认项也不是已落盘的历史。
+{
+  const frame = (entryId) => ({ type: "user_message", text: "【pi:mailbox】 重连", source: "attach", ts: new Date().toISOString(), entryId });
+  resetChain();
+  addPending("重连");
+  app.handleEvent(frame("known"));
+  net.consumeReplayFrames([frame("known"), frame("new")]);
+  check("重放：旧 id 不重复，新 id 同文不丢", state.items.length === 2 && state.items[1]?.entryId === "new" && userMsgs().length === 2);
+
+  resetChain();
+  const pending = addPending("重连", state.sessionId, new Date(Date.now() + 5000).toISOString());
+  net.consumeReplayFrames([frame("during-gap")]);
+  check("重放：待确认项不能当作历史吞掉服务端回执（手机时钟快 5 秒）", !pending.pending && pending.entryId === "during-gap" && state.items.length === 1);
+
+  resetChain();
+  addPending("重连");
+  app.handleEvent(frame("one"));
+  const second = addPending("重连");
+  state.historyRaw = [{ role: "user", ...frame("one") }];
+  timeline.renderHistoryPreservingLive();
+  check("重画：旧 id 已覆盖第一项，不能再吞同文第二项", state.items.length === 2 && state.items.includes(second));
+
+  timeline.renderHistoryPreservingLive();
+  check("重画两次：已存在的同文历史仍不能消费新发送", state.items.includes(second));
+
+  resetChain();
+  addPending("【pi:mailbox】 重连");
+  addPending("重连");
+  state.historyRaw = [{ role: "user", ...frame("typed") }];
+  timeline.renderHistoryPreservingLive();
+  check("重画：一条历史不可同时匹配带前缀和裸正文两项", state.items.length === 2 && state.items.some(it => it.pending && it.text === "重连"));
+
+  resetChain();
+  const active = state.activeAssistant = { role: "assistant" };
+  app.handleEvent({ ...frame("elsewhere"), sessionId: "other" });
+  check("其他会话的回显不进入本页，不中断当前回答", state.items.length === 0 && state.activeAssistant === active);
 }
 
 // G：出站→乐观回显→转送→入站完成：POST 响应丢失但回显已确认时，失败路径不误删气泡、不回填草稿。

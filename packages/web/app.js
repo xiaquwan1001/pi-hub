@@ -30,19 +30,22 @@ export function handleEvent(ev) {
       break;
     }
     case "user_message": {
+      if (ev.sessionId && state.sessionId && ev.sessionId !== state.sessionId) break;
       if (ev.source === "custom_message") { messages.appendCustomNotice(ev); sessions.noteCurrentRead(); break; }
+      const evEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : null;
+      // 已落地的回放不应认领下一条同文输入，也不能切断正在流式显示的回答。
+      if (evEntryId && state.items.some((it) => it?.role === "user" && it.messageType !== "custom_message" && it.entryId === evEntryId)) break;
       state.activeAssistant = null;
       sessions.noteCurrentRead();
-      const echo = planUserEcho(state.items, ev, { nowMs: Date.now(), sessionId: state.sessionId });
-      // 结构化附件：ev.attachments 路径清单（非 base64）；R9 additive entryId（非空才写）。
+      const echo = planUserEcho(state.items, ev, { sessionId: state.sessionId });
       const evAttachments = Array.isArray(ev.attachments) ? ev.attachments : [];
-      const evEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : null;
-      const dupEntry = evEntryId !== null && state.items.some((it) => it?.role === "user" && it.messageType !== "custom_message" && it.entryId === evEntryId);
-      if (!dupEntry && echo.action === "confirm") {
+      if (echo.action === "confirm") {
         const item = state.items[echo.index];
+        // 不改显示正文。没有 entryId 的回放、历史和回滚用真正收到的文本对账。
+        if (ev.text !== item.text) item.echoText = ev.text;
         item.pending = false; item.queued = false; item.ts = ev.ts; if (evEntryId) item.entryId = evEntryId; // 服务端 ts 才是真时间（本地时钟只用于时间窗）
         if (evAttachments.length) { item.attachments = evAttachments; messages.patchItem(item); }
-      } else if (!dupEntry) {
+      } else {
         state.items.push({ role: "user", key: nextLiveUserKey(), text: ev.text ?? "", ts: ev.ts, attachments: evAttachments, el: null, refs: null, live: true, ...(evEntryId ? { entryId: evEntryId } : {}) });
         messages.appendItemEl(state.items[state.items.length - 1]);
       }
