@@ -86,6 +86,7 @@ import {
   queueKnownTexts,
   queueOpResponse,
   queueSnapshot,
+  queueStateOf,
   recordQueueUserText,
   rememberQueueOp,
 } from "./queue-shadow.mjs";
@@ -102,6 +103,7 @@ import {
 import { isModelRef, isThinkingLevel, MAX_MAX_LIVE, MIN_MAX_LIVE, normalizeMaxLive, readSettings, resolveMaxLive, saveSettings } from "./settings.mjs";
 import { readPiModelConfig, writePiGateway } from "./pi-config.mjs";
 import { deriveSessionState } from "./session-state.mjs";
+import { createWriteFenceController } from "./update-fence.mjs";
 import { grantOpsClient, isOpsOperator, isOpsReadOnlyAdminOpen, opsClientKeyOfCookie } from "./ops-auth.mjs";
 import { errorEnvelopeExtra, retryAfterHeaders } from "./error-envelope.mjs";
 import { sessionsDigest } from "./global-cursor.mjs";
@@ -2918,6 +2920,19 @@ export function createHubServer({
     if (auth?.via === "cookie") return `cookie:${opsClientKeyOfCookie(webAuth.cookieValue(req)) ?? "unknown"}`;
     return `ip:${peerIp(req)}`;
   };
+  /** 更新任务归属用的稳定非秘密 principal：OTP/主令牌 = primary；设备登录 = device:<id>；其余 cookie 按哈希。 */
+  const opsPrincipalKeyOf = (req, auth) => {
+    if (auth?.primary || auth?.via === "disabled") return "primary";
+    if (auth?.device?.id) return `device:${auth.device.id}`;
+    if (auth?.via === "proxy") return auth.user ? `proxy:${auth.user}` : "proxy";
+    if (auth?.via === "cookie") {
+      const web = webAuth.session(webAuth.cookieValue(req));
+      if (web.ok && web.principal) return web.principal;
+      const key = opsClientKeyOfCookie(webAuth.cookieValue(req));
+      return key ? `cookie:${key}` : "cookie:unknown";
+    }
+    return "unknown";
+  };
   // Bind both steps to the same authenticated endpoint identity. No extra
   // operator grant, pairing or login. Never collapse distinct proxy users.
   const approvalActor = (req, auth) => {
@@ -2944,8 +2959,8 @@ export function createHubServer({
    * web-auth.mjs 的 createSession 没有 per-call TTL，这里建完再改台账条目的 expiresAt，
    * 保证 cookie Max-Age 与台账一致（模块本身不改，归 AUTH-1）。
    */
-  function issueWebSession(req, res, { ip = null, ttlMs = null, reason = "web" } = {}) {
-    const issued = webAuth.createSession({ ip, ua: req.headers["user-agent"] ?? null });
+  function issueWebSession(req, res, { ip = null, ttlMs = null, reason = "web", principal = null } = {}) {
+    const issued = webAuth.createSession({ ip, ua: req.headers["user-agent"] ?? null, principal });
     // 配对式一次授权（Q1）：OTP 只能由主机侧 loopback+主令牌生成，兑换成功即把该浏览器会话
     // 记进 ops-auth.json（operator、默认信任、可撤销）；普通 login 表单换的 cookie 仍是只读 viewer。
     if (reason === "otp" || reason === "device") {
@@ -2964,7 +2979,7 @@ export function createHubServer({
     return json(
       res,
       200,
-      { ok: true, expiresAt: new Date(expiresAt).toISOString() },
+      { ok: true, sessionId: issued.id, expiresAt: new Date(expiresAt).toISOString() },
       {
         "set-cookie": sessionCookie(issued.session, {
           secure: isSecureRequest(req),
@@ -3061,8 +3076,33 @@ export function createHubServer({
     }, RESTART_EXIT_DELAY_MS);
   }
 
+  // 更新写入栅栏/唯一热更新链路（HU-1）：真实 canSwitch 与 acquireWriteFence 接到写入口与
+  // runHotUpdate；服务端只注入主机内实现，HTTP 永远不能传命令/路径/runner。
+  let fenceController = null;
+  let resolveInstallable = null;
+  const updateBusyReason = () => {
+    if (admin?.restartInProgress) return { reasonCode: "busy" };
+    const rows = admin?.liveSessionDetails ? admin.liveSessionDetails() : registry.list();
+    for (const row of rows) {
+      if (workingStateOf(row) || row.streaming === true || row.work === "working") return { reasonCode: "busy" };
+      if (row.parked === true) return { reasonCode: "busy" };
+      const session = sessionObjectFor(row.id);
+      if (!session) continue;
+      if (workingStateOf(session)) return { reasonCode: "busy" };
+      if (session.hasBackgroundWork === true) return { reasonCode: "busy" };
+      if (session.uiPending && typeof session.uiPending.size === "number" && session.uiPending.size > 0) return { reasonCode: "busy" };
+      const qs = queueStateOf(session);
+      if (qs) {
+        if (Array.isArray(qs.items) && qs.items.length > 0) return { reasonCode: "busy" };
+        if (qs.held === true) return { reasonCode: "busy" };
+        if (qs.pendingSnapshot && ((qs.pendingSnapshot.steering?.length ?? 0) > 0 || (qs.pendingSnapshot.followUp?.length ?? 0) > 0)) return { reasonCode: "busy" };
+      }
+    }
+    return null;
+  };
   // 管理面（手机端运维卡）：鉴权在下面的路由里，落盘/调度/恢复全在 admin.mjs。
-  const admin = new AdminControl({
+  let admin = null;
+  admin = new AdminControl({
     configDir: CONFIG_DIR,
     registry,
     version: HUB_VERSION,
@@ -3073,6 +3113,16 @@ export function createHubServer({
     spawnImpl: adminOptions.spawnImpl,
     exitSoon: exitSoonForRestart,
     versionSkewProvider: currentVersionSkew,
+    entry: adminOptions.entry ?? (process.argv[1] ? path.resolve(process.argv[1]) : null),
+    installableProvider: async () => {
+      if (typeof adminOptions.installableProvider === "function") return adminOptions.installableProvider();
+      return resolveInstallable ? resolveInstallable() : { version: null, source: "unknown", checkedAt: null, errorCode: "unverified" };
+    },
+    runHotUpdateImpl: adminOptions.runHotUpdateImpl ?? null,
+    hotUpdateHooks: adminOptions.hotUpdateHooks ?? null,
+    hotUpdateOptions: adminOptions.hotUpdateOptions ?? null,
+    canSwitch: () => (fenceController ? fenceController.canSwitch() : Promise.resolve({ ok: false, reasonCode: "busy" })),
+    acquireWriteFence: (ctx) => (fenceController ? fenceController.acquireWriteFence(ctx) : Promise.resolve({ ok: false, reasonCode: "busy" })),
     boundAddress: () => {
       const bound = server.address() ?? {};
       return {
@@ -3081,6 +3131,24 @@ export function createHubServer({
       };
     },
   });
+  fenceController = createWriteFenceController({
+    configDir: CONFIG_DIR,
+    env: adminOptions.env ?? process.env,
+    boundAddress: () => {
+      const bound = server.address() ?? {};
+      return { host: typeof bound.address === "string" ? bound.address : HOST, port: typeof bound.port === "number" ? bound.port : PORT };
+    },
+    canSwitchBusy: async () => updateBusyReason(),
+    log,
+    now: adminOptions.now ?? (() => Date.now()),
+  });
+  resolveInstallable = async () => {
+    const settingsFile = readSettings(CONFIG_DIR);
+    if (settingsFile.corrupt) return { version: null, source: "unknown", checkedAt: null, errorCode: "config_invalid" };
+    const env = admin.env ?? process.env;
+    const command = admin.updateCommand;
+    return updates.installable({ commandKind: command?.kind ?? "npm", env, configDir: CONFIG_DIR });
+  };
   // 空闲时段自动更新（settings.autoUpdate.idle）：每分钟判一次，真正安装/重启走 admin.scheduleUpdate。
   // 测试可传 autoUpdateIntervalMs:0 关闭定时器，直接调用 autoUpdateScheduler.checkAndMaybeUpdate()。
   const autoUpdateNow = adminOptions.now ?? (() => Date.now());
@@ -3172,6 +3240,8 @@ export function createHubServer({
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
     const t0 = accessLog ? process.hrtime.bigint() : 0n;
+    /** 本次受保护写在途计数结束函数：只在处理器真正结束时调用，不因客户端关闭连接提前算完成。 */
+    let endProtectedWrite = null;
     if (accessLog) {
       res.on("finish", () => {
         const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -3256,6 +3326,23 @@ export function createHubServer({
       if (auth.scope === "session" && !sessionTokenAllows(method, url.pathname)) {
         throw new HttpError(403, `session token may not call ${method} ${url.pathname}`, "session_token_forbidden");
       }
+      // 更新写入栅栏：切换期间所有会话/工作区写入口拒绝新写（admin/web/状态查询不受影响）。
+      {
+        const isProtectedWrite =
+          method !== "GET" &&
+          method !== "HEAD" &&
+          !url.pathname.startsWith("/v1/admin") &&
+          !url.pathname.startsWith("/v1/web") &&
+          (url.pathname === "/v1/sessions" ||
+            url.pathname.startsWith("/v1/sessions/") ||
+            url.pathname === "/v1/workspaces/inactive" ||
+            (url.pathname.startsWith("/v1/subagents/") && url.pathname.endsWith("/steer")));
+        if (isProtectedWrite && fenceController) {
+          const verdict = fenceController.assertWriteAllowed();
+          if (!verdict.ok) throw new HttpError(409, "update switch in progress; session writes are temporarily blocked", "busy");
+          endProtectedWrite = fenceController.beginWrite();
+        }
+      }
 
       // POST /v1/pair/code：生成 6 位配对码（仅 loopback + 主令牌，与 /v1/pair/pending 同口径）
       if (method === "POST" && url.pathname === "/v1/pair/code") {
@@ -3327,7 +3414,9 @@ export function createHubServer({
       // 判定与落盘都在 src/admin.mjs；这里只做鉴权 + 薄接线。
       if (url.pathname === '/v1/admin/status' && method === "GET") {
         const operator = requireAdminRead(req, auth);
-        const body = await admin.status();
+        const principalKey = operator ? opsPrincipalKeyOf(req, auth) : null;
+        const body = await admin.status({ principalKey, includeClues: operator });
+        body.update = body.update && typeof body.update === "object" ? body.update : { inProgress: false, last: null };
         // Q10/H-4：liveSessions 只增 waiting/expectWakeCount（形状由 admin.mjs 固定，退化为常量）。
         body.liveSessions = (Array.isArray(body.liveSessions) ? body.liveSessions : []).map((row) => ({
           ...row,
@@ -3365,21 +3454,28 @@ export function createHubServer({
       if (url.pathname === '/v1/admin/update' && method === "POST") {
         requireOperator(req, auth);
         const body = readJsonBody(req);
-        const result = admin.scheduleUpdate({
+        const result = await admin.scheduleUpdate({
           confirm: body.confirm,
           restart: body.restart,
           resume: body.resume,
           resumeSessions: body.resumeSessions,
           resumePrompts: body.resumePrompts,
+          targetVersion: body.targetVersion,
+          clientRequestId: body.clientRequestId,
+          initiatorKey: opsPrincipalKeyOf(req, auth),
         });
         log("admin update", result.updateId, `restart=${result.restart}`);
         return json(res, 202, result);
+      }
+      if (parts[0] === "v1" && parts[1] === "admin" && parts[2] === "update" && parts[3] && method === "GET") {
+        requireOperator(req, auth);
+        const id = decodeURIComponent(parts[3]);
+        return json(res, 200, admin.updateState(id, { principalKey: opsPrincipalKeyOf(req, auth) }));
       }
       if (parts[0] === "v1" && parts[1] === "admin" && parts[3]) {
         requireAdminToken(auth);
         const id = decodeURIComponent(parts[3]);
         if (parts[2] === "restart" && method === "GET") return json(res, 200, admin.restartState(id));
-        if (parts[2] === "update" && method === "GET") return json(res, 200, admin.updateState(id));
       }
       if (parts[0] === "v1" && parts[1] === "admin") {
         requireAdminToken(auth);
@@ -3526,7 +3622,11 @@ export function createHubServer({
       // GET /v1/update[?android=<当前客户端版本>]  最新版本（缓存 1 h；上游失败也回 200 + error）
       if (method === "GET" && url.pathname === "/v1/update") {
         const androidCurrent = url.searchParams.get("android") || null;
-        return json(res, 200, await updates.get({ androidCurrent }));
+        const info = await updates.get({ androidCurrent });
+        const installable = resolveInstallable
+          ? await resolveInstallable()
+          : { version: null, source: "unknown", checkedAt: null, errorCode: "unverified" };
+        return json(res, 200, { ...info, server: { ...info.server, installable } });
       }
       // GET /v1/models
       if (method === "GET" && url.pathname === "/v1/models") {
@@ -4967,6 +5067,9 @@ export function createHubServer({
         Object.assign(error, extra);
         json(res, status, { error }, retryAfterHeaders(extra));
       } else res.end();
+    } finally {
+      // 在途写只随处理器真正结束（包括写入完成/失败）释放；客户端断开(res close)不算完成。
+      if (typeof endProtectedWrite === "function") endProtectedWrite();
     }
   };
 
@@ -4989,6 +5092,8 @@ export function createHubServer({
     token,
     /** 管理面（重启 / 自更新 / 恢复）；bin 启动成功后用它 markReady。 */
     admin,
+    /** 更新写入栅栏（测试/诊断用；只读状态与断言入口）。 */
+    updateFence: fenceController,
     /** attach relay ingress server（默认 null；仅 attachRelay 启用时非 null；测试/诊断用）。 */
     attachRelay: attachRelayServer,
     /** 判活对账扫描（默认 ~2s；测试可直接调用一次，或传 livenessScanMs:0 关掉定时器）。 */

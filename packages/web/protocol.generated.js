@@ -1,5 +1,5 @@
 // 由协议生成器（packages/protocol/bin/gen.mjs）生成，勿手改。
-// 契约：protocol/endpoints.json（sha256 fc6be5581533c5e95f57d177b1f56be10d6519449237f373aab6affb8c7322bf）· protocolVersion 1
+// 契约：protocol/endpoints.json（sha256 9bac482cc05cf274352dd964cd917974417026d88a957211f62314a62cf7c035）· protocolVersion 1
 // 重新生成：node protocol/bin/gen.mjs --write
 //
 // 纯 ESM、无 `node:` import：浏览器与打包器可直接 import（Node 侧的契约包是 protocol/index.mjs）。
@@ -920,6 +920,13 @@ export const ENDPOINT_FIELDS = Object.freeze({
         fields: Object.freeze([
           Object.freeze({ name: "current", type: "string", required: true, nullable: false }),
           Object.freeze({ name: "latest", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "installable", type: "object", required: false, nullable: false,
+            fields: Object.freeze([
+              Object.freeze({ name: "version", type: "string", required: true, nullable: true }),
+              Object.freeze({ name: "source", type: "string", required: true, nullable: false }),
+              Object.freeze({ name: "checkedAt", type: "string", required: true, nullable: true }),
+              Object.freeze({ name: "errorCode", type: "string", required: true, nullable: true }),
+            ]) }),
           Object.freeze({ name: "url", type: "string", required: true, nullable: false }),
           Object.freeze({ name: "currentNotes", type: "object", required: true, nullable: true,
             fields: Object.freeze([
@@ -2552,6 +2559,10 @@ export const ENDPOINT_FIELDS = Object.freeze({
               Object.freeze({ name: "id", type: "string", required: true, nullable: true }),
               Object.freeze({ name: "state", type: "string", required: true, nullable: true }),
               Object.freeze({ name: "at", type: "string", required: true, nullable: true }),
+              Object.freeze({ name: "clientRequestId", type: "string", required: false, nullable: true }),
+              Object.freeze({ name: "phase", type: "string", required: false, nullable: true }),
+              Object.freeze({ name: "terminal", type: "boolean", required: false, nullable: false }),
+              Object.freeze({ name: "errorCode", type: "string", required: false, nullable: true }),
             ]) }),
         ]) }),
       Object.freeze({ name: "interrupted", type: "array", required: true, nullable: false,
@@ -2635,6 +2646,53 @@ export const ENDPOINT_FIELDS = Object.freeze({
           Object.freeze({ name: "revivable", type: "integer", required: true, nullable: false }),
         ]) }),
       Object.freeze({ name: "canOperate", type: "boolean", required: true, nullable: false }),
+    ])
+  }),
+  "admin-update": Object.freeze({
+    request: Object.freeze([
+      Object.freeze({ name: "confirm", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "restart", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "resume", type: "boolean", required: false, nullable: false }),
+      Object.freeze({ name: "resumeSessions", type: "array", required: false, nullable: false,
+        items: Object.freeze({ type: "string", nullable: false }) }),
+      Object.freeze({ name: "resumePrompts", type: "object", required: false, nullable: false }),
+      Object.freeze({ name: "targetVersion", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "clientRequestId", type: "string", required: true, nullable: false }),
+    ]),
+    response: Object.freeze([
+      Object.freeze({ name: "ok", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "updateId", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "etaMs", type: "integer", required: true, nullable: false }),
+      Object.freeze({ name: "restart", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "deduped", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "phase", type: "string", required: false, nullable: true }),
+      Object.freeze({ name: "terminal", type: "boolean", required: false, nullable: false }),
+    ])
+  }),
+  "admin-update-state": Object.freeze({
+    request: Object.freeze([]),
+    response: Object.freeze([
+      Object.freeze({ name: "id", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "state", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "at", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "phase", type: "string", required: true, nullable: false }),
+      Object.freeze({ name: "terminal", type: "boolean", required: true, nullable: false }),
+      Object.freeze({ name: "errorCode", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "versions", type: "object", required: true, nullable: false,
+        fields: Object.freeze([
+          Object.freeze({ name: "target", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "installed", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "running", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "webAssetsVersion", type: "string", required: true, nullable: true }),
+        ]) }),
+      Object.freeze({ name: "restartId", type: "string", required: true, nullable: true }),
+      Object.freeze({ name: "rollback", type: "object", required: true, nullable: false,
+        fields: Object.freeze([
+          Object.freeze({ name: "attempted", type: "boolean", required: true, nullable: false }),
+          Object.freeze({ name: "restoredVersion", type: "string", required: true, nullable: true }),
+          Object.freeze({ name: "reasonCode", type: "string", required: true, nullable: true }),
+        ]) }),
+      Object.freeze({ name: "clientRequestId", type: "string", required: false, nullable: true }),
     ])
   }),
 });

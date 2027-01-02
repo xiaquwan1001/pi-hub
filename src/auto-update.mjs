@@ -235,7 +235,14 @@ export function createAutoUpdateScheduler({
       };
       patchAutoUpdateState(configDir, record);
       try {
-        const res = admin.scheduleUpdate({ confirm: "update", restart: true, reason: "auto-idle" });
+        const res = await admin.scheduleUpdate({
+          confirm: "update",
+          restart: true,
+          reason: "auto-idle",
+          targetVersion: info.npm,
+          clientRequestId: `auto-idle-${dateKey}`,
+          initiatorKey: "auto",
+        });
         patchAutoUpdateState(configDir, { status: "scheduled", updateId: res?.updateId ?? null, error: null });
         log("auto-update scheduled", res?.updateId ?? "", `${info.local} -> ${info.npm}`);
         return { action: "scheduled", dateKey, updateId: res?.updateId ?? null, local: info.local, npm: info.npm };

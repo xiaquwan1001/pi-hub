@@ -16,7 +16,10 @@ import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 import { notesForVersion, parseChangelog } from "../changelog.mjs";
 import { checkVersions, updateCachePath } from "../update-cache.mjs";
 import {
+  acquireUpdateLock,
   companionUpdateLine,
+  releaseUpdateLock,
+  runHotUpdate,
   updateTimeoutMs,
   installedVersionAt,
   installPrefixOf,
@@ -26,7 +29,9 @@ import {
   npmPrefixOfEntry,
   npmVersionAt,
   pathShadowing,
+  pinnedUpdateCommand,
   runUpdateCommand,
+  systemctlRunner,
   whichNpm,
   whichPiHub,
 } from "../update-install.mjs";
@@ -37,10 +42,10 @@ import {
   shouldRunBoot,
   writePromptState,
 } from "../auto-update.mjs";
-import { frozenEnabled } from "../frozen.mjs";
 import { HEALTH_TIMEOUT_MS, restartHub, unitNameOf } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 import { resolveAllowSelfUpdate, resolveResumeAfterRestart } from "../settings.mjs";
+import { frozenEnabled } from "../frozen.mjs";
 
 import {
   askLine,
@@ -81,6 +86,11 @@ export function criteriaLines(info) {
 export function checkExitCode(info) {
   if (!info?.npm) return 2;
   return compareVersions(info.npm, info.local) > 0 ? 1 : 0;
+}
+
+/** CLI 前门 canSwitch 的纯决定：probe ok:false / 非整数 / 非 0 都不能当作任务空闲。 */
+export function liveProbeAllowsSwitch(probe) {
+  return Boolean(probe && probe.ok === true && probe.count === 0);
 }
 
 /** `--check --json` 的结构（PLAN §3.1；字段只增不改）。 */
@@ -323,17 +333,17 @@ async function refreshCache(ctx) {
 }
 
 /** 安装命令/前缀上下文（升级、开机自动更新、首次 start 提示共用同一份前缀选择）。 */
-export async function resolveInstallCommand({ entry, configDir, env = process.env } = {}) {
+export async function resolveInstallCommand({ entry, configDir, env = process.env, targetVersion = null } = {}) {
   const runningFrom = installPrefixOf(entry);
   const installNpmPrefix = npmPrefixOfEntry(entry);
   const pathNpm = whichNpm();
   const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
   const prefixNpm = npmAtPrefix(installNpmPrefix);
   const { updateCommandOf } = await import("../admin.mjs");
-  let command = updateCommandOf(env, configDir);
+  let command = pinnedUpdateCommand(updateCommandOf(env, configDir), targetVersion);
   let installEnv = env;
   if (command.kind === "npm" && prefixNpm) {
-    command = { ...command, command: prefixNpm };
+    command = { ...command, command: prefixNpm, label: `${prefixNpm} ${command.args.join(" ")}` };
     // 光指到前缀内的 npm 不够：它的 shebang 是 `#!/usr/bin/env node`，npm 的 globalPrefix
     // 跟着「跑它的那个 node」走。把前缀自带的 node 放到 PATH 最前，才真的装进这个前缀。
     installEnv = npmEnvFor(installNpmPrefix, env);
@@ -373,6 +383,10 @@ export async function autoBoot(
   } = {},
 ) {
   const configDir = ctx.CONFIG_DIR;
+  if (!frozenEnabled("hotupdate", env)) {
+    out.log("自动更新（开机）：热更新已被主机显式禁用，跳过");
+    return 0;
+  }
   if (env.PI_HUB_NO_UPDATE_CHECK === "1") return 0;
   const resolvedBootId = bootId !== undefined ? bootId : readBootIdImpl();
   const gate = shouldRunBoot({ configDir, env, bootId: resolvedBootId });
@@ -411,7 +425,7 @@ export async function autoBoot(
   out.log(`自动更新（开机）：有新版 v${info.local} → v${info.npm}，开始安装…`);
   let plan;
   try {
-    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env, targetVersion: info.npm });
   } catch (err) {
     const error = String(err?.message ?? err).slice(0, 200);
     patchAutoUpdateState(configDir, { ...bootFields, lastBootStatus: "failed", error });
@@ -420,7 +434,17 @@ export async function autoBoot(
   }
   const timeoutMs = autoBootTimeoutMs(env);
   out.log(`自动更新（开机）：执行 ${plan.commandLabel}（硬超时 ${Math.round(timeoutMs / 1000)}s）`);
-  const result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs });
+  const bootLock = acquireUpdateLock(configDir, { owner: "auto-boot", env });
+  if (!bootLock.ok) {
+    out.log("自动更新（开机）：另一个更新/安装正在进行中，跳过");
+    return 0;
+  }
+  let result;
+  try {
+    result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs });
+  } finally {
+    releaseUpdateLock(bootLock.handle);
+  }
   if (!result.ok) {
     const error = result.timedOut ? `timeout after ${timeoutMs} ms` : result.error ?? `exit ${result.exitCode ?? "?"}`;
     patchAutoUpdateState(configDir, {
@@ -501,13 +525,23 @@ export async function offerUpdateBeforeStart(
   }
   let plan;
   try {
-    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env, targetVersion: info.npm });
   } catch (err) {
     out.error(`准备升级命令失败：${err?.message ?? err}`);
     return { action: "failed", error: String(err?.message ?? err) };
   }
   out.log(`执行中：${plan.commandLabel}（输出实时显示，完成后继续启动）`);
-  const result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs: updateTimeoutMs(plan.installEnv) });
+  const startLock = acquireUpdateLock(configDir, { owner: "start-prompt", env });
+  if (!startLock.ok) {
+    out.log("另一个更新/安装正在进行中，跳过启动前更新，继续启动当前版本");
+    return { action: "skipped", reason: "update_busy" };
+  }
+  let result;
+  try {
+    result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs: updateTimeoutMs(plan.installEnv) });
+  } finally {
+    releaseUpdateLock(startLock.handle);
+  }
   if (!result.ok) {
     const tail = String(result.outputTail ?? "").trim();
     out.error(`更新失败（${result.timedOut ? "超时" : result.error ?? `exit ${result.exitCode ?? "?"}`}），继续启动当前版本`);
@@ -546,6 +580,7 @@ async function upgrade(ctx) {
     entry: ctx.SELF_ENTRY,
     configDir: ctx.CONFIG_DIR,
     env: process.env,
+    targetVersion: info.npm ?? null,
   });
   const notice = prefixNoticeLines({
     ack: readPrefixAck(ctx.CONFIG_DIR),
@@ -607,6 +642,28 @@ async function upgrade(ctx) {
 
   const timeoutMs = updateTimeoutMs(installEnv);
   const timeoutLabel = timeoutMs >= 60000 ? `${Math.round((timeoutMs / 60000) * 10) / 10} 分钟` : `${Math.max(1, Math.round(timeoutMs / 1000))} 秒`;
+  // 主机显式禁用热更新：前门模式默认要切色，禁用时不安装；--no-restart 仅装磁盘仍保留。
+  const frontPrecheck = await frontMode({ env: process.env });
+  if (frontPrecheck.on && !ctx.has("--no-restart") && !frozenEnabled("hotupdate", process.env)) {
+    console.error("热更新已被主机显式禁用（PI_HUB_ENABLE_FROZEN_HOTUPDATE=0/false/off）；本次未安装、未重启。--no-restart 仅装磁盘不受影响。");
+    return 1;
+  }
+  const updateLock = acquireUpdateLock(ctx.CONFIG_DIR, { owner: "cli", env: process.env });
+  if (!updateLock.ok) {
+    const holder = updateLock.holder ? `（${updateLock.holder.owner ?? "?"} pid ${updateLock.holder.pid ?? "?"}）` : "";
+    console.error(`另一个更新/安装正在进行中${holder}；本次未执行。`);
+    return 1;
+  }
+  let lockReleased = false;
+  const releaseCliLock = () => {
+    if (lockReleased) return;
+    lockReleased = true;
+    releaseUpdateLock(updateLock.handle);
+  };
+  const exitUpgrade = (code) => {
+    releaseCliLock();
+    return code;
+  };
   console.log(`执行中（硬超时 ${timeoutLabel}）：${commandLabel} —— 输出实时显示；卡住会在超时后自动终止`);
   const startedAt = Date.now();
   const heartbeatMs = Math.max(1000, Number(process.env.PI_HUB_UPDATE_HEARTBEAT_MS) || 10_000);
@@ -614,8 +671,12 @@ async function upgrade(ctx) {
     console.error(`… 仍在执行（已 ${Math.round((Date.now() - startedAt) / 1000)}s）：${commandLabel}`);
   }, heartbeatMs);
   heartbeat.unref?.();
-  const result = await runUpdateCommand({ env: installEnv, command, timeoutMs });
-  clearInterval(heartbeat);
+  let result;
+  try {
+    result = await runUpdateCommand({ env: installEnv, command, timeoutMs });
+  } finally {
+    clearInterval(heartbeat);
+  }
   const elapsedSec = Math.round((result.durationMs ?? Date.now() - startedAt) / 1000);
   if (!result.ok) {
     if (result.interrupted) {
@@ -629,7 +690,7 @@ async function upgrade(ctx) {
         console.error(`  尾日志（最后 ${tail.length} 字符）：`);
         for (const line of tail.split("\n").slice(-12)) console.error(`    ${line}`);
       }
-      return code;
+      return exitUpgrade(code);
     }
     if (result.timedOut) {
       console.error(`升级超时（${timeoutLabel}，已等 ${elapsedSec}s）：命令已终止（SIGTERM→SIGKILL 进程组）`);
@@ -647,7 +708,7 @@ async function upgrade(ctx) {
     }
     if (result.timedOut) console.error("  排查：常见是 SSH/host-key/密码提示或网络挂起；已强制非交互 env，可用 PI_HUB_UPDATE_TIMEOUT_MS 调大超时");
     // 失败原样退出命令自己的退出码（拿不到就 1）。
-    return Number.isInteger(result.exitCode) && result.exitCode !== 0 ? result.exitCode : 1;
+    return exitUpgrade(Number.isInteger(result.exitCode) && result.exitCode !== 0 ? result.exitCode : 1);
   }
   console.log(`升级命令完成（${elapsedSec}s）`);
 
@@ -660,7 +721,7 @@ async function upgrade(ctx) {
     // 要么装进了另一套 node 前缀（npm 的 globalPrefix 跟跑它的那个 node 走）。
     console.error(`⚠ 更新命令成功，但 ${shadow.runningFrom} 里仍是 v${shadow.entryVersion}：npm registry 上能装的最新是 v${info.npm}。`);
     console.error(`  先确认装到哪去了：${path.join(installNpmPrefix ?? "<前缀>", "bin", "node")} -e 'console.log(process.execPath)' 与 PATH 上的 node 是同一份吗（不是就会装到另一套前缀）。`);
-    return 3;
+    return exitUpgrade(3);
   }
   if (!shadow.same) {
     console.error(
@@ -675,7 +736,7 @@ async function upgrade(ctx) {
       console.error(`⚠ PATH 上生效的这份是开发检出（${linked.reason}）：npm i -g 不会替换它。`);
       console.error("  要用 npm 版：npm rm -g pi-hub-server && npm i -g pi-hub-server@latest");
     }
-    return 3;
+    return exitUpgrade(3);
   }
 
   // P4 复核：新安装目录里的 CHANGELOG 才是「这一版到底改了什么」的真源（进程内那份是升级前的）；
@@ -690,24 +751,52 @@ async function upgrade(ctx) {
   if (ctx.has("--no-restart")) {
     console.log("（--no-restart：新版本已装到磁盘，运行中的进程仍是旧版；下次重启生效）");
     console.log(`  已装 systemd 用户单元：systemctl --user restart ${unitNameOf()}；后台实例：pi-hub restart`);
-    return 0;
+    return exitUpgrade(0);
   }
   // 前门（blue/green）模式：重启单实例 hub 等于什么都没发生（它可能都不存在），
   // 真正让新版生效的是「起空闲色 → 断言版本 → 翻 ACTIVE → 排空 → 停旧色」= scripts/hotupdate/switch.sh。
   const front = await frontMode({ env: process.env });
   if (front.on) {
     console.log(frontLine(front));
-    if (!frozenEnabled("hotupdate")) {
-      console.log("前门/blue-green 热更新已冻结（maintenance-slim-r2 T5）：不自动重启；请手工重启新进程（docs/DEPLOYMENT.md）。");
-      return 0;
+    console.log("前门模式：不重启 hub；执行热切换（候选验证 → 翻 ACTIVE → 排空/保留旧色）…");
+    const installed = installedVersionAt(ctx.SELF_ENTRY) ?? info.npm;
+    const hot = await runHotUpdate({
+      updateId: null,
+      targetVersion: installed,
+      configDir: ctx.CONFIG_DIR,
+      entry: ctx.SELF_ENTRY,
+      skipInstall: true,
+      heldLock: { handle: updateLock.handle },
+      serviceMode: frontPrecheck.enabled ? "systemd" : "process",
+      systemctlImpl: systemctlRunner,
+      canSwitch: async () => {
+        try {
+          const liveNow = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
+          if (!liveProbeAllowsSwitch(liveNow)) return { ok: false, reasonCode: "busy" };
+          return { ok: true, generation: 0 };
+        } catch {
+          return { ok: false, reasonCode: "busy" };
+        }
+      },
+      onPhase: (phase) => console.log(`  · phase=${phase}`),
+    }).catch(() => ({ ok: false, errorCode: "switch_failed", terminal: true }));
+    if (hot.ok) {
+      console.log(`热切换完成：运行 v${hot.versions?.running ?? installed}${hot.drain?.deferred ? "（旧色保留继续服务在途任务）" : ""}`);
+      return exitUpgrade(0);
     }
-    console.log("前门模式：不重启 hub（在途流不该被一次 restart 断掉）。让新版本生效：");
-    console.log("  scripts/hotupdate/switch.sh --dry-run    # 先看会执行什么（零动作）");
-    console.log("  scripts/hotupdate/switch.sh              # 起空闲色 → /v1/health 断言版本 → 翻 ACTIVE → 排空 → 停旧色");
-    console.log("  scripts/hotupdate/switch.sh --status     # 现在哪个色、版本、在途连接数");
-    return 0;
+    if (hot.errorCode === "busy" || hot.terminal === false) {
+      console.log("存在活跃任务/切换忙或缺少安全写栅栏（busy）：旧服务保持运行（未报切换成功），稍后重试或由客户端按 updateId 继续查单。");
+      return exitUpgrade(1);
+    }
+    console.error(`热切换失败（${hot.errorCode ?? "unknown"}）：旧服务/上一可用版本已保留。`);
+    return exitUpgrade(1);
   }
-  return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume, selection });
+  try {
+    return exitUpgrade(await restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume, selection }));
+  } catch (err) {
+    releaseCliLock();
+    throw err;
+  }
 }
 
 /** 升级后重启（走 src/cli-control.mjs 的 restartHub，**不调用 `pi-hub restart` CLI**）。 */

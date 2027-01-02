@@ -17,10 +17,12 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# 先读共享配置，避免 hub.env 里的前门地址/端口覆盖内部色。
+EnvironmentFile=-__CONFIG_DIR__/hub.env
 EnvironmentFile=-%h/.pi-hub/bluegreen/%i.env
 # 只监听回环：外面只有前门（:6768）一个入口，别让 LAN 绕过 blue/green 直连某一色。
 Environment=PI_HUB_HOST=127.0.0.1
-ExecStart=__NODE__ __ENTRY__ serve --port ${PI_HUB_PORT}
+ExecStart=__NODE__ __ENTRY__ serve --port ${PI_HUB_PORT} --host 127.0.0.1
 # 若本单元在本 boot 最先被拉起（前门未先起），也先检查更新；同一 boot 已查过则 noop。
 ExecStartPre=-__NODE__ __ENTRY__ update --auto-boot
 TimeoutStartSec=120
@@ -36,8 +38,6 @@ TimeoutStopSec=10
 # PATH 必须与真人 shell（`systemctl --user show-environment`）同源 —— 理由与踩过的坑见 pi-hub.service.in。
 # systemd 默认 PATH 里没有 ~/.pi/agent/bin（spawn pi 会 ENOENT），与 pi-hub.service 同口径补上。
 Environment=PATH=%h/.local/opt/adb-guard/bin:%h/.pi/agent/bin:%h/.local/opt/platform-tools:%h/.local/bin:%h/bin:%h/.cargo/bin:%h/go/bin:%h/.local/share/fnm/aliases/default/bin:%h/.local/share/fnm:%h/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# 其余配置（tokens/CIDR/self-update…）与单实例部署共用同一份 hub.env 与配置目录。
-EnvironmentFile=-__CONFIG_DIR__/hub.env
 StandardOutput=journal
 StandardError=journal
 

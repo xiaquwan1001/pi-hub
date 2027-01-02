@@ -1057,7 +1057,7 @@
         "cli"
       ],
       "status": "stable",
-      "summary": "最新版本检查（缓存 1 h）",
+      "summary": "最新版本检查（缓存 1 h；server.installable 为主机核实的精确可安装版本，未知/失败为 null+errorCode）",
       "request": {
         "fields": [
           {
@@ -1094,6 +1094,32 @@
                 "name": "latest",
                 "type": "string",
                 "nullable": true
+              },
+              {
+                "name": "installable",
+                "type": "object",
+                "required": false,
+                "fields": [
+                  {
+                    "name": "version",
+                    "type": "string",
+                    "nullable": true
+                  },
+                  {
+                    "name": "source",
+                    "type": "string"
+                  },
+                  {
+                    "name": "checkedAt",
+                    "type": "string",
+                    "nullable": true
+                  },
+                  {
+                    "name": "errorCode",
+                    "type": "string",
+                    "nullable": true
+                  }
+                ]
               },
               {
                 "name": "url",
@@ -5618,11 +5644,11 @@
                 "name": "toolResults",
                 "type": "integer"
               },
-                {
-                  "name": "thinkingBlocks",
-                  "type": "integer",
-                  "required": false
-                },
+              {
+                "name": "thinkingBlocks",
+                "type": "integer",
+                "required": false
+              },
               {
                 "name": "totalMessages",
                 "type": "integer"
@@ -6254,11 +6280,11 @@
                 "name": "toolResults",
                 "type": "integer"
               },
-                {
-                  "name": "thinkingBlocks",
-                  "type": "integer",
-                  "required": false
-                },
+              {
+                "name": "thinkingBlocks",
+                "type": "integer",
+                "required": false
+              },
               {
                 "name": "totalMessages",
                 "type": "integer"
@@ -7361,6 +7387,29 @@
                     "name": "at",
                     "type": "string",
                     "nullable": true
+                  },
+                  {
+                    "name": "clientRequestId",
+                    "type": "string",
+                    "nullable": true,
+                    "required": false
+                  },
+                  {
+                    "name": "phase",
+                    "type": "string",
+                    "nullable": true,
+                    "required": false
+                  },
+                  {
+                    "name": "terminal",
+                    "type": "boolean",
+                    "required": false
+                  },
+                  {
+                    "name": "errorCode",
+                    "type": "string",
+                    "nullable": true,
+                    "required": false
                   }
                 ]
               }
@@ -7730,20 +7779,180 @@
         "android"
       ],
       "status": "stable",
-      "summary": "自更新（confirm=update；默认开启，settings.allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0 → 403）；只增请求字段 resumeSessions / resumePrompts（重启阶段按控制台勾选重建）"
+      "summary": "自更新（confirm=update；默认允许主动更新，settings.allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0 明确禁用 → 403）；主动更新必须 restart=true、targetVersion 为主机核实的精确可安装版本、clientRequestId 为 1–128 字符幂等键（同键同载荷回原单，同键异载荷/其他在途未决单 409）；受理先落盘去重，202 只表示受理，返回 updateId/etaMs/restart/deduped，后台走 runHotUpdate 唯一热更新链路",
+      "request": {
+        "fields": [
+          {
+            "name": "confirm",
+            "type": "string"
+          },
+          {
+            "name": "restart",
+            "type": "boolean"
+          },
+          {
+            "name": "resume",
+            "type": "boolean",
+            "required": false
+          },
+          {
+            "name": "resumeSessions",
+            "type": "array",
+            "required": false,
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resumePrompts",
+            "type": "object",
+            "required": false
+          },
+          {
+            "name": "targetVersion",
+            "type": "string"
+          },
+          {
+            "name": "clientRequestId",
+            "type": "string"
+          }
+        ]
+      },
+      "response": {
+        "fields": [
+          {
+            "name": "ok",
+            "type": "boolean"
+          },
+          {
+            "name": "updateId",
+            "type": "string"
+          },
+          {
+            "name": "etaMs",
+            "type": "integer"
+          },
+          {
+            "name": "restart",
+            "type": "boolean"
+          },
+          {
+            "name": "deduped",
+            "type": "boolean"
+          },
+          {
+            "name": "phase",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          },
+          {
+            "name": "terminal",
+            "type": "boolean",
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": "admin-update-state",
       "method": "GET",
       "path": "/v1/admin/update/:id",
       "auth": "primary",
-      "operator": false,
+      "operator": true,
       "sessionToken": false,
       "clients": [
         "android"
       ],
       "status": "stable",
-      "summary": "安装日志尾巴与退出码"
+      "summary": "按更新 ID 查单（同一授权 operator，经配对/OTP 重登可恢复查单；任务字段在顶层，只返冻结事实，不含命令/日志/主机路径/秘密）",
+      "response": {
+        "fields": [
+          {
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "name": "state",
+            "type": "string"
+          },
+          {
+            "name": "at",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "phase",
+            "type": "string"
+          },
+          {
+            "name": "terminal",
+            "type": "boolean"
+          },
+          {
+            "name": "errorCode",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "versions",
+            "type": "object",
+            "fields": [
+              {
+                "name": "target",
+                "type": "string",
+                "nullable": true
+              },
+              {
+                "name": "installed",
+                "type": "string",
+                "nullable": true
+              },
+              {
+                "name": "running",
+                "type": "string",
+                "nullable": true
+              },
+              {
+                "name": "webAssetsVersion",
+                "type": "string",
+                "nullable": true
+              }
+            ]
+          },
+          {
+            "name": "restartId",
+            "type": "string",
+            "nullable": true
+          },
+          {
+            "name": "rollback",
+            "type": "object",
+            "fields": [
+              {
+                "name": "attempted",
+                "type": "boolean"
+              },
+              {
+                "name": "restoredVersion",
+                "type": "string",
+                "nullable": true
+              },
+              {
+                "name": "reasonCode",
+                "type": "string",
+                "nullable": true
+              }
+            ]
+          },
+          {
+            "name": "clientRequestId",
+            "type": "string",
+            "nullable": true,
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": "admin-diagnostics",

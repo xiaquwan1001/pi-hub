@@ -397,8 +397,8 @@ ok(
     endpoint("sessions-create")?.request?.fields?.some((f) => f.name === "thinkingLevel" && f.type === "string" && f.required === false),
 );
 ok(
-  "字段面补全后 57/95 端点有 schema（会话命令/插件/扩展/更新/原生配置/开机/用量/正文搜索等 20+ 条新增）",
-  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 57,
+  "字段面补全后 59/95 端点有 schema（HU-1 增 admin-update/admin-update-state 字段面）",
+  contract.endpoints.filter((e) => Array.isArray(e.request?.fields) || Array.isArray(e.response?.fields)).length === 59,
 );
 ok(
   "坏样本：删掉 E1 二期端点的 response.fields（extensions）→ schema 校验红",

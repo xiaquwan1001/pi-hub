@@ -1,0 +1,19 @@
+{
+  "why": "POST /v1/admin/update 成功受理（202）：受理只代表 accepted，不预判安装/切换成功",
+  "request": {
+    "confirm": "update",
+    "restart": true,
+    "resume": false,
+    "targetVersion": "0.93.23",
+    "clientRequestId": "web-update-1"
+  },
+  "response": {
+    "ok": true,
+    "updateId": "u-1",
+    "etaMs": 120000,
+    "restart": true,
+    "deduped": false,
+    "phase": "accepted",
+    "terminal": false
+  }
+}

@@ -207,8 +207,9 @@ export class WebAuth {
     return parseCookies(req?.headers?.cookie).get(SESSION_COOKIE) ?? null;
   }
 
-  /** 建会话（不校验令牌，调用方已判定）；ip/ua 只落台账元数据，ua 存 16 hex 指纹。 */
-  createSession({ ip = null, ua = null } = {}) {
+  /** 建会话（不校验令牌，调用方已判定）；ip/ua 只落台账元数据，ua 存 16 hex 指纹。
+   * `principal` 是稳定的非秘密发起者键（primary / device:<id> / cookie:<hash>），用于更新单归属。 */
+  createSession({ ip = null, ua = null, principal = null } = {}) {
     const session = randomBytes(32).toString("base64url");
     const csrf = randomBytes(32).toString("base64url");
     const now = this.now();
@@ -222,6 +223,7 @@ export class WebAuth {
       ip: ip ?? null,
       uaHash: uaHashOf(ua),
       csrf,
+      principal: typeof principal === "string" && principal ? principal : null,
     });
     this.sweep();
     return { session, csrf, expiresAt: now + this.ttlMs, id };
@@ -231,13 +233,13 @@ export class WebAuth {
    * 登录：`{token}` 与主令牌恒时比较。
    * AUTH_DISABLED 时直接放行（`disabled:true` 交给路由说明），不建会话。
    */
-  login({ token = "", ip = null, ua = null } = {}) {
+  login({ token = "", ip = null, ua = null, principal = null } = {}) {
     if (this.authDisabled) return { ok: true, disabled: true, session: null, csrf: null, expiresAt: null };
     if (!this.token || !equalSecret(token, this.token)) {
       this.log("web login rejected", ip ?? "unknown");
       return { ok: false, code: "invalid_token", message: "invalid token" };
     }
-    return { ok: true, disabled: false, ...this.createSession({ ip, ua }) };
+    return { ok: true, disabled: false, ...this.createSession({ ip, ua, principal }) };
   }
 
   /** 查会话：`{ok, expiresAt, csrf}`；过期即删（不做续期，续期在 validate）。 */
@@ -250,7 +252,7 @@ export class WebAuth {
       this.sessions.delete(key);
       return { ok: false, expired: true };
     }
-    return { ok: true, expiresAt: entry.expiresAt, csrf: entry.csrf };
+    return { ok: true, id: entry.id, expiresAt: entry.expiresAt, csrf: entry.csrf, principal: entry.principal ?? null };
   }
 
   /**
@@ -282,6 +284,7 @@ export class WebAuth {
       ip: entry.ip,
       uaHash: entry.uaHash,
       csrf: entry.csrf,
+      principal: entry.principal ?? null,
       renewed,
     };
   }

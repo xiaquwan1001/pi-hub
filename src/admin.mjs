@@ -31,6 +31,7 @@ import { isMeaningfulLiveSession } from "./sessions-index.mjs";
 import { AGENT_DIR, SESSIONS_DIR } from "./config.mjs";
 import { deploymentConfigRows, resolveMaxLive } from "./settings.mjs";
 import { deriveSessionState, aggregateSessionCounts, WORK } from "./session-state.mjs";
+import { ERROR_CODES, PHASES, acquireUpdateLock, readHotUpdateJournal, releaseUpdateLock } from "./hotupdate.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -78,6 +79,8 @@ export const SYSTEMD_PROBE_TIMEOUT_MS = 4000;
 export const PENDING_RESTART_MAX_AGE_MS = 10 * 60 * 1000;
 /** update 关闭时给主机侧的命令（403 响应体的 `hint`；npm 部署的默认口径）。 */
 export const SELF_UPDATE_HINT = "在主机上执行：npm i -g pi-hub-server@latest && pi-hub restart";
+/** 自定义部署的拒绝提示：不暴露主机自定义命令/路径/秘密，只给通用指引。 */
+export const SELF_UPDATE_CUSTOM_HINT = "在主机上按主机配置的更新方式升级，然后重启 hub";
 export const UPDATE_COMMAND = ["i", "-g", "pi-hub-server@latest"];
 /** 自定义更新命令的执行体（要支持 `git -C … pull` / `a && b` 这类组合）。 */
 const UPDATE_SHELL = "/bin/sh";
@@ -145,9 +148,145 @@ export function updateCommandOf(env = process.env, configDir = defaultConfigDir(
 
 /** 403 的 `hint` 按实际更新方式给，别让 git 部署的机器照着 npm 命令做无用功。 */
 export function selfUpdateHint(env = process.env, configDir = defaultConfigDir()) {
-  const { kind, label } = updateCommandOf(env, configDir);
+  const { kind } = updateCommandOf(env, configDir);
   if (kind === "npm") return SELF_UPDATE_HINT;
-  return `在主机上执行：${label}，然后重启 hub（systemctl --user restart pi-hub）`;
+  return SELF_UPDATE_CUSTOM_HINT;
+}
+
+/** 更新目标版本语法（与 update-install.mjs 的 SAFE_TARGET_VERSION 同口径）。 */
+const SAFE_TARGET_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
+const SAFE_TASK_ID = /^[A-Za-z0-9._-]{1,128}$/;
+/** 任务状态里的版本/Web 构建值：只允许版本式标识，异常/含路径或秘密的值投影为 null。 */
+const SAFE_VERSION_VALUE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/;
+function safeVersionValue(value) {
+  return typeof value === "string" && SAFE_VERSION_VALUE.test(value) ? value : null;
+}
+
+/** 客户端的更新任务投影：只返回冻结事实，绝不带命令/日志/主机路径/错误原文。 */
+export function sanitizeUpdateRecord(record, { includeClue = true } = {}) {
+  if (!record || typeof record !== "object") return null;
+  const phase = PHASES.includes(record.phase) ? record.phase : (record.state ?? "unconfirmed");
+  const versionsRaw = record.versions && typeof record.versions === "object" ? record.versions : {};
+  const versions = {
+    target: safeVersionValue(versionsRaw.target),
+    installed: safeVersionValue(versionsRaw.installed),
+    running: safeVersionValue(versionsRaw.running),
+    webAssetsVersion: safeVersionValue(versionsRaw.webAssetsVersion),
+  };
+  const rbRaw = record.rollback && typeof record.rollback === "object" ? record.rollback : {};
+  const rollback = {
+    attempted: rbRaw.attempted === true,
+    restoredVersion: safeVersionValue(rbRaw.restoredVersion),
+    reasonCode: ERROR_CODES.includes(rbRaw.reasonCode) ? rbRaw.reasonCode : null,
+  };
+  const out = {
+    id: typeof record.id === "string" && SAFE_TASK_ID.test(record.id) ? record.id : null,
+    state: record.state ?? phase,
+    at: typeof record.at === "string" && Number.isFinite(Date.parse(record.at)) ? record.at : null,
+    phase,
+    terminal: record.terminal === true,
+    errorCode: ERROR_CODES.includes(record.errorCode) ? record.errorCode : (record.errorCode === null || record.errorCode === undefined ? null : "unconfirmed"),
+    versions,
+    restartId: typeof record.restartId === "string" && SAFE_TASK_ID.test(record.restartId) ? record.restartId : null,
+    rollback,
+  };
+  if (includeClue) out.clientRequestId = typeof record.clientRequestId === "string" ? record.clientRequestId : null;
+  return out;
+}
+
+function normalizeFactsDetail(detail = {}) {
+  const out = {};
+  if (PHASES.includes(detail.phase)) out.phase = detail.phase;
+  if (typeof detail.terminal === "boolean") out.terminal = detail.terminal;
+  if (detail.errorCode === null || ERROR_CODES.includes(detail.errorCode)) out.errorCode = detail.errorCode;
+  // 未知非空错误不得被归一化清空成 null（那会把矛盾误当成功证据）；保守记为 unconfirmed。
+  else if (detail.errorCode !== undefined) out.errorCode = "unconfirmed";
+  if (detail.versions && typeof detail.versions === "object") {
+    out.versions = {
+      target: detail.versions.target ?? null,
+      installed: detail.versions.installed ?? null,
+      running: detail.versions.running ?? null,
+      webAssetsVersion: detail.versions.webAssetsVersion ?? null,
+    };
+  }
+  if (detail.rollback && typeof detail.rollback === "object") {
+    out.rollback = {
+      // 缺 attempted 不得归一化成 false；留 null 让成功证据校验拒绝缺证。
+      attempted: typeof detail.rollback.attempted === "boolean" ? detail.rollback.attempted : null,
+      restoredVersion: detail.rollback.restoredVersion ?? null,
+      reasonCode: detail.rollback.reasonCode ?? null,
+    };
+  }
+  if (typeof detail.restartId === "string" && SAFE_TASK_ID.test(detail.restartId)) out.restartId = detail.restartId;
+  if (detail.mode === "reexec" || detail.mode === "bluegreen") out.mode = detail.mode;
+  if (detail.drain && typeof detail.drain === "object") {
+    out.drain = {
+      drained: typeof detail.drain.drained === "boolean" ? detail.drain.drained : null,
+      deferred: typeof detail.drain.deferred === "boolean" ? detail.drain.deferred : null,
+    };
+  }
+  return out;
+}
+
+/** 成功证据必须完整且与确认的 ID/目标/Web 构建/回退/排空事实一致；矛盾或缺证一律不得报成功。 */
+function successFactsConsistent(record, facts) {
+  const target = typeof record?.targetVersion === "string" ? record.targetVersion : null;
+  if (!target) return false;
+  if (!facts || facts.phase !== "succeeded" || facts.terminal !== true) return false;
+  if (facts.errorCode !== null) return false;
+  if (facts.id !== undefined && facts.id !== null && facts.id !== record.id) return false;
+  const v = facts.versions;
+  if (!v || typeof v !== "object") return false;
+  if (v.target !== target || v.installed !== target || v.running !== target) return false;
+  if (typeof v.webAssetsVersion !== "string" || !v.webAssetsVersion.trim()) return false;
+  const rb = facts.rollback;
+  if (!rb || typeof rb !== "object") return false;
+  if (rb.attempted !== false) return false;
+  if (rb.restoredVersion !== null && rb.restoredVersion !== undefined) return false;
+  if (rb.reasonCode !== null && rb.reasonCode !== undefined) return false;
+  if (facts.drain !== undefined && facts.drain !== null) {
+    if (typeof facts.drain !== "object" || facts.drain.drained !== true || facts.drain.deferred !== false) return false;
+  } else if (facts.mode === "bluegreen") {
+    // 蓝绿成功必须带完整排空事实；deferred/未排空/缺证都不得报成功。
+    return false;
+  }
+  return true;
+}
+
+function claimsSuccess(record) {
+  if (!record) return false;
+  if (record.phase === "succeeded") return true;
+  return record.terminal === true && record.phase !== "failed" && record.phase !== "rolled_back";
+}
+
+function downgradeSuccess(record) {
+  return {
+    ...record,
+    phase: "unconfirmed",
+    state: "unconfirmed",
+    terminal: false,
+    errorCode: "unconfirmed",
+  };
+}
+
+function factsForCheck(record) {
+  return {
+    id: record?.id ?? null,
+    phase: record?.phase ?? null,
+    terminal: record?.terminal === true,
+    errorCode: record?.errorCode,
+    versions: record?.versions ?? null,
+    rollback: record?.rollback ?? null,
+    mode: record?.mode ?? null,
+    drain: record?.drain ?? null,
+  };
+}
+
+/** 旧版（0.93.22，无 phase/terminal）update.json 的已完成终态只有 ok/failed。 */
+function isLegacyTerminalUpdate(record) {
+  if (!record || typeof record !== "object") return false;
+  if ("phase" in record || "terminal" in record) return false;
+  return record.state === "ok" || record.state === "failed";
 }
 
 /** CONFIG_DIR 下的状态文件（全部 0600）。 */
@@ -675,6 +814,13 @@ export class AdminControl {
     boundAddress = () => ({}),
     exitSoon = () => {},
     versionSkewProvider = null,
+    entry = null,
+    installableProvider = null,
+    runHotUpdateImpl = null,
+    canSwitch = null,
+    acquireWriteFence = null,
+    hotUpdateHooks = null,
+    hotUpdateOptions = null,
   } = {}) {
     this.configDir = configDir;
     this.registry = registry;
@@ -708,6 +854,15 @@ export class AdminControl {
     this.unknownEventsProvider = null;
     /** systemd 归属探测时刻（service.systemdAt 的新鲜度提示）：只在实际探测时更新（复核 P2-2）。 */
     this.systemdProbedAt = null;
+    /** HU-1 更新任务：真实切换/写入栅栏/精确版本源只由主机注入，HTTP 不能传入命令/路径/runner。 */
+    this.entry = entry;
+    this.installableProvider = installableProvider;
+    this.runHotUpdateImpl = runHotUpdateImpl;
+    this.canSwitchHook = canSwitch;
+    this.acquireWriteFenceHook = acquireWriteFence;
+    this.hotUpdateHooks = hotUpdateHooks ?? {};
+    this.hotUpdateOptions = hotUpdateOptions ?? {};
+    this.currentUpdateId = null;
   }
 
   /** 只读（非 operator）诊断里的 doctor 缓存脱敏（复核 P2-1）：剥掉会话目录/会话文件等主机路径。 */
@@ -951,12 +1106,26 @@ export class AdminControl {
     return restartModeOf(this.env, this.systemdOwnership);
   }
 
-  async status() {
+  async status({ principalKey = null, includeClues = true } = {}) {
     const settings = this.settings;
-    const canUpdate = this.selfUpdateEnabled();
-    const allowSource = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).source;
+    const allow = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir });
+    const canUpdate = allow.value === true;
+    const allowSource = allow.source;
     const liveSessions = this.liveSessionDetails();
     const service = await this.serviceView();
+    const rawLatest = this.read(STATE_FILES.update);
+    const latest = rawLatest?.id ? this.#reconcileRecord(rawLatest) : null;
+    const hasInitiator = Boolean(latest && typeof latest.initiatorKey === "string" && latest.initiatorKey.length > 0);
+    const sameInitiator = Boolean(latest) && hasInitiator && (principalKey === null || latest.initiatorKey === principalKey);
+    const last = latest && includeClues === true && sameInitiator ? sanitizeUpdateRecord(latest, { includeClue: true }) : null;
+    const legacyTerminal = isLegacyTerminalUpdate(latest);
+    const inProgress = this.updateInProgress || Boolean(latest && latest.terminal !== true && !legacyTerminal);
+    let updateDisabledReason = null;
+    if (!canUpdate) {
+      updateDisabledReason = allow.corrupt
+        ? "自更新已被关闭（settings.json 损坏或 allowSelfUpdate 非法）"
+        : `自更新已被关闭（settings.json 的 allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0；当前来源 ${allowSource}）`;
+    }
     return {
       ok: true,
       version: this.version,
@@ -966,14 +1135,14 @@ export class AdminControl {
       modeReason: this.systemdOwnership?.reason ?? null,
       canRestart: true,
       canUpdate,
-      updateDisabledReason: canUpdate ? null : `自更新已被关闭（settings.json 的 allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0；当前来源 ${allowSource}）`,
-      // 手机端要能看见「点了更新会跑哪条命令」：npm 全局装 vs 主机自定义（如 git pull）。
-      updateMethod: this.updateCommand.label,
+      updateDisabledReason,
+      // 状态与拒绝提示不暴露主机自定义命令/路径/秘密：默认 npm 口径可公开，自定义只显示类别。
+      updateMethod: this.updateCommand.kind === "npm" ? `npm ${UPDATE_COMMAND.join(" ")}` : "custom",
       updateMethodSource: this.updateCommandSource,
       updateHint: canUpdate ? null : selfUpdateHint(this.env, this.configDir),
       resumeAfterRestart: resolveResumeFlag(undefined, { settings, env: this.env, configDir: this.configDir }),
       restart: { inProgress: this.restartInProgress, last: lastSummary(this.read(STATE_FILES.restart)) },
-      update: { inProgress: this.updateInProgress, last: lastSummary(this.read(STATE_FILES.update)) },
+      update: { inProgress, last },
       interrupted: this.interruptedRows(),
       // 只增字段（重启控制台）：preview/cwd/pid/liveness/inactive/meaningful/resumeEligible/resumeSkipReason。
       liveSessions,
@@ -1094,54 +1263,435 @@ export class AdminControl {
     return record;
   }
 
-  /** `POST /v1/admin/update`：门禁 → 后台更新命令（默认 npm）→ （可选）走同一条重启路径。 */
-  scheduleUpdate({ confirm, restart, resume, resumeSessions, resumePrompts } = {}) {
+  #taskPath(id) {
+    return path.join(this.configDir, "hotupdate", `task-${id}.json`);
+  }
+
+  #readTaskRecord(id) {
+    try {
+      const data = JSON.parse(fs.readFileSync(this.#taskPath(id), "utf8"));
+      return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #writeTaskRecord(record) {
+    if (!record?.id || !SAFE_TASK_ID.test(record.id)) return this.write(STATE_FILES.update, record);
+    const file = this.#taskPath(record.id);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch {
+      return false;
+    }
+    const okLatest = this.write(STATE_FILES.update, record);
+    if (!okLatest) {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // ignore cleanup failure
+      }
+      return false;
+    }
+    return true;
+  }
+
+  #loadRecord(id) {
+    if (typeof id !== "string" || !SAFE_TASK_ID.test(id)) return null;
+    const task = this.#readTaskRecord(id);
+    if (task) return task;
+    const latest = this.read(STATE_FILES.update);
+    if (latest?.id === id) return latest;
+    const journal = readHotUpdateJournal(this.configDir, id);
+    if (!journal || typeof journal !== "object" || Array.isArray(journal)) return null;
+    const facts = normalizeFactsDetail(journal);
+    const phase = facts.phase ?? "unconfirmed";
+    return {
+      id,
+      at: typeof journal.at === "string" ? journal.at : null,
+      state: phase,
+      phase,
+      terminal: facts.terminal === true,
+      errorCode: "errorCode" in facts ? facts.errorCode : null,
+      versions: facts.versions ?? {},
+      rollback: facts.rollback ?? {},
+      restartId: facts.restartId ?? null,
+      mode: facts.mode ?? null,
+      drain: facts.drain ?? null,
+      // journal 没有发起者/身份证明：不得单凭它开放线索或详情。
+      fromJournal: true,
+    };
+  }
+
+  #reconcileRecord(record) {
+    if (!record?.id) return record;
+    let merged = { ...record };
+    let journalSuccessValid = false;
+    const journal = readHotUpdateJournal(this.configDir, record.id);
+    if (
+      journal &&
+      typeof journal === "object" &&
+      !Array.isArray(journal) &&
+      journal.updateId === record.id &&
+      PHASES.includes(journal.phase)
+    ) {
+      const facts = normalizeFactsDetail(journal);
+      if (facts.phase) merged.phase = facts.phase;
+      if (typeof facts.terminal === "boolean") merged.terminal = facts.terminal;
+      if ("errorCode" in facts) merged.errorCode = facts.errorCode;
+      if (facts.versions) merged.versions = facts.versions;
+      if (facts.rollback) merged.rollback = facts.rollback;
+      if (facts.restartId) merged.restartId = facts.restartId;
+      if (facts.mode) merged.mode = facts.mode;
+      if (facts.drain) merged.drain = facts.drain;
+      merged.state = merged.phase;
+      merged.updatedAt = journal.at ?? merged.updatedAt ?? new Date(this.now()).toISOString();
+      if (claimsSuccess({ ...merged, phase: facts.phase, terminal: facts.terminal === true })) {
+        // 用 journal 自己的证据判成功，避免旧任务记录里的值替缺证/矛盾补洞。
+        const journalFacts = {
+          id: journal.updateId,
+          phase: facts.phase,
+          terminal: facts.terminal === true,
+          errorCode: "errorCode" in facts ? facts.errorCode : undefined,
+          versions: facts.versions ?? null,
+          rollback: facts.rollback ?? null,
+          mode: facts.mode ?? null,
+          drain: "drain" in facts ? facts.drain : null,
+        };
+        journalSuccessValid = successFactsConsistent(record, journalFacts);
+        if (!journalSuccessValid) merged = downgradeSuccess(merged);
+      }
+    }
+    if (!journalSuccessValid && claimsSuccess(merged) && !successFactsConsistent(record, factsForCheck(merged))) {
+      merged = downgradeSuccess(merged);
+    }
+    return merged;
+  }
+
+  #applyFacts(id, detail = {}) {
+    const existing = this.#loadRecord(id);
+    if (!existing) return null;
+    const facts = normalizeFactsDetail(detail);
+    let merged = { ...existing, ...facts };
+    if (merged.phase) merged.state = merged.phase;
+    if (!("terminal" in facts) && ["succeeded", "failed", "rolled_back"].includes(merged.phase)) merged.terminal = true;
+    if (claimsSuccess(merged)) {
+      // 只用本次传入的事实判成功：不继承旧记录里的 rollback/errorCode/drain 补缺证。
+      const evidence = {
+        id: existing.id,
+        phase: facts.phase ?? merged.phase ?? null,
+        terminal: "terminal" in facts ? facts.terminal : merged.terminal === true,
+        errorCode: "errorCode" in facts ? facts.errorCode : undefined,
+        versions: facts.versions ?? null,
+        rollback: facts.rollback ?? null,
+        mode: "mode" in facts ? facts.mode : (existing.mode ?? null),
+        drain: "drain" in facts ? facts.drain : null,
+      };
+      if (!successFactsConsistent(existing, evidence)) merged = downgradeSuccess(merged);
+    }
+    merged.updatedAt = new Date(this.now()).toISOString();
+    this.#writeTaskRecord(merged);
+    return merged;
+  }
+
+  #findByRequest(initiatorKey, clientRequestId) {
+    if (!clientRequestId) return null;
+    const candidates = [];
+    const latest = this.read(STATE_FILES.update);
+    if (latest?.id) candidates.push(latest);
+    try {
+      const dir = path.join(this.configDir, "hotupdate");
+      for (const name of fs.readdirSync(dir)) {
+        if (!/^task-.*\.json$/.test(name)) continue;
+        try {
+          const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+          if (rec?.id) candidates.push(rec);
+        } catch {
+          // ignore bad task file
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const seen = new Set();
+    const wantedPrincipal = initiatorKey ?? null;
+    for (const rec of candidates) {
+      if (seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      if (rec.clientRequestId !== clientRequestId) continue;
+      if ((rec.initiatorKey ?? null) !== wantedPrincipal) continue;
+      return rec;
+    }
+    return null;
+  }
+
+  #findUnresolved() {
+    const candidates = [];
+    const seen = new Set();
+    const latest = this.read(STATE_FILES.update);
+    if (latest?.id) candidates.push(latest);
+    try {
+      const dir = path.join(this.configDir, "hotupdate");
+      for (const name of fs.readdirSync(dir)) {
+        if (!/^task-.*\.json$/.test(name)) continue;
+        try {
+          const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+          if (rec?.id) candidates.push(rec);
+        } catch {
+          // ignore bad task file
+        }
+      }
+    } catch {
+      // ignore
+    }
+    for (const rec of candidates) {
+      if (!rec?.id || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      const reconciled = this.#reconcileRecord(rec);
+      if (reconciled.terminal === true || isLegacyTerminalUpdate(reconciled)) continue;
+      return reconciled;
+    }
+    return null;
+  }
+
+  async #runUpdateTask(id, lockHandle = null) {
+    const record = this.#loadRecord(id);
+    if (!record) {
+      if (lockHandle) releaseUpdateLock(lockHandle);
+      this.updateInProgress = false;
+      if (this.currentUpdateId === id) this.currentUpdateId = null;
+      return;
+    }
+    let runner = this.runHotUpdateImpl;
+    try {
+      if (!runner) {
+        const mod = await import("./update-install.mjs");
+        runner = mod.runHotUpdate;
+      }
+      const opts = {
+        ...this.hotUpdateOptions,
+        updateId: id,
+        targetVersion: record.targetVersion,
+        configDir: this.configDir,
+        env: this.env,
+        ...(lockHandle ? { heldLock: { handle: lockHandle } } : {}),
+        ...(this.entry ? { entry: this.entry } : {}),
+        ...(typeof this.canSwitchHook === "function" ? { canSwitch: this.canSwitchHook } : {}),
+        ...(typeof this.acquireWriteFenceHook === "function" ? { acquireWriteFence: this.acquireWriteFenceHook } : {}),
+        onPhase: (phase, detail) => {
+          this.#applyFacts(id, { ...(detail ?? {}), phase });
+        },
+      };
+      const result = await runner(opts, { ...this.hotUpdateHooks });
+      if (result && typeof result === "object") {
+        const claimsOk =
+          result.phase === "succeeded" ||
+          (result.terminal === true && result.phase !== "failed" && result.phase !== "rolled_back");
+        if (result.updateId && result.updateId !== id && claimsOk) {
+          this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+        } else {
+          this.#applyFacts(id, {
+            phase: result.phase,
+            terminal: result.terminal,
+            errorCode: result.errorCode,
+            versions: result.versions,
+            rollback: result.rollback,
+            restartId: result.restartId,
+            mode: result.mode,
+            drain: result.drain,
+          });
+        }
+      } else {
+        this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+      }
+    } catch (err) {
+      this.log("update task error", id, String(err?.message ?? err).slice(0, 120));
+      this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+    } finally {
+      // 锁交棒（self-reexec worker 改写 token）后这里 no-op；普通完成/失败在此释放。
+      if (lockHandle) releaseUpdateLock(lockHandle);
+      if (this.currentUpdateId === id) this.currentUpdateId = null;
+      this.updateInProgress = false;
+    }
+  }
+
+  /** `POST /v1/admin/update`：门禁/核实版本/去重落盘后，后台走 runHotUpdate 唯一热更新链路。 */
+  async scheduleUpdate({ confirm, restart, resume, resumeSessions, resumePrompts, targetVersion, clientRequestId, initiatorKey = null, reason = null } = {}) {
     if (confirm !== "update") {
       throw new HttpError(400, 'confirm must be the literal "update"', "invalid_confirm");
     }
     const selection = normalizeResumeSessions(resumeSessions);
     const prompts = normalizeResumePrompts(resumePrompts);
-    if (!this.selfUpdateEnabled()) {
+    const allow = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir });
+    if (allow.value !== true) {
       throw httpErrorWithHint(
         403,
-        "self update is disabled on this host (settings.json allowSelfUpdate=false, or PI_HUB_ALLOW_SELF_UPDATE=0)",
+        allow.corrupt
+          ? "self update is disabled on this host (settings.json is corrupt or allowSelfUpdate is invalid)"
+          : "self update is disabled on this host (settings.json allowSelfUpdate=false, or PI_HUB_ALLOW_SELF_UPDATE=0)",
         "self_update_disabled",
         selfUpdateHint(this.env, this.configDir),
       );
     }
-    this.#assertIdle("update");
-    const id = randomUUID();
-    const at = new Date(this.now()).toISOString();
+    // 主动热更新必须带 1-128 字符幂等键；缺键不能退化成每次都执行。
+    if (typeof clientRequestId !== "string") {
+      throw new HttpError(400, "clientRequestId must be a string of 1-128 characters", "invalid_setting");
+    }
+    const key = clientRequestId.trim();
+    if (!key || key.length > 128) {
+      throw new HttpError(400, "clientRequestId must be a string of 1-128 characters", "invalid_setting");
+    }
+    if (targetVersion !== undefined && targetVersion !== null && typeof targetVersion !== "string") {
+      throw new HttpError(400, "targetVersion is invalid", "invalid_setting");
+    }
     const restartAfter = restart === true;
-    // 请求显式 resume boolean 优先；否则同 scheduleRestart 跟随开关（三源都未给值默认 true）。
     const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
-    const record = {
-      id,
-      state: "running",
-      at,
+    const requestedTarget = typeof targetVersion === "string" && targetVersion.trim() ? targetVersion.trim() : null;
+    const payloadCanon = {
+      confirm: "update",
       restart: restartAfter,
       resume: resumeFlag,
       resumeSessions: selection,
-      command: this.updateCommand.label,
-      logFile: statePath(this.configDir, STATE_FILES.updateLog),
-      pid: process.pid,
+      resumePrompts: prompts,
+      targetVersion: requestedTarget,
+    };
+    const payloadHash = JSON.stringify(payloadCanon);
+    const dedupeReturn = (rec) => {
+      const reconciled = this.#reconcileRecord(rec);
+      return {
+        ok: true,
+        updateId: reconciled.id,
+        etaMs: updateTimeoutMs(this.env),
+        restart: reconciled.restart === true,
+        deduped: true,
+        phase: reconciled.phase ?? reconciled.state ?? null,
+        terminal: reconciled.terminal === true,
+      };
+    };
+    // 同键异载荷优先判冲突（409），所以放在不接受组合校验之前；同键同载荷直接回原单。
+    {
+      const prior = this.#findByRequest(initiatorKey, key);
+      if (prior) {
+        if (!prior.payloadHash || prior.payloadHash !== payloadHash) {
+          throw new HttpError(409, "clientRequestId already used with a different update request", "busy");
+        }
+        return dedupeReturn(prior);
+      }
+    }
+    // 主动更新的明确组合：必须 restart:true、确切目标版本（不得替用户选最新）。
+    if (restart !== true) {
+      throw new HttpError(400, "restart must be true for active update", "invalid_setting");
+    }
+    if (!requestedTarget) {
+      throw new HttpError(400, "targetVersion is required for active update", "invalid_setting");
+    }
+    if (!SAFE_TARGET_VERSION.test(requestedTarget)) {
+      throw new HttpError(400, "targetVersion is invalid", "invalid_setting");
+    }
+    if (this.restartInProgress || this.updateInProgress) {
+      throw new HttpError(409, "another restart/update is already in progress (update)", "busy");
+    }
+    if (this.#findUnresolved()) {
+      throw new HttpError(409, "a previous update is still in progress or unresolved", "busy");
+    }
+    // 主机精确版本核实：客户端只能提交主机确认过的确切版本。
+    if (typeof this.installableProvider === "function") {
+      let confirmed;
+      try {
+        confirmed = await this.installableProvider();
+      } catch {
+        confirmed = { version: null, source: "unknown", checkedAt: null, errorCode: "check_failed" };
+      }
+      if (!confirmed || confirmed.errorCode || typeof confirmed.version !== "string" || !confirmed.version) {
+        throw new HttpError(409, "no confirmed installable version on this host", "busy");
+      }
+      if (requestedTarget !== confirmed.version) {
+        throw new HttpError(409, "targetVersion is not the confirmed installable version", "busy");
+      }
+    }
+    // await provider 后重新查去重/在途/未决单，避免并发同键或不同键双执行。
+    {
+      const prior = this.#findByRequest(initiatorKey, key);
+      if (prior) {
+        if (!prior.payloadHash || prior.payloadHash !== payloadHash) {
+          throw new HttpError(409, "clientRequestId already used with a different update request", "busy");
+        }
+        return dedupeReturn(prior);
+      }
+    }
+    if (this.restartInProgress || this.updateInProgress) {
+      throw new HttpError(409, "another restart/update is already in progress (update)", "busy");
+    }
+    if (this.#findUnresolved()) {
+      throw new HttpError(409, "a previous update is still in progress or unresolved", "busy");
+    }
+    const id = randomUUID();
+    // 受理即取得共享更新互斥锁，并贯穿落盘与 runner 交接；runner 完成后释放，self-reexec 由 worker 改 token 接手。
+    const lock = acquireUpdateLock(this.configDir, { owner: "admin", updateId: id, env: { ...this.env, PI_HUB_CONFIG_DIR: this.configDir } });
+    if (!lock.ok) {
+      throw new HttpError(409, "another install/update holds the update lock", "busy");
+    }
+    const at = new Date(this.now()).toISOString();
+    let installed = readPackageVersion(SELF_PKG);
+    if (this.entry) {
+      try {
+        installed = readPackageVersion(path.join(path.dirname(this.entry), "..", "package.json")) ?? installed;
+      } catch {
+        // keep running package version
+      }
+    }
+    const webAssetsVersion = this.versionSkewProvider ? (this.versionSkewProvider()?.webAssetsVersion ?? null) : null;
+    const record = {
+      id,
+      at,
+      state: "accepted",
+      phase: "accepted",
+      terminal: false,
+      errorCode: null,
+      targetVersion: requestedTarget,
+      clientRequestId: key,
+      initiatorKey: initiatorKey ?? null,
+      payloadHash,
+      restart: true,
+      resume: resumeFlag,
+      resumeSessions: selection,
+      resumePrompts: prompts,
+      reason: typeof reason === "string" ? reason.slice(0, 80) : null,
+      versions: { target: requestedTarget, installed, running: this.version ?? null, webAssetsVersion },
+      rollback: { attempted: false, restoredVersion: null, reasonCode: null },
+      restartId: null,
+      mode: null,
+      drain: null,
+      updatedAt: at,
     };
     this.updateInProgress = true;
-    this.write(STATE_FILES.update, record);
-    try {
-      this.#spawnUpdate({ id, restartAfter, resumeFlag, selection, prompts });
-    } catch (err) {
+    this.currentUpdateId = id;
+    if (!this.#writeTaskRecord(record)) {
+      releaseUpdateLock(lock.handle);
       this.updateInProgress = false;
-      this.write(STATE_FILES.update, { ...record, state: "failed", error: String(err?.message ?? err).slice(0, 300) });
-      throw new HttpError(500, `cannot spawn update command: ${err?.message ?? err}`, "spawn_failed");
+      this.currentUpdateId = null;
+      throw new HttpError(500, "cannot persist update request", "spawn_failed");
     }
-    return { ok: true, updateId: id, etaMs: updateTimeoutMs(this.env), restart: restartAfter, logFile: record.logFile };
+    void this.#runUpdateTask(id, lock.handle).catch((err) => this.log("update task crashed", id, String(err?.message ?? err).slice(0, 120)));
+    return { ok: true, updateId: id, etaMs: updateTimeoutMs(this.env), restart: true, deduped: false };
   }
 
-  updateState(id) {
-    const record = this.read(STATE_FILES.update);
-    if (!record || record.id !== id) throw new HttpError(404, `unknown update id ${id}`, "unknown_update_id");
-    return record;
+  updateState(id, { principalKey = null } = {}) {
+    const record = this.#loadRecord(id);
+    if (!record) throw new HttpError(404, `unknown update id ${id}`, "unknown_update_id");
+    const hasInitiator = typeof record.initiatorKey === "string" && record.initiatorKey.length > 0;
+    if (record.fromJournal === true && !hasInitiator) {
+      throw new HttpError(404, `unknown update id ${id}`, "unknown_update_id");
+    }
+    if (principalKey !== null && (!hasInitiator || record.initiatorKey !== principalKey)) {
+      throw new HttpError(404, `unknown update id ${id}`, "unknown_update_id");
+    }
+    const reconciled = this.#reconcileRecord(record);
+    const clue = hasInitiator && (principalKey === null || reconciled.initiatorKey === principalKey);
+    return sanitizeUpdateRecord(reconciled, { includeClue: clue });
   }
 
   /**

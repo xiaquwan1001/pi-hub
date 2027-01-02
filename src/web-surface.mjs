@@ -94,10 +94,10 @@ export function createWebSurface(ctx) {
       if (device) {
         webAuth.limiter.succeed(ip);
         log("web login", ip, "device");
-        issueWebSession(req, res, { ip, reason: "device" });
+        issueWebSession(req, res, { ip, reason: "device", principal: `device:${device.id}` });
         return true;
       }
-      const verdict = webAuth.login({ token: presented, ip, ua: req.headers["user-agent"] ?? null });
+      const verdict = webAuth.login({ token: presented, ip, ua: req.headers["user-agent"] ?? null, principal: "primary" });
       if (verdict.disabled) {
         json(res, 200, { ok: true, authDisabled: true, expiresAt: null });
         return true;
@@ -117,7 +117,7 @@ export function createWebSurface(ctx) {
     if (method === "GET" && url.pathname === "/v1/web/session") {
       const web = webAuth.session(webAuth.cookieValue(req));
       if (web.ok) {
-        json(res, 200, { ok: true, expiresAt: new Date(web.expiresAt).toISOString() });
+        json(res, 200, { ok: true, sessionId: web.id ?? null, expiresAt: new Date(web.expiresAt).toISOString() });
         return true;
       }
       if (webAuth.authDisabled) {
@@ -154,7 +154,7 @@ export function createWebSurface(ctx) {
         }
         throw new HttpError(401, "unauthorized", "unauthorized");
       }
-      json(res, 200, { csrf: web.csrf, expiresAt: new Date(web.expiresAt).toISOString() });
+      json(res, 200, { csrf: web.csrf, sessionId: web.id ?? null, expiresAt: new Date(web.expiresAt).toISOString() });
       return true;
     }
 
@@ -181,7 +181,7 @@ export function createWebSurface(ctx) {
         log("web otp redeem failed", ip, verdict.reason);
         throw new HttpError(status, message, code);
       }
-      issueWebSession(req, res, { ip, ttlMs, reason: "otp" });
+      issueWebSession(req, res, { ip, ttlMs, reason: "otp", principal: "primary" });
       return true;
     }
 
