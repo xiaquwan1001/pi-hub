@@ -21,6 +21,8 @@ export {
   acquireUpdateLock,
   releaseUpdateLock,
   readUpdateLock,
+  releaseSwitchLock,
+  acquireSwitchLock,
   readHotUpdateJournal,
   hotupdatePaths,
   journalPath,
@@ -178,12 +180,18 @@ export function installPrefixOf(entry) {
  * HU-0/HU-2 冻结对接点：可调用热更新编排（安装 → 候选验证 → 切新连接 → 回退/排空）。
  *   runHotUpdate({ updateId, targetVersion, configDir, onPhase, canSwitch, ... }, hooks)
  * - 依赖只在主机内注入/解析，不接受 HTTP 传入的命令、路径或回调；
- * - `canSwitch()` 异步返回 `{ok, reasonCode, generation?}`，首次变更前与提交切换前各查一次，
- *   缺失/异常/false/generation 变化都不得切换（保留旧服务，非终态 busy）；
+ * - 先持更新锁 + 切换锁（.switch.lock），再取主机写入栅栏 `acquireWriteFence`（HU-1 提供：
+ *   `async ({updateId,mode,targetVersion,configDir}) => ({ok,reasonCode?,release:async()=>void})`），
+ *   再作最后 `canSwitch()` 判定；缺失/异常/false/generation 变化/无栅栏一律非终态 busy 延后
+ *   （旧服务保留 + journal 与返回一致）；决议后到同步翻 ACTIVE/发信号之间无 await；
+ * - `canSwitch()` 异步返回 `{ok, reasonCode, generation?}`，首次变更前与提交切换前各查一次；
+ *   两次采样不排除新请求，提交竞态由写入栅栏与排空判据（未知探活/连接数不当空闲）负责；
  * - `onPhase(phase, detail)` 与返回值只含事实（versions/rollback/errorCode/mode/drain/restartId），
  *   同时写入 `configDir/hotupdate/journal-<updateId>.json`；
- * - 默认安装走唯一命令口径 `admin.updateCommandOf`（custom 命令可读 `PI_HUB_TARGET_VERSION`），
- *   装后必核对磁盘版本 == targetVersion，否则 version_mismatch 并恢复上一版本。
+ * - 显式 `PI_HUB_ENABLE_FROZEN_HOTUPDATE=0/false/off` 在安装前拒绝（errorCode=disabled）；
+ * - 服务模式只认显式 `serviceMode:"systemd"` + 注入 `systemctlImpl`（不凭 INVOCATION_ID）；
+ *   默认安装走唯一命令口径 `admin.updateCommandOf`（custom 命令可读 `PI_HUB_TARGET_VERSION`），
+ *   装后必核对磁盘版本 == targetVersion 且存在 web 构建证，否则 version_mismatch 并恢复上一版本。
  */
 export async function runHotUpdate(options = {}, hooks = {}) {
   const env = options.env ?? process.env;

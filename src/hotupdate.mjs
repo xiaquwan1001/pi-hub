@@ -3,24 +3,31 @@
 // D32 / HU-2：默认单实例与已有 blue/green 前门都由这一处编排（不各造一份）。
 // 约束：
 //   · 只交事实（phase/versions/rollback/errorCode/mode/drain/restartId），不把主机路径/命令/日志给客户端；
-//   · 切换前必须候选健康且 /v1/health 的 version/installedVersion/webAssetsVersion 与目标一致；
-//   · canSwitch() 在首次变更（安装/起候选）前与提交切换前各查一次；缺失、异常、false 或 generation
-//     变化都不得切换（保留旧服务，非终态 busy）；
-//   · 排空超时不得杀旧任务：旧色继续服务并保留，只回报 deferred；
-//   · 候选启动失败/探活超时/切后异常都保留或恢复上一可用版本（磁盘备份 + ACTIVE/进程回退）。
-// 本文件自包含（只用 node 内建），以便在安装覆盖磁盘前复制到 configDir/hotupdate/runtime/ 作为
-// 脱离旧进程存活的切换器（reexec 替换调用者自身时）。
+//   · 候选先以**隔离配置**在临时回环端口验证（不碰共享 config/会话/恢复/代管），切换提交后才起生产新色；
+//   · 切换前必须候选健康且 /v1/health 的 version/installedVersion/webAssetsVersion 与目标一致；缺 web 构建证不成功；
+//   · 先持更新锁 + 切换锁，再取 HU-1 写入栅栏，再作最后 canSwitch 判定；决议后到同步翻 ACTIVE/发信号之间无 await；
+//     两次采样不排除新请求，没有栅栏/栅栏拒绝一律非终态 busy 延后（旧服务保留）；
+//   · canSwitch() 在首次变更前与提交切换前各查一次；缺失、异常、false 或 generation 变化都不得切换；
+//   · 排空超时/探活未知/连接数未知不得杀旧任务或把未知当空闲：旧色继续服务并保留，只回报 deferred；
+//   · 候选启动失败/探活超时/切后异常都保留或恢复上一可用版本（磁盘备份 + ACTIVE/进程回退）；恢复失败报 rollback_failed；
+//   · 显式 PI_HUB_ENABLE_FROZEN_HOTUPDATE=0/false/off 不安装、不切换；
+//   · 锁主仍活不得因时间或暂时空文件被抢；死 pid 清理走 breaker 串行；self-reexec 锁 handed off 给 worker 不放开重抢；
+//   · 服务模式只由显式 serviceMode 指定（不凭 INVOCATION_ID）；单元操作一律走可注入 runner；
+//   · 探针仅回环、保留 TLS 校验；plan 不复制凭据（token 由 worker 从 configDir 读）。
+// 本文件仅依赖 node 内建与 ./frozen.mjs（运行期会一起复制到 configDir/hotupdate/runtime/）。
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
 import http from "node:http";
 import https from "node:https";
-import { execFile } from "node:child_process";
+import { execFile, spawn as spawnDefault } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { frozenEnabled } from "./frozen.mjs";
+
 export const PHASES = Object.freeze(["accepted", "installing", "installed", "switching", "succeeded", "failed", "rolled_back", "unconfirmed"]);
-export const ERROR_CODES = Object.freeze(["install_failed", "version_mismatch", "switch_failed", "rollback_failed", "busy", "timeout", "unconfirmed"]);
+export const ERROR_CODES = Object.freeze(["install_failed", "version_mismatch", "switch_failed", "rollback_failed", "busy", "timeout", "unconfirmed", "disabled"]);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -75,7 +82,7 @@ export function readActiveColour(file) {
 
 function atomicWrite(file, text, mode = 0o600) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${randomBytes(3).toString("hex")}`;
   fs.writeFileSync(tmp, text, { mode });
   fs.renameSync(tmp, file);
 }
@@ -87,7 +94,55 @@ function writeActive(file, colour) {
   fs.renameSync(tmp, file);
 }
 
-// ---------- 更新互斥锁（CLI / 自动 / 客户端共用一份） ----------
+const readRaw = (file) => {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/** 原子「带内容独占创建」：先写同目录临时文件再 link(2)，别人不会看到空锁文件。 */
+function tryCreateExclusiveContent(file, content, mode = 0o600) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(tmp, content, { mode });
+  try {
+    fs.linkSync(tmp, file);
+    return { ok: true };
+  } catch (err) {
+    if (err?.code === "EEXIST") return { ok: false, exists: true };
+    return { ok: false, exists: false, error: String(err?.message ?? err) };
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// ---------- 进程身份 ----------
+function readProcStat(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    const fields = stat.slice(close + 2).split(" ");
+    // field 22 (1-based) = starttime → after comm) index 19
+    return { starttime: fields[19] ?? null, state: fields[0] ?? null };
+  } catch {
+    return null;
+  }
+}
+
+function pidCmdline(pid) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+  } catch {
+    return null;
+  }
+}
+
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -98,6 +153,26 @@ function pidAlive(pid) {
   }
 }
 
+function killPidVerified(pid, { starttime = null, signal = "SIGTERM", group = false } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (starttime === null || starttime === undefined) return false;
+  const stat = readProcStat(pid);
+  if (!stat || stat.starttime !== starttime) return false;
+  try {
+    if (group) process.kill(-pid, signal);
+    else process.kill(pid, signal);
+    return true;
+  } catch {
+    try {
+      process.kill(pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// ---------- 更新互斥锁（CLI / 自动 / 客户端 / 切换共享一份真源） ----------
 export function readUpdateLock(configDir) {
   try {
     const data = JSON.parse(fs.readFileSync(path.join(configDir, "update.lock"), "utf8"));
@@ -108,43 +183,119 @@ export function readUpdateLock(configDir) {
 }
 
 /**
- * 取得更新互斥锁（0600 文件，独占创建）。已被其它活进程持有 ⇒ 返回 {ok:false, holder}；
- * 持有者已死或超过 staleMs 视为过期锁，清掉后重试一次。releaseUpdateLock 只在 token 匹配时删除。
+ * 取得更新互斥锁（0600 文件，原子带内容独占创建）。已被活进程持有 ⇒ 返回 {ok:false, holder}；
+ * 持有者死亡（或 pid 已被复用：starttime 不符）才清掉重试一次。**活锁主不因时间被抢**；
+ * 空/坏 JSON 文件视为暂时/未知持有，不抢占。清死锁走 breaker 串行，避免两个清理者互删新锁。
  */
-export function acquireUpdateLock(configDir, { owner = "update", env = process.env, staleMs = 15 * 60 * 1000, now = Date.now } = {}) {
+export function acquireUpdateLock(configDir, { owner = "update", updateId = null, env = process.env, now = Date.now } = {}) {
   const dir = env?.PI_HUB_CONFIG_DIR || configDir || path.join(env.HOME || "", ".config", "pi-hub");
   const file = path.join(dir, "update.lock");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const token = randomBytes(12).toString("hex");
-  const payload = JSON.stringify({ owner: String(owner).slice(0, 64), pid: process.pid, token, startedAt: new Date(now()).toISOString(), at: now() });
-  const tryCreate = () => {
-    const fd = fs.openSync(file, "wx", 0o600);
-    try {
-      fs.writeSync(fd, `${payload}\n`);
-    } finally {
-      fs.closeSync(fd);
-    }
-    return { ok: true, handle: { configDir: dir, token, owner: payload.owner } };
+  const at = now();
+  const payload = JSON.stringify({
+    owner: String(owner).slice(0, 64),
+    pid: process.pid,
+    token,
+    startedAt: new Date(at).toISOString(),
+    at,
+    starttime: readProcStat(process.pid)?.starttime ?? null,
+    updateId: SAFE_ID.test(String(updateId ?? "")) ? String(updateId) : null,
+  });
+  const create = () => {
+    const r = tryCreateExclusiveContent(file, `${payload}\n`);
+    if (r.ok) return { ok: true, handle: { configDir: dir, token, owner: payload.owner } };
+    if (r.exists) return { exists: true };
+    return { ok: false, error: r.error };
   };
-  try {
-    return tryCreate();
-  } catch (err) {
-    if (err?.code !== "EEXIST") return { ok: false, error: String(err?.message ?? err) };
+  const first = create();
+  if (first.ok) return first;
+  if (!first.exists) return first;
+
+  const inspect = () => {
+    const raw = readRaw(file);
+    if (raw === null) return { missing: true };
+    let data = null;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      // fallthrough
+    }
+    const pid = Number(data?.pid);
+    if (!data || typeof data !== "object" || !Number.isInteger(pid) || pid <= 0) {
+      return { heldUnknown: true, holder: { owner: "unknown", pid: null } };
+    }
+    if (!pidAlive(pid)) return { staleDead: true };
+    const rec = data.starttime ?? null;
+    if (rec) {
+      const cur = readProcStat(pid)?.starttime ?? null;
+      if (cur && cur !== rec) return { staleDead: true }; // pid 复用：原持有者已死
+    }
+    return { heldAlive: true, holder: { owner: typeof data.owner === "string" ? data.owner : "unknown", pid } };
+  };
+
+  let st = inspect();
+  if (st.missing) {
+    const r = create();
+    if (r.ok) return r;
+    if (!r.exists) return r;
+    st = inspect();
   }
-  const existing = readUpdateLock(dir);
-  const stale = !existing || !pidAlive(existing.pid) || now() - Number(existing.at ?? 0) > staleMs;
-  if (!stale) return { ok: false, holder: { owner: existing.owner ?? "unknown", pid: existing.pid ?? null } };
-  try {
-    fs.unlinkSync(file);
-  } catch {
-    // 别人刚清掉：下面重试会再判一次
+  if (st.heldAlive) return { ok: false, holder: st.holder };
+  if (st.heldUnknown || !st.staleDead) return { ok: false, holder: { owner: "unknown", pid: null } };
+
+  const breaker = `${file}.break`;
+  for (let i = 0; i < 2; i += 1) {
+    const b = tryCreateExclusiveContent(
+      breaker,
+      `${JSON.stringify({ pid: process.pid, at: Date.now(), starttime: readProcStat(process.pid)?.starttime ?? null })}\n`,
+    );
+    if (b.ok) {
+      try {
+        const cur = inspect();
+        if (!cur.staleDead) {
+          return { ok: false, holder: cur.holder ?? { owner: "unknown", pid: null } };
+        }
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // 已被别人清掉
+        }
+        const r = create();
+        if (r.ok) return r;
+        if (r.exists) {
+          const h = inspect();
+          return { ok: false, holder: h.holder ?? { owner: "unknown", pid: null } };
+        }
+        return r;
+      } finally {
+        try {
+          fs.unlinkSync(breaker);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const braw = readRaw(breaker);
+    let bd = null;
+    try {
+      bd = JSON.parse(braw ?? "");
+    } catch {
+      // ignore
+    }
+    const bpid = Number(bd?.pid);
+    if (Number.isInteger(bpid) && bpid > 0) {
+      if (pidAlive(bpid)) return { ok: false, holder: { owner: "lock-recovery", pid: bpid } };
+      try {
+        fs.unlinkSync(breaker);
+      } catch {
+        // ignore
+      }
+      continue;
+    }
+    return { ok: false, holder: { owner: "lock-recovery", pid: null } };
   }
-  try {
-    return tryCreate();
-  } catch {
-    const holder = readUpdateLock(dir);
-    return { ok: false, holder: { owner: holder?.owner ?? "unknown", pid: holder?.pid ?? null } };
-  }
+  return { ok: false, holder: { owner: "lock-recovery", pid: null } };
 }
 
 export function releaseUpdateLock(handle) {
@@ -161,51 +312,70 @@ export function releaseUpdateLock(handle) {
 }
 
 /** 切换锁（与 scripts/hotupdate/switch.sh 的 flock / watchdog 的跳过判断同一份文件）。 */
-export async function acquireSwitchLock(paths) {
+export function acquireSwitchLock(paths, { execFileImpl = execFileAsync } = {}) {
   fs.mkdirSync(paths.bgDir, { recursive: true });
   const file = paths.switchLockFile;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const content = `${process.pid}\n`;
+  const create = () => tryCreateExclusiveContent(file, content);
+  const first = create();
+  if (first.ok) return Promise.resolve({ ok: true, file, pid: process.pid });
+  if (!first.exists) return Promise.resolve({ ok: false });
+
+  return (async () => {
+    let raw = readRaw(file);
+    if (raw === null) {
+      const r = create();
+      if (r.ok) return { ok: true, file, pid: process.pid };
+      return { ok: false };
+    }
+    let trimmed = raw.trim();
+    let pid = Number.parseInt(trimmed, 10);
+    if (trimmed === "") {
+      // 空文件可能是 switch.sh 刚创建/正在交接（或 flock 持有）：一律不抢，返回 busy 让调用方延后。
+      return { ok: false, holder: "unknown" };
+    } else if (!Number.isInteger(pid) || pid <= 0) {
+      return { ok: false, holder: "unknown" };
+    } else if (pidAlive(pid)) {
+      return { ok: false, holderPid: pid }; // 活 pid 不因时间被抢
+    }
+
+    const breaker = `${file}.break`;
+    const b = tryCreateExclusiveContent(breaker, `${process.pid}\n`);
+    if (!b.ok) return { ok: false, holder: "lock-recovery" };
     try {
-      const fd = fs.openSync(file, "wx", 0o600);
-      try {
-        fs.writeSync(fd, `${process.pid}\n`);
-      } finally {
-        fs.closeSync(fd);
+      raw = readRaw(file);
+      if (raw !== null) {
+        trimmed = raw.trim();
+        pid = Number.parseInt(trimmed, 10);
+        const stillStale = trimmed !== "" && Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
+        if (!stillStale) return { ok: false, holderPid: Number.isInteger(pid) ? pid : null };
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // ignore
+        }
       }
-      return { ok: true, file };
-    } catch (err) {
-      if (err?.code !== "EEXIST") return { ok: false };
+      const r = create();
+      if (r.ok) return { ok: true, file, pid: process.pid };
+      return { ok: false };
+    } finally {
+      try {
+        fs.unlinkSync(breaker);
+      } catch {
+        // ignore
+      }
     }
-    let content = "";
-    try {
-      content = fs.readFileSync(file, "utf8").trim();
-    } catch {
-      continue;
-    }
-    const pid = Number.parseInt(content, 10);
-    if (Number.isInteger(pid) && pid > 0) {
-      if (pidAlive(pid)) return { ok: false, holderPid: pid };
-    } else if (content === "") {
-      // shell switch.sh 用 flock 锁这个空文件：flock -n 探测占用，空闲则当过期锁清掉
-      const probe = await execFileAsync("flock", ["-n", file, "-c", "true"]);
-      if (!probe.ok) return { ok: false };
-    }
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      // 别人刚清掉：重试
-    }
-  }
-  return { ok: false };
+  })();
 }
 
 export function releaseSwitchLock(lock) {
-  if (!lock?.file) return;
+  if (!lock?.file) return false;
   try {
-    if (fs.readFileSync(lock.file, "utf8").trim() !== String(process.pid)) return;
+    if (fs.readFileSync(lock.file, "utf8").trim() !== String(process.pid)) return false;
     fs.unlinkSync(lock.file);
+    return true;
   } catch {
-    // 已经不存在
+    return false;
   }
 }
 
@@ -292,14 +462,33 @@ export function readConfigToken(configDir) {
   }
 }
 
+function isLoopbackHost(hostname) {
+  const h = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "127.0.0.1" || h === "::1" || h === "localhost";
+}
+
+function loopbackHost(host) {
+  const h = String(host ?? "").trim();
+  if (!h || h === "0.0.0.0" || h === "::" || h === "[::]") return "127.0.0.1";
+  if (isLoopbackHost(h)) return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+  return null;
+}
+
+function loopbackBase(host, port) {
+  const h = loopbackHost(host);
+  if (!h) return null;
+  return `http://${h}:${port}`;
+}
+
 async function fetchHealth(url, token, timeoutMs = 1500) {
-  // 强制新建 TCP 连接（agent:false）：前门按连接级绑定，复用连接池的旧连接会永远落到旧色。
+  // 探针仅回环 + 强制新建 TCP 连接（agent:false）；保留 TLS 校验（默认 rejectUnauthorized）。
   let target;
   try {
     target = new URL(`${url}/v1/health`);
   } catch {
     return { ok: false, status: 0, body: null };
   }
+  if (!isLoopbackHost(target.hostname)) return { ok: false, status: 0, body: null };
   const lib = target.protocol === "https:" ? https : http;
   return new Promise((resolve) => {
     let settled = false;
@@ -315,7 +504,6 @@ async function fetchHealth(url, token, timeoutMs = 1500) {
         path: target.pathname + target.search,
         method: "GET",
         agent: false,
-        rejectUnauthorized: false,
         headers: token ? { authorization: `Bearer ${token}` } : {},
       },
       (res) => {
@@ -340,15 +528,28 @@ async function fetchHealth(url, token, timeoutMs = 1500) {
   });
 }
 
-function healthMatches(health, { targetVersion, expectedWebAssets = undefined }) {
-  if (!health?.ok && health.ok !== true) return { ok: false, reasonCode: "switch_failed" };
+function healthMatches(health, { targetVersion, expectedWebAssets }) {
+  if (!health || health.ok !== true) return { ok: false, reasonCode: "switch_failed" };
   const b = health.body ?? {};
   if (b.version !== targetVersion || b.installedVersion !== targetVersion) return { ok: false, reasonCode: "version_mismatch" };
   if (b.versionSkew === true) return { ok: false, reasonCode: "version_mismatch" };
-  if (expectedWebAssets !== undefined && expectedWebAssets !== null) {
-    if (b.webAssetsVersion !== expectedWebAssets || b.webAssetsSkew === true) return { ok: false, reasonCode: "version_mismatch" };
-  }
+  // Web 构建缺证不得成功：目标构建版本必须是已知字符串，健康回报必须一致且无 skew。
+  if (typeof expectedWebAssets !== "string" || !expectedWebAssets) return { ok: false, reasonCode: "version_mismatch" };
+  if (b.webAssetsVersion !== expectedWebAssets || b.webAssetsSkew === true) return { ok: false, reasonCode: "version_mismatch" };
   return { ok: true };
+}
+
+function oldHealthMatches(health, expectedVersion) {
+  if (!health || health.ok !== true) return false;
+  const b = health.body ?? {};
+  if (typeof expectedVersion === "string" && expectedVersion) {
+    if (b.version !== expectedVersion || b.installedVersion !== expectedVersion) return false;
+    if (b.versionSkew === true) return false;
+    if (typeof b.webAssetsVersion !== "string" || !b.webAssetsVersion) return false;
+    if (b.webAssetsSkew === true) return false;
+    return true;
+  }
+  return typeof b.version === "string" && b.version.length > 0;
 }
 
 async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs = 200 } = {}) {
@@ -370,67 +571,160 @@ async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs 
   }
 }
 
-// ---------- 进程与端口 ----------
-function readProcStat(pid) {
+// ---------- 端口 / 连接 / 共用配置恢复态 ----------
+function procConnections(port) {
+  let count = 0;
+  let readable = 0;
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    readable += 1;
+    const hexPort = Number(port).toString(16).toUpperCase().padStart(4, "0");
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 4) continue;
+      const local = cols[1] ?? "";
+      if (!local.endsWith(`:${hexPort}`)) continue;
+      if (cols[3] === "01") count += 1; // ESTABLISHED
+    }
+  }
+  // 读不到 /proc 连接表 ⇒ 未知（null），不得当成 0。
+  return readable > 0 ? count : null;
+}
+
+function autoUpdateBootEnabled(configDir, env = {}) {
+  const raw = String(env.PI_HUB_AUTO_UPDATE_BOOT ?? "").trim().toLowerCase();
+  if (raw === "on" || raw === "1" || raw === "true") return true;
+  if (raw === "off" || raw === "0" || raw === "false") return false;
   try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const close = stat.lastIndexOf(")");
-    const fields = stat.slice(close + 2).split(" ");
-    // field 22 (1-based) = starttime → after comm) index 19
-    return { starttime: fields[19] ?? null, state: fields[0] ?? null };
+    const settings = JSON.parse(fs.readFileSync(path.join(configDir, "settings.json"), "utf8"));
+    if (settings?.autoUpdate?.boot === true) return true;
   } catch {
-    return null;
+    // ignore
+  }
+  return false;
+}
+
+function pendingRecoveryState(configDir) {
+  const read = (file) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(configDir, file), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const pending = new Set(["scheduled", "starting", "running"]);
+  const restart = read("restart.json");
+  if (restart && pending.has(restart.state)) return true;
+  const update = read("update.json");
+  if (update && pending.has(update.state)) return true;
+  try {
+    if (fs.existsSync(path.join(configDir, "restart-intent.json"))) return true;
+  } catch {
+    // ignore
+  }
+  const interrupted = read("interrupted.json");
+  if (interrupted) {
+    const rows = Array.isArray(interrupted) ? interrupted : (interrupted.sessions ?? []);
+    const at = Date.parse(interrupted.at ?? "");
+    const recent = Number.isFinite(at) && Date.now() - at <= 10 * 60 * 1000 && Date.now() >= at - 60_000;
+    if (interrupted.intent === "restart" && rows.length && recent) return true;
+  }
+  return false;
+}
+
+// ---------- 安装目录备份 / 恢复 ----------
+export function backupInstallDir(installDir, backupDir) {
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(backupDir), { recursive: true, mode: 0o700 });
+  fs.cpSync(installDir, backupDir, { recursive: true, dereference: false, errorOnExist: false });
+}
+
+export function restoreInstallDir(backupDir, installDir) {
+  if (!fs.existsSync(path.join(backupDir, "package.json"))) return false;
+  const tmp = `${installDir}.restore-${process.pid}-${Date.now()}`;
+  fs.cpSync(backupDir, tmp, { recursive: true, dereference: false });
+  fs.rmSync(installDir, { recursive: true, force: true });
+  fs.renameSync(tmp, installDir);
+  return true;
+}
+
+// ---------- 服务适配（serviceMode 只由显式参数指定，不凭 INVOCATION_ID） ----------
+function serviceModeOf(options, hooks) {
+  const explicit = options?.serviceMode ?? hooks?.serviceMode ?? "process";
+  return explicit === "systemd" ? "systemd" : "process";
+}
+
+function makeSystemctlRunner(hooks, options) {
+  const impl = hooks?.systemctlImpl ?? options?.systemctlImpl;
+  if (typeof impl === "function") return impl;
+  return async (args) => execFileAsync("systemctl", ["--user", ...args]);
+}
+
+async function runSystemctl(runner, args) {
+  try {
+    const res = await runner(args);
+    if (res && typeof res === "object") return { ok: res.ok !== false, code: res.code ?? 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+    return { ok: true, code: 0, stdout: "", stderr: "" };
+  } catch (err) {
+    return { ok: false, code: 1, stdout: "", stderr: String(err?.message ?? err) };
   }
 }
 
-function pidCmdline(pid) {
-  try {
-    return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-  } catch {
-    return null;
-  }
+function baseEnvForChild(env, configDir, port) {
+  const out = { ...env };
+  for (const key of ["PI_HUB_WAIT_PORT_FREE", "PI_HUB_RESTART_ID", "INVOCATION_ID", "JOURNAL_STREAM"]) delete out[key];
+  out.PI_HUB_CONFIG_DIR = configDir;
+  out.PI_HUB_HOST = "127.0.0.1";
+  out.PI_HUB_PORT = String(port);
+  return out;
 }
 
-function killPidVerified(pid, { starttime = null, signal = "SIGTERM", group = false } = {}) {
+/** 候选/探针隔离 env：不共享 config/会话目录/restart 状态，不带 auto-boot / 代管触发。 */
+function candidateEnv({ env, candidateDir, port }) {
+  const out = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (key.startsWith("PI_HUB_") || key === "INVOCATION_ID" || key === "JOURNAL_STREAM") continue;
+    out[key] = value;
+  }
+  Object.assign(out, {
+    PI_HUB_CONFIG_DIR: candidateDir,
+    PI_HUB_HOST: "127.0.0.1",
+    PI_HUB_PORT: String(port),
+    PI_HUB_NO_SYSTEMD: "1",
+    PI_HUB_NO_UPDATE_CHECK: "1",
+    PI_HUB_ATTACH_RELAY: "0",
+    PI_HUB_ALLOW_SELF_UPDATE: "0",
+    PI_HUB_RESUME_AFTER_RESTART: "0",
+    PI_CODING_AGENT_SESSION_DIR: path.join(candidateDir, "sessions"),
+    PI_HUB_UPLOAD_DIR: path.join(candidateDir, "uploads"),
+    PI_HUB_AGENT_DIR: path.join(candidateDir, "agent"),
+    PI_MAILBOX_DIR: path.join(candidateDir, "mailbox"),
+    PI_HUB_BG_DIR: path.join(candidateDir, "bluegreen"),
+    PI_HUB_ACTIVE_FILE: path.join(candidateDir, "bluegreen", "ACTIVE"),
+    PI_HUB_FRONT_PORT: String(port),
+    PI_HUB_BLUE_PORT: String(port),
+    PI_HUB_GREEN_PORT: String(port),
+  });
+  if (env?.PI_HUB_PLUGINS_ROOT) out.PI_HUB_PLUGINS_ROOT = env.PI_HUB_PLUGINS_ROOT;
+  if (env?.PI_HUB_WEB) out.PI_HUB_WEB = env.PI_HUB_WEB;
+  return out;
+}
+
+function spyVerifyPid(pid, { starttime, entry, port, cmdline }) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   const stat = readProcStat(pid);
   if (!stat) return false;
   if (starttime && stat.starttime !== starttime) return false;
-  try {
-    if (group) process.kill(-pid, signal);
-    else process.kill(pid, signal);
-    return true;
-  } catch {
-    try {
-      process.kill(pid, signal);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-function findPidFile(configDir, port) {
-  for (const file of [path.join(configDir, `hub-${port}.json`), path.join(configDir, "hub.json")]) {
-    try {
-      const data = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (Number.isInteger(data?.pid) && data.pid > 0 && (file.endsWith("hub.json") ? Number(data.port) === Number(port) : true)) {
-        return { pid: data.pid, port: Number(data.port ?? port), starttime: readProcStat(data.pid)?.starttime ?? null };
-      }
-    } catch {
-      // next
-    }
-  }
-  return null;
-}
-
-function writeColourPid(paths, colour, info) {
-  try {
-    fs.mkdirSync(paths.bgDir, { recursive: true });
-    fs.writeFileSync(path.join(paths.bgDir, `${colour}.pid`), `${JSON.stringify(info)}\n`, { mode: 0o600 });
-  } catch {
-    // 记账失败不阻断切换
-  }
+  const line = cmdline ?? pidCmdline(pid) ?? "";
+  if (!line) return false;
+  if (entry && line.includes(entry)) return true;
+  if (line.includes("pi-hub") && (port == null || line.includes(String(port)))) return true;
+  return false;
 }
 
 function readColourPid(paths, colour) {
@@ -439,6 +733,15 @@ function readColourPid(paths, colour) {
     return Number.isInteger(data?.pid) && data.pid > 0 ? data : null;
   } catch {
     return null;
+  }
+}
+
+function writeColourPid(paths, colour, info) {
+  try {
+    fs.mkdirSync(paths.bgDir, { recursive: true });
+    fs.writeFileSync(path.join(paths.bgDir, `${colour}.pid`), `${JSON.stringify(info)}\n`, { mode: 0o600 });
+  } catch {
+    // 记账失败不阻断切换
   }
 }
 
@@ -461,136 +764,93 @@ function execFileAsync(file, args, { timeout = 8000, env = process.env } = {}) {
   });
 }
 
-/** 端口上的在途 TCP 连接数（Linux 用 /proc/net/tcp{,6} 统计，不依赖外部 ss）。 */
-function procConnections(port) {
-  let count = 0;
-  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    let lines = [];
-    try {
-      lines = fs.readFileSync(file, "utf8").split("\n").slice(1);
-    } catch {
-      continue;
-    }
-    const hexPort = Number(port).toString(16).toUpperCase().padStart(4, "0");
-    for (const line of lines) {
-      const cols = line.trim().split(/\s+/);
-      if (cols.length < 4) continue;
-      const local = cols[1] ?? "";
-      if (!local.endsWith(`:${hexPort}`)) continue;
-      if (cols[3] === "01") count += 1; // ESTABLISHED
-    }
-  }
-  return count;
+function openLog(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(file, "a", 0o600);
+  return fd;
 }
 
-// ---------- 安装目录备份 / 恢复 ----------
-export function backupInstallDir(installDir, backupDir) {
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(backupDir), { recursive: true, mode: 0o700 });
-  fs.cpSync(installDir, backupDir, { recursive: true, dereference: false, errorOnExist: false });
-}
-
-export function restoreInstallDir(backupDir, installDir) {
-  if (!fs.existsSync(path.join(backupDir, "package.json"))) return false;
-  const tmp = `${installDir}.restore-${process.pid}-${Date.now()}`;
-  fs.cpSync(backupDir, tmp, { recursive: true, dereference: false });
-  fs.rmSync(installDir, { recursive: true, force: true });
-  fs.renameSync(tmp, installDir);
-  return true;
-}
-
-// ---------- 服务适配（systemd 只在真实 systemd 宿主；隔离/测试用直连进程） ----------
-function serviceModeOf(env, override) {
-  if (override === "systemd" || override === "process") return override;
-  return env.INVOCATION_ID ? "systemd" : "process";
-}
-
-function colourChildEnv({ env, configDir, port }) {
-  const out = { ...env };
-  for (const key of ["PI_HUB_WAIT_PORT_FREE", "PI_HUB_RESTART_ID", "INVOCATION_ID", "JOURNAL_STREAM"]) delete out[key];
-  out.PI_HUB_CONFIG_DIR = configDir;
-  out.PI_HUB_HOST = "127.0.0.1";
-  out.PI_HUB_PORT = String(port);
-  return out;
-}
-
-async function startColourProcess({ paths, colour, entry, port, env, configDir, spawnImpl, logFile }) {
-  const childEnv = colourChildEnv({ env, configDir, port });
-  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
-  const out = fs.openSync(logFile, "a", 0o600);
+function spawnDetached({ spawnImpl, entry, port, childEnv, logFile, args = ["serve", "--port", String(port), "--host", "127.0.0.1"] }) {
+  const spawn = spawnImpl ?? spawnDefault;
+  const out = openLog(logFile);
   let child;
   try {
-    const spawn = spawnImpl ?? (await import("node:child_process")).spawn;
-    child = spawn(process.execPath, [entry, "serve", "--port", String(port), "--host", "127.0.0.1"], {
-      env: childEnv,
-      detached: true,
-      stdio: ["ignore", out, out],
-    });
+    child = spawn(process.execPath, [entry, ...args], { env: childEnv, detached: true, stdio: ["ignore", out, out] });
     child.unref?.();
   } finally {
     fs.closeSync(out);
   }
-  const info = { pid: child.pid, port, colour, starttime: readProcStat(child.pid)?.starttime ?? null, startedAt: new Date().toISOString() };
-  writeColourPid(paths, colour, info);
-  return info;
+  const starttime = readProcStat(child.pid)?.starttime ?? null;
+  return { pid: child.pid, starttime, port };
 }
 
-async function startColourSystemd(colour) {
-  await execFileAsync("systemctl", ["--user", "reset-failed", `pi-hub@${colour}`]);
-  return execFileAsync("systemctl", ["--user", "start", `pi-hub@${colour}`]);
+async function stopVerifiedPid(pid, starttime, { graceMs = 4000, group = true } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return { ok: true, stopped: false };
+  if (starttime === null || starttime === undefined) return { ok: false, stopped: false, reason: "unverified" };
+  if (!readProcStat(pid)) return { ok: true, stopped: false };
+  killPidVerified(pid, { starttime, signal: "SIGTERM", group });
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline) {
+    if (!readProcStat(pid)) return { ok: true, stopped: true };
+    await sleep(100);
+  }
+  killPidVerified(pid, { starttime, signal: "SIGKILL", group });
+  await sleep(100);
+  return { ok: !readProcStat(pid), stopped: true };
 }
 
-async function stopColour({ paths, colour, configDir, entry, port, env, serviceMode, spawnImpl, systemctlImpl }) {
+async function stopColour({ paths, colour, serviceMode, runner, entry, processInfo }) {
   if (serviceMode === "systemd") {
-    if (systemctlImpl) return systemctlImpl("stop", colour);
-    return execFileAsync("systemctl", ["--user", "stop", `pi-hub@${colour}`]);
+    const res = await runSystemctl(runner, ["stop", `pi-hub@${colour}`]);
+    return { ok: res.ok !== false, stopped: res.ok !== false };
   }
-  const info = readColourPid(paths, colour);
-  if (info) {
-    killPidVerified(info.pid, { starttime: info.starttime, signal: "SIGTERM", group: true });
-    // 等它真的退（最多 4s），仍活着再 SIGKILL 自己的进程组
-    for (let i = 0; i < 20; i += 1) {
-      if (!readProcStat(info.pid)) return { ok: true };
-      await sleep(200);
-    }
-    killPidVerified(info.pid, { starttime: info.starttime, signal: "SIGKILL", group: true });
-    return { ok: true };
-  }
-  return { ok: true };
+  const info = processInfo ?? readColourPid(paths, colour);
+  if (!info) return { ok: true, stopped: false, reason: "no_verified_pid" };
+  const verified = spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: info.port ?? null });
+  if (!verified) return { ok: false, stopped: false, reason: "unverified_pid" };
+  const res = await stopVerifiedPid(info.pid, info.starttime, { group: true });
+  return res;
 }
 
-async function probeCandidate({ plan, hooks }) {
-  const probePort = plan.probePort ?? (await freePort());
-  const logFile = path.join(plan.paths.stateDir, `probe-${plan.targetVersion ?? "x"}.log`);
-  const spawn = hooks.spawnImpl ?? (await import("node:child_process")).spawn;
-  fs.mkdirSync(plan.paths.stateDir, { recursive: true, mode: 0o700 });
-  const out = fs.openSync(logFile, "a", 0o600);
-  let child;
+async function probeCandidate({ paths, configDir, entry, env, token, targetVersion, expectedWebAssets, healthTimeoutMs, pollMs, probePort, hooks }) {
+  const port = probePort ?? (await freePort());
+  const candidateDir = path.join(paths.stateDir, `probe-cfg-${process.pid}-${randomBytes(4).toString("hex")}`);
+  fs.mkdirSync(candidateDir, { recursive: true, mode: 0o700 });
+  let result;
+  let info = null;
   try {
-    child = spawn(process.execPath, [plan.entry, "serve", "--port", String(probePort), "--host", "127.0.0.1"], {
-      env: colourChildEnv({ env: plan.env, configDir: plan.configDir, port: probePort }),
-      detached: true,
-      stdio: ["ignore", out, out],
+    const tokenSrc = path.join(configDir, "token");
+    if (fs.existsSync(tokenSrc)) {
+      try {
+        fs.symlinkSync(tokenSrc, path.join(candidateDir, "token"));
+      } catch {
+        // 没 symlink 也能验明版本（health 可能 401）；不复制凭据内容
+      }
+    }
+    const logFile = path.join(paths.stateDir, `probe-${targetVersion ?? "x"}.log`);
+    info = spawnDetached({
+      spawnImpl: hooks?.spawnImpl,
+      entry,
+      port,
+      childEnv: candidateEnv({ env, candidateDir, port }),
+      logFile,
     });
-    child.unref?.();
+    result = await waitForHealth(loopbackBase("127.0.0.1", port), token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), {
+      timeoutMs: healthTimeoutMs,
+      pollMs,
+    });
   } finally {
-    fs.closeSync(out);
+    if (info) await stopVerifiedPid(info.pid, info.starttime, { group: true });
+    try {
+      fs.rmSync(candidateDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   }
-  const info = { pid: child.pid, starttime: readProcStat(child.pid)?.starttime ?? null };
-  const result = await waitForHealth(
-    `http://127.0.0.1:${probePort}`,
-    plan.token,
-    (h) => healthMatches(h, { targetVersion: plan.targetVersion, expectedWebAssets: plan.expectedWebAssets }),
-    { timeoutMs: plan.healthTimeoutMs, pollMs: plan.pollMs },
-  );
-  // 探测进程只用于验证候选，验证完必停（不碰旧服务）。
-  killPidVerified(info.pid, { starttime: info.starttime, signal: "SIGTERM", group: true });
-  for (let i = 0; i < 10 && readProcStat(info.pid); i += 1) await sleep(100);
-  if (readProcStat(info.pid)) killPidVerified(info.pid, { starttime: info.starttime, signal: "SIGKILL", group: true });
   return result;
 }
 
-// ---------- canSwitch 契约 ----------
+// ---------- canSwitch / 写入栅栏 契约 ----------
 function safeReason(value, fallback = "busy") {
   return typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : fallback;
 }
@@ -613,18 +873,24 @@ async function checkCanSwitch(canSwitch, previousGeneration) {
   return { ok: true, generation };
 }
 
+async function acquireWriteFence(acquireFenceHook, ctx) {
+  if (typeof acquireFenceHook !== "function") return { ok: false, reasonCode: "busy", fenceRequired: true };
+  let res;
+  try {
+    res = await acquireFenceHook({ updateId: ctx.updateId, mode: ctx.mode, targetVersion: ctx.targetVersion, configDir: ctx.configDir });
+  } catch {
+    return { ok: false, reasonCode: "busy" };
+  }
+  if (!res || typeof res !== "object" || res.ok !== true || typeof res.release !== "function") {
+    return { ok: false, reasonCode: safeReason(res?.reasonCode, "busy") };
+  }
+  return { ok: true, fence: res };
+}
+
 // ---------- 主流程 ----------
-/**
- * 可调用热更新入口（由 src/update-install.mjs 导出 runHotUpdate）。
- * options:
- *   updateId, targetVersion, configDir, onPhase, canSwitch,
- *   entry (running bin entry), installDir, env, log,
- *   hooks: { runInstall, spawnImpl, healthTimeoutMs, drainTimeoutMs, pollMs, systemctlImpl }
- * 返回只含事实的结果；同时把每阶段事实写 configDir/hotupdate/journal-<id>.json。
- */
 export async function runHotUpdateCore(options = {}, hooks = {}) {
-  const configDir = options.configDir || hooks.configDir || hooks.defaultConfigDir?.() || path.join(process.env.HOME || "", ".config", "pi-hub");
   const env = options.env ?? process.env;
+  const configDir = options.configDir || hooks.configDir || hooks.defaultConfigDir?.() || path.join(process.env.HOME || "", ".config", "pi-hub");
   const paths = hotupdatePaths({ configDir, env });
   const updateId = options.updateId ?? null;
   const targetVersion = typeof options.targetVersion === "string" && options.targetVersion.trim() ? options.targetVersion.trim() : null;
@@ -634,7 +900,8 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   const healthTimeoutMs = options.healthTimeoutMs ?? hooks.healthTimeoutMs ?? 15000;
   const drainTimeoutMs = options.drainTimeoutMs ?? hooks.drainTimeoutMs ?? 30000;
   const pollMs = options.pollMs ?? hooks.pollMs ?? 150;
-  const serviceMode = serviceModeOf(env, options.serviceMode ?? hooks.serviceMode);
+  const serviceMode = serviceModeOf(options, hooks);
+  const runner = makeSystemctlRunner(hooks, options);
   const token = options.token ?? readConfigToken(configDir);
   const versions = { target: targetVersion, installed: null, running: null, webAssetsVersion: null };
   const rollback = { attempted: false, restoredVersion: null, reasonCode: null };
@@ -644,75 +911,160 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   let phase = "accepted";
   let terminal = false;
   let errorCode = null;
+
   const facts = () => ({ phase, terminal, errorCode, mode, versions, rollback, drain, restartId });
+  const writeFacts = () => writeJournal(configDir, updateId, facts());
   const emit = (nextPhase, extra = {}) => {
     phase = nextPhase;
-    if ("terminal" in extra) terminal = extra.terminal;
     if ("errorCode" in extra) errorCode = extra.errorCode ?? null;
     if ("mode" in extra && extra.mode) mode = extra.mode;
     if ("restartId" in extra && extra.restartId) restartId = extra.restartId;
     if (extra.drain) Object.assign(drain, extra.drain);
-    const snap = sanitizeFacts(facts());
-    writeJournal(configDir, updateId, facts());
+    if ("terminal" in extra) terminal = extra.terminal === true;
+    writeFacts();
     try {
-      onPhase(phase, snap);
+      onPhase(phase, sanitizeFacts(facts()));
     } catch {
       // 回调异常不能截断切换/回退
     }
-    return facts();
   };
   const finish = (nextPhase, extra = {}) => {
-    emit(nextPhase, { terminal: true, ...extra });
-    return { ok: nextPhase === "succeeded", updateId, ...sanitizeFacts(facts()) };
+    phase = nextPhase;
+    terminal = "terminal" in extra ? extra.terminal === true : ["succeeded", "failed", "rolled_back", "unconfirmed"].includes(nextPhase);
+    errorCode = extra.errorCode ?? null;
+    if (extra.mode) mode = extra.mode;
+    if (extra.restartId) restartId = extra.restartId;
+    if (extra.drain) Object.assign(drain, extra.drain);
+    writeFacts();
+    try {
+      onPhase(phase, sanitizeFacts(facts()));
+    } catch {
+      // ignore
+    }
+    return { ok: phase === "succeeded", updateId, ...sanitizeFacts(facts()) };
   };
-  const result = (extra = {}) => ({ ok: false, updateId, ...sanitizeFacts(facts()), ...extra });
+  const defer = (phaseName, reason = "busy") => {
+    // 非终态等待/延后：journal 与返回值同一份事实。
+    phase = phaseName;
+    terminal = false;
+    errorCode = safeReason(reason, "busy");
+    writeFacts();
+    return { ok: false, updateId, ...sanitizeFacts(facts()), terminal: false };
+  };
+
+  let lockState = null; // {handle, owned}
+  let swLock = null;
+  let swLockHeld = false;
+  let fence = null;
+  let fenceHeld = false;
+  let fenceReleaseFailed = false;
+  const runtime = { fenceTransferred: false, restartId: null };
+
+  const releaseFence = async () => {
+    if (!fenceHeld || runtime.fenceTransferred || !fence) return;
+    fenceHeld = false;
+    const f = fence;
+    fence = null;
+    try {
+      await f.release();
+    } catch {
+      fenceReleaseFailed = true;
+    }
+  };
+  const releaseLocks = () => {
+    if (swLockHeld && swLock) {
+      swLockHeld = false;
+      releaseSwitchLock(swLock);
+      swLock = null;
+    }
+    if (lockState?.owned && lockState.handle) {
+      releaseUpdateLock(lockState.handle);
+      lockState.owned = false;
+    }
+  };
 
   emit("accepted", {});
-  if (!targetVersion) return finish("failed", { errorCode: "version_mismatch" });
-  if (!entry || !installDir) return finish("failed", { errorCode: "switch_failed" });
-  const token0 = readConfigToken(configDir);
+  let outcome = null;
+  const runPipeline = async () => {
+    if (!frozenEnabled("hotupdate", env)) return finish("failed", { errorCode: "disabled" });
+    if (!targetVersion) return finish("failed", { errorCode: "version_mismatch" });
+    if (!entry || !installDir) return finish("failed", { errorCode: "switch_failed" });
 
-  // 1) 首次变更前查 canSwitch：缺失/异常/不允许都不得安装或切换。
-  const pre = await checkCanSwitch(options.canSwitch);
-  if (!pre.ok) {
-    return result({ errorCode: pre.reasonCode ?? "busy", terminal: false });
-  }
-  let generation = pre.generation ?? null;
+    // 1) 互斥锁：CLI 可传入已持有的锁（安装后不放开重抢）；否则这里取得并贯穿整个流程。
+    if (options.skipLock !== true) {
+      if (options.heldLock?.handle) {
+        lockState = { handle: options.heldLock.handle, owned: false };
+      } else {
+        const acquired = acquireUpdateLock(configDir, { owner: updateId ?? "hotupdate", updateId, env });
+        if (!acquired.ok) return (defer("accepted", "busy"));
+        lockState = { handle: acquired.handle, owned: true };
+      }
+    }
+    // 2) 切换锁（与 switch.sh/watchdog 同一 .switch.lock）：先持切换权再判忙/安装/切。
+    if (options.skipSwitchLock !== true) {
+      const sw = await acquireSwitchLock(paths);
+      if (!sw.ok) return (defer("accepted", "busy"));
+      swLock = sw;
+      swLockHeld = true;
+    }
+    // 3) 首次变更前查 canSwitch（锁已持有，避免预检与安装间被抢）。
+    const pre = await checkCanSwitch(options.canSwitch);
+    if (!pre.ok) return (defer("accepted", pre.reasonCode ?? "busy"));
+    let generation = pre.generation ?? null;
 
-  // 2) 互斥锁（CLI / 自动 / 客户端一次只允许一个更新）
-  let lock = null;
-  if (options.skipLock !== true) {
-    const acquired = acquireUpdateLock(configDir, { owner: updateId ?? "hotupdate", env });
-    if (!acquired.ok) return result({ errorCode: "busy", terminal: false });
-    lock = acquired.handle;
-  }
-  const releaseLock = () => {
-    if (lock) releaseUpdateLock(lock);
-    lock = null;
-  };
-  // 自替换（reexec 且调用者就是旧进程）需要脱离进程组的 worker：安装覆盖前先复制一份运行时脚本。
-  try {
-    const runtimeDir = path.join(paths.stateDir, "runtime");
-    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(runtimeDir, "hotupdate.mjs"));
-  } catch {
-    // 复制失败只影响 self-reexec 分支；普通路径仍可执行
-  }
-  try {
-    // 3) 安装（磁盘已是目标版本时跳过）
+    // 自替换运行时脚本：安装覆盖前先复制 hotupdate + frozen 到 configDir 运行时目录。
+    try {
+      const runtimeDir = path.join(paths.stateDir, "runtime");
+      fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+      fs.copyFileSync(fileURLToPath(import.meta.url), path.join(runtimeDir, "hotupdate.mjs"));
+      const frozenSrc = fileURLToPath(new URL("./frozen.mjs", import.meta.url));
+      fs.copyFileSync(frozenSrc, path.join(runtimeDir, "frozen.mjs"));
+    } catch {
+      // 复制失败只影响 self-reexec 分支；普通路径仍可执行
+    }
+
+    // 4) 安装（磁盘已是目标版本时跳过），失败/版本不符恢复备份。
+    let didInstall = false;
+    let oldInstalledVersion = null;
+    const backupDir = path.join(paths.stateDir, "backup");
+    const rollbackDisk = (reason) => {
+      if (!didInstall) return { ok: true, restored: false };
+      rollback.attempted = true;
+      try {
+        const ok = restoreInstallDir(backupDir, installDir);
+        versions.installed = packageVersionAt(installDir);
+        if (ok && (oldInstalledVersion === null || versions.installed === oldInstalledVersion)) {
+          versions.webAssetsVersion = webAssetsVersionAt(installDir) ?? versions.webAssetsVersion;
+          rollback.restoredVersion = versions.installed;
+          rollback.reasonCode = reason;
+          return { ok: true, restored: true };
+        }
+        rollback.restoredVersion = null;
+        rollback.reasonCode = "rollback_failed";
+        return { ok: false, restored: false };
+      } catch {
+        rollback.restoredVersion = null;
+        rollback.reasonCode = "rollback_failed";
+        try {
+          versions.installed = packageVersionAt(installDir);
+        } catch {
+          // ignore
+        }
+        return { ok: false, restored: false };
+      }
+    };
+
     const currentInstalled = packageVersionAt(installDir);
     versions.installed = currentInstalled;
-    if (currentInstalled === targetVersion) {
-      // 已装好
-    } else {
+    if (currentInstalled !== targetVersion) {
       emit("installing", { errorCode: null });
-      const oldVersion = currentInstalled;
-      const backupDir = path.join(paths.stateDir, "backup");
+      oldInstalledVersion = currentInstalled;
       try {
         backupInstallDir(installDir, backupDir);
       } catch {
-        return finish("failed", { errorCode: "install_failed" });
+        return (finish("failed", { errorCode: "install_failed" }));
       }
+      didInstall = true;
       let installRes;
       try {
         installRes =
@@ -726,55 +1078,132 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       }
       versions.installed = packageVersionAt(installDir);
       if (!installRes?.ok) {
-        try {
-          restoreInstallDir(backupDir, installDir);
-          versions.installed = packageVersionAt(installDir);
-          rollback.attempted = true;
-          rollback.restoredVersion = oldVersion;
-          rollback.reasonCode = "install_failed";
-        } catch {
-          rollback.reasonCode = "rollback_failed";
-        }
-        return finish("failed", { errorCode: "install_failed" });
+        const rb = rollbackDisk("install_failed");
+        return (finish("failed", { errorCode: rb.ok ? "install_failed" : "rollback_failed" }));
       }
       if (versions.installed !== targetVersion) {
-        try {
-          restoreInstallDir(backupDir, installDir);
-          versions.installed = packageVersionAt(installDir);
-          rollback.attempted = true;
-          rollback.restoredVersion = oldVersion;
-          rollback.reasonCode = "version_mismatch";
-        } catch {
-          rollback.reasonCode = "rollback_failed";
-        }
-        return finish("failed", { errorCode: "version_mismatch" });
+        const rb = rollbackDisk("version_mismatch");
+        return (finish("failed", { errorCode: rb.ok ? "version_mismatch" : "rollback_failed" }));
       }
     }
     const expectedWebAssets = webAssetsVersionAt(installDir);
+    versions.webAssetsVersion = expectedWebAssets ?? null;
+    if (!expectedWebAssets) {
+      // 目标包缺 web 构建证：不得成功；已安装过头则恢复备份。
+      const rb = rollbackDisk("version_mismatch");
+      return (finish("failed", { errorCode: rb.ok ? "version_mismatch" : "rollback_failed" }));
+    }
     emit("installed", { errorCode: null });
 
-    // 4) 部署模式判定
+    // 5) 模式/旧服务健康（在安装后判定；未知不让后续动作发生，延后保留旧服务）。
     const oldColour = readActiveColour(paths.activeFile);
-    const fixedInfo = options.fixedPort ? { port: options.fixedPort, host: options.fixedHost ?? "127.0.0.1" } : await inferFixedPort({ configDir, env, fallback: paths.ports.front });
-    const oldFixed = oldColour ? await fetchHealth(`http://127.0.0.1:${paths.ports.front}`, token0) : await fetchHealth(`http://127.0.0.1:${fixedInfo.port}`, token0);
-    mode = oldColour && oldFixed.ok ? "bluegreen" : "reexec";
-    versions.running = oldFixed.ok ? oldFixed.body?.version ?? null : null;
-    versions.webAssetsVersion = expectedWebAssets ?? null;
-    // 已经在运行目标版本（且 web assets 相符）⇒ 幂等成功，不重复起色/翻转。
-    if (oldFixed.ok && healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok) {
-      versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets ?? null;
-      emit("succeeded", { terminal: true, errorCode: null, mode, drain: { drained: true, deferred: false } });
-      releaseLock();
-      return { ok: true, updateId, ...sanitizeFacts(facts()) };
+    const fixed =
+      options.fixedPort != null
+        ? { port: Number(options.fixedPort), host: options.fixedHost ?? "127.0.0.1" }
+        : await inferFixedPort({ configDir, env, fallback: paths.ports.front });
+    const frontBase = loopbackBase("127.0.0.1", paths.ports.front);
+    const fixedBase = loopbackBase(fixed.host, fixed.port);
+    if (!fixedBase) return (defer("installed", "busy"));
+    const oldFixedBase = oldColour ? frontBase : fixedBase;
+    if (!oldFixedBase) return (defer("installed", "busy"));
+    const oldFixed = await fetchHealth(oldFixedBase, token);
+    if (!oldColour && oldFixed.status !== 0 && !oldFixed.ok) {
+      // 旧服务存在但探活未知/异常：不当空闲，不切。
+      return (defer("installed", "busy"));
+    }
+    if (oldColour) {
+      if (!oldFixed.ok || typeof oldFixed.body?.version !== "string" || !oldFixed.body.version) {
+        return (defer("installed", "busy"));
+      }
+      mode = "bluegreen";
+      versions.running = oldFixed.body.version;
+    } else {
+      mode = "reexec";
+      versions.running = oldFixed.ok ? (oldFixed.body?.version ?? null) : null;
     }
 
-    const shared = { options, hooks, configDir, env, paths, entry, installDir, updateId, targetVersion, expectedWebAssets, healthTimeoutMs, drainTimeoutMs, pollMs, serviceMode, token: token0, versions, rollback, drain, emit, finish, result, facts, getGeneration: () => generation, setGeneration: (g) => { generation = g; }, releaseLock };
-    if (mode === "bluegreen") return await runBlueGreen({ ...shared, oldColour });
-    return await runReexec(shared);
-  } catch (err) {
-    releaseLock();
-    return finish("failed", { errorCode: "switch_failed" });
+    // 已在运行目标版本（含 web 构建证）⇒ 幂等成功，不重复起色/翻转。
+    if (oldFixed.ok && healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok) {
+      versions.running = oldFixed.body?.version ?? targetVersion;
+      versions.installed = oldFixed.body?.installedVersion ?? targetVersion;
+      versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets;
+      return (finish("succeeded", { errorCode: null, mode, drain: { drained: true, deferred: false } }));
+    }
+
+    // 共享 config 有未完成重启/更新恢复态时，不在这里起新色触发恢复/代管。
+    if (pendingRecoveryState(configDir)) return defer("installed", "busy");
+    if (serviceMode === "systemd" && autoUpdateBootEnabled(configDir, env)) {
+      // 单元 ExecStartPre 会跑 --auto-boot：主机显式开启时不用共享单元起候选，延后。
+      return defer("installed", "busy");
+    }
+
+    const ctx = {
+      options,
+      hooks,
+      runtime,
+      didInstall,
+      transferToWorker: () => {
+        runtime.fenceTransferred = true;
+        if (lockState?.owned) lockState.owned = false;
+        if (swLockHeld) swLockHeld = false;
+      },
+      configDir,
+      env,
+      paths,
+      entry,
+      installDir,
+      updateId,
+      targetVersion,
+      expectedWebAssets,
+      healthTimeoutMs,
+      drainTimeoutMs,
+      pollMs,
+      serviceMode,
+      runner,
+      token,
+      versions,
+      rollback,
+      drain,
+      emit,
+      finish,
+      defer,
+      rollbackDisk,
+      backupDir,
+      fixed,
+      fixedBase,
+      oldColour,
+      oldFixed,
+      oldRunningVersion: versions.running,
+      getGeneration: () => generation,
+      setGeneration: (g) => {
+        generation = g;
+      },
+      snapshot: () => sanitizeFacts(facts()),
+      acquireFence: async () => {
+        const r = await acquireWriteFence(options.acquireWriteFence ?? hooks.acquireWriteFence, ctx);
+        if (r.ok) {
+          fence = r.fence;
+          fenceHeld = true;
+        }
+        return r;
+      },
+    };
+    if (mode === "bluegreen") return (await runBlueGreen(ctx));
+    return (await runReexec(ctx));
+  };
+  try {
+    outcome = await runPipeline();
+  } catch {
+    outcome = finish("failed", { errorCode: "switch_failed", terminal: true });
+  } finally {
+    await releaseFence();
+    // 普通退出/失败统一在这里释放锁：失败后同进程可再取得；self-reexec 交棒后 owned=false 不放开重抢。
+    releaseLocks();
+    if (fenceReleaseFailed && outcome?.ok) {
+      outcome = finish("unconfirmed", { terminal: true, errorCode: "unconfirmed" });
+    }
   }
+  return outcome;
 }
 
 async function inferFixedPort({ configDir, env, fallback }) {
@@ -786,220 +1215,367 @@ async function inferFixedPort({ configDir, env, fallback }) {
   } catch {
     // fall through
   }
-  for (const name of fs.readdirSync(configDir).filter((f) => /^hub-\d+\.json$/.test(f))) {
-    const port = Number(name.match(/^hub-(\d+)\.json$/)[1]);
-    if (port > 0) return { port, host: "127.0.0.1" };
+  try {
+    for (const name of fs.readdirSync(configDir).filter((f) => /^hub-\d+\.json$/.test(f))) {
+      const port = Number(name.match(/^hub-(\d+)\.json$/)[1]);
+      if (port > 0) return { port, host: "127.0.0.1" };
+    }
+  } catch {
+    // ignore
   }
   return { port: fallback, host: "127.0.0.1" };
 }
 
-async function runBlueGreen(ctx) {
-  const { options, hooks, configDir, env, paths, entry, installDir, targetVersion, expectedWebAssets, healthTimeoutMs, drainTimeoutMs, pollMs, serviceMode, token, versions, rollback, drain, emit, finish, result, oldColour, getGeneration, setGeneration, releaseLock } = ctx;
-  const newColour = oldColour === "blue" ? "green" : "blue";
-  const oldPort = colourPort(paths, oldColour);
-  const newPort = colourPort(paths, newColour);
-  const frontBase = `http://127.0.0.1:${paths.ports.front}`;
-  const newBase = `http://127.0.0.1:${newPort}`;
-  const backupDir = path.join(paths.stateDir, "backup");
-
-  // A) 起候选色并验证健康/版本（旧色继续服务，ACTIVE 尚未翻转）
-  let candidatePid = null;
-  try {
-    if (serviceMode === "systemd") {
-      await startColourSystemd(newColour);
-    } else {
-      candidatePid = await startColourProcess({
-        paths,
-        colour: newColour,
-        entry,
-        port: newPort,
-        env,
-        configDir,
-        spawnImpl: hooks.spawnImpl,
-        logFile: path.join(paths.stateDir, `colour-${newColour}.log`),
-      });
-    }
-  } catch {
-    return finish("failed", { errorCode: "switch_failed", mode: "bluegreen" });
-  }
-  const candHealth = await waitForHealth(newBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
-  if (!candHealth.ok) {
-    const code = candHealth.reasonCode === "version_mismatch" ? "version_mismatch" : candHealth.reasonCode === "timeout" ? "timeout" : "switch_failed";
-    // 候选未就绪：保留旧色，停掉候选，恢复磁盘旧版本
-    await stopColour({ paths, colour: newColour, configDir, entry, port: newPort, env, serviceMode, spawnImpl: hooks.spawnImpl, systemctlImpl: hooks.systemctlImpl });
-    if (candidatePid) killPidVerified(candidatePid.pid, { starttime: candidatePid.starttime, signal: "SIGKILL", group: true });
+function findVerifiedPidFile({ configDir, entry, port, selfPid = null }) {
+  for (const file of [path.join(configDir, `hub-${port}.json`), path.join(configDir, "hub.json")]) {
+    let data;
     try {
-      if (restoreInstallDir(backupDir, installDir)) {
-        versions.installed = packageVersionAt(installDir);
-        rollback.attempted = true;
-        rollback.restoredVersion = versions.installed;
-        rollback.reasonCode = code;
-      }
+      data = JSON.parse(fs.readFileSync(file, "utf8"));
     } catch {
-      rollback.reasonCode = "rollback_failed";
+      continue;
     }
-    const fixed = await fetchHealth(frontBase, token);
-    versions.running = fixed.ok ? fixed.body?.version ?? null : versions.running;
-    releaseLock();
-    return finish("failed", { errorCode: code, mode: "bluegreen" });
-  }
-  versions.webAssetsVersion = candHealth.health?.body?.webAssetsVersion ?? expectedWebAssets ?? null;
-
-  // B) 提交切换前重查 canSwitch（含 generation 竞态检查）
-  const finalCheck = await checkCanSwitch(options.canSwitch, getGeneration());
-  if (!finalCheck.ok) {
-    await stopColour({ paths, colour: newColour, configDir, entry, port: newPort, env, serviceMode, spawnImpl: hooks.spawnImpl, systemctlImpl: hooks.systemctlImpl });
-    if (candidatePid) killPidVerified(candidatePid.pid, { starttime: candidatePid.starttime, signal: "SIGKILL", group: true });
-    releaseLock();
-    return result({ errorCode: finalCheck.reasonCode ?? "busy", mode: "bluegreen", terminal: false, phase: "installed" });
-  }
-  setGeneration(finalCheck.generation ?? null);
-  const swLock = await acquireSwitchLock(paths);
-  if (!swLock.ok) {
-    await stopColour({ paths, colour: newColour, configDir, entry, port: newPort, env, serviceMode, spawnImpl: hooks.spawnImpl, systemctlImpl: hooks.systemctlImpl });
-    if (candidatePid) killPidVerified(candidatePid.pid, { starttime: candidatePid.starttime, signal: "SIGKILL", group: true });
-    releaseLock();
-    return result({ errorCode: "busy", mode: "bluegreen", terminal: false, phase: "installed" });
-  }
-
-  // C) 同步翻转 ACTIVE（紧接 canSwitch 决议，无 await，避免新写者插入）
-  emit("switching", { errorCode: null, mode: "bluegreen" });
-  writeActive(paths.activeFile, newColour);
-
-  // D) 经固定前门验证新连接真的到目标版本
-  const switched = await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
-  if (!switched.ok) {
-    // 切后异常：恢复上一 ACTIVE，必要时重启旧色（从备份恢复磁盘后）
-    rollback.attempted = true;
-    rollback.reasonCode = switched.reasonCode === "version_mismatch" ? "version_mismatch" : "switch_failed";
-    try {
-      writeActive(paths.activeFile, oldColour);
-      const restoredDisk = restoreInstallDir(backupDir, installDir);
-      if (restoredDisk) versions.installed = packageVersionAt(installDir);
-      let oldHealth = await fetchHealth(`http://127.0.0.1:${oldPort}`, token);
-      if (!oldHealth.ok) {
-        if (!restoredDisk && restoreInstallDir(backupDir, installDir)) versions.installed = packageVersionAt(installDir);
-        if (serviceMode === "systemd") await startColourSystemd(oldColour);
-        else {
-          await startColourProcess({ paths, colour: oldColour, entry, port: oldPort, env, configDir, spawnImpl: hooks.spawnImpl, logFile: path.join(paths.stateDir, `colour-${oldColour}.log`) });
-        }
-        await waitForHealth(`http://127.0.0.1:${oldPort}`, token, (h) => h.ok, { timeoutMs: healthTimeoutMs, pollMs });
-      }
-      const restored = await waitForHealth(frontBase, token, (h) => h.ok && h.body?.version === versions.running, { timeoutMs: healthTimeoutMs, pollMs });
-      if (restored.ok) {
-        rollback.restoredVersion = versions.running ?? restored.health.body?.version ?? null;
-        await stopColour({ paths, colour: newColour, configDir, entry, port: newPort, env, serviceMode, spawnImpl: hooks.spawnImpl, systemctlImpl: hooks.systemctlImpl });
-        if (candidatePid) killPidVerified(candidatePid.pid, { starttime: candidatePid.starttime, signal: "SIGKILL", group: true });
-        releaseSwitchLock(swLock);
-        releaseLock();
-        return finish("rolled_back", { errorCode: rollback.reasonCode, mode: "bluegreen" });
-      }
-      rollback.reasonCode = "rollback_failed";
-      releaseSwitchLock(swLock);
-      releaseLock();
-      return finish("failed", { errorCode: "rollback_failed", mode: "bluegreen" });
-    } catch {
-      rollback.reasonCode = "rollback_failed";
-      releaseSwitchLock(swLock);
-      releaseLock();
-      return finish("failed", { errorCode: "rollback_failed", mode: "bluegreen" });
+    const pid = Number(data?.pid);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (file.endsWith("hub.json") && Number(data.port) !== Number(port)) continue;
+    if (pid === selfPid) {
+      return { pid, port: Number(data.port ?? port), starttime: readProcStat(pid)?.starttime ?? null, verified: true };
     }
+    const stat = readProcStat(pid);
+    if (!stat) continue;
+    const line = pidCmdline(pid) ?? "";
+    if (!line) continue;
+    const owns = (entry && line.includes(entry)) || (line.includes("pi-hub") && line.includes("serve") && line.includes(String(port)));
+    if (!owns) continue;
+    return { pid, port: Number(data.port ?? port), starttime: stat.starttime, verified: true };
   }
-  versions.running = switched.health.body?.version ?? null;
-  versions.installed = switched.health.body?.installedVersion ?? versions.installed;
-  versions.webAssetsVersion = switched.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+  return null;
+}
 
-  // E) 排空旧色：有在途连接/会话或 canSwitch 不允许时**不杀旧任务**；到点保留旧色并 deferred
-  const drainStarted = Date.now();
+async function drainOldColour(ctx, oldPort, oldBase) {
+  const { paths, options, hooks, token, drainTimeoutMs, pollMs, getGeneration } = ctx;
+  const deadline = Date.now() + drainTimeoutMs;
   let drained = false;
-  const drainDeadline = drainStarted + drainTimeoutMs;
+  let evidence = { liveKnown: false, connsKnown: false };
   for (;;) {
-    const oldHealth = await fetchHealth(`http://127.0.0.1:${oldPort}`, token);
-    const liveOld = Number(oldHealth.body?.liveSessions ?? 0);
-    const connsOld = typeof hooks.countConnections === "function" ? hooks.countConnections(oldPort) : procConnections(oldPort);
-    let canNow = true;
-    if (typeof options.canSwitch === "function") canNow = (await checkCanSwitch(options.canSwitch, getGeneration())).ok;
-    if (liveOld === 0 && connsOld === 0 && canNow) {
+    const oldHealth = await fetchHealth(oldBase, token);
+    const liveKnown = oldHealth.ok === true && Number.isInteger(oldHealth.body?.liveSessions) && oldHealth.body.liveSessions >= 0;
+    const liveOld = liveKnown ? oldHealth.body.liveSessions : null;
+    let connsKnown = false;
+    let connsOld = null;
+    try {
+      const raw = typeof hooks.countConnections === "function" ? hooks.countConnections(oldPort) : procConnections(oldPort);
+      if (Number.isInteger(raw) && raw >= 0) {
+        connsKnown = true;
+        connsOld = raw;
+      }
+    } catch {
+      connsKnown = false;
+    }
+    let canNow = false;
+    if (typeof options.canSwitch === "function") {
+      canNow = (await checkCanSwitch(options.canSwitch, getGeneration())).ok;
+    }
+    evidence = { liveKnown, connsKnown };
+    if (liveKnown && liveOld === 0 && connsKnown && connsOld === 0 && canNow) {
       drained = true;
       break;
     }
-    if (Date.now() >= drainDeadline) break;
-    await sleep(Math.min(pollMs, Math.max(10, drainDeadline - Date.now())));
+    if (Date.now() >= deadline) break;
+    await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
   }
-  Object.assign(drain, { drained, deferred: !drained });
+  void paths;
+  return { drained, deferred: !drained, evidence };
+}
 
-  // 先落终态事实再停旧色（旧色若是调用者自身，进程会在停它时退出；journal 已保存）
-  const finalExtra = { mode: "bluegreen", drain: { drained, deferred: !drained } };
-  finish("succeeded", finalExtra);
-  releaseSwitchLock(swLock);
-  releaseLock();
-  if (drained) {
-    await stopColour({ paths, colour: oldColour, configDir, entry, port: oldPort, env, serviceMode, spawnImpl: hooks.spawnImpl, systemctlImpl: hooks.systemctlImpl });
+async function runBlueGreen(ctx) {
+  const {
+    options,
+    hooks,
+    configDir,
+    env,
+    paths,
+    entry,
+    updateId,
+    targetVersion,
+    expectedWebAssets,
+    healthTimeoutMs,
+    pollMs,
+    serviceMode,
+    runner,
+    token,
+    versions,
+    rollback,
+    drain,
+    emit,
+    finish,
+    defer,
+    rollbackDisk,
+    backupDir,
+    acquireFence,
+    oldColour,
+    oldFixed,
+    oldRunningVersion,
+  } = ctx;
+  const newColour = oldColour === "blue" ? "green" : "blue";
+  const oldPort = colourPort(paths, oldColour);
+  const newPort = colourPort(paths, newColour);
+  const oldBase = loopbackBase("127.0.0.1", oldPort);
+  const newBase = loopbackBase("127.0.0.1", newPort);
+  const frontBase = loopbackBase("127.0.0.1", paths.ports.front);
+  if (!oldBase || !newBase || !frontBase) return defer("installed", "busy");
+
+  // A) 候选先在隔离配置 + 临时回环端口验证（不碰共享 config/会话/恢复态）。
+  const probe = await probeCandidate({
+    paths,
+    configDir,
+    entry,
+    env,
+    token,
+    targetVersion,
+    expectedWebAssets,
+    healthTimeoutMs,
+    pollMs,
+    probePort: options.probePort,
+    hooks,
+  });
+  if (!probe.ok) {
+    const code = probe.reasonCode === "version_mismatch" ? "version_mismatch" : probe.reasonCode === "timeout" ? "timeout" : "switch_failed";
+    const rb = rollbackDisk(code);
+    return finish("failed", { errorCode: rb.ok ? code : "rollback_failed", mode: "bluegreen" });
+  }
+  versions.webAssetsVersion = probe.health?.body?.webAssetsVersion ?? expectedWebAssets;
+
+  // B) 写入栅栏（HU-1 契约）+ 最后判忙：先持栅栏再查，缺栅栏/不允许一律延后旧服务。
+  const fence = await acquireFence();
+  if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
+  const finalCheck = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
+  if (!finalCheck.ok) return defer("installed", finalCheck.reasonCode ?? "busy");
+  ctx.setGeneration(finalCheck.generation ?? null);
+
+  // C) 同步提交：翻 ACTIVE + 起生产新色（中间无 await）。
+  emit("switching", { errorCode: null, mode: "bluegreen" });
+  writeActive(paths.activeFile, newColour);
+  let newInfo = null;
+  let spawnError = null;
+  if (serviceMode === "process") {
+    try {
+      newInfo = spawnDetached({
+        spawnImpl: hooks.spawnImpl,
+        entry,
+        port: newPort,
+        childEnv: { ...baseEnvForChild(env, configDir, newPort), PI_HUB_RESUME_AFTER_RESTART: "0" },
+        logFile: path.join(paths.stateDir, `colour-${newColour}.log`),
+      });
+      writeColourPid(paths, newColour, { pid: newInfo.pid, port: newPort, colour: newColour, starttime: newInfo.starttime, startedAt: new Date().toISOString() });
+    } catch (err) {
+      spawnError = String(err?.message ?? err);
+    }
+  }
+
+  const rollbackColour = async (code) => {
+    rollback.attempted = true;
+    rollback.reasonCode = code;
+    let ok = true;
+    try {
+      writeActive(paths.activeFile, oldColour);
+    } catch {
+      ok = false;
+    }
+    const rb = rollbackDisk(code);
+    if (ctx.didInstall && !rb.ok) ok = false;
+    if (serviceMode === "systemd" && newInfo === null) {
+      await runSystemctl(runner, ["stop", `pi-hub@${newColour}`]);
+    }
+    if (newInfo) {
+      await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
+      // 新色 pid 文件也不可信地留着旧 pid：清掉以免后续误认
+      try {
+        const cur = readColourPid(paths, newColour);
+        if (cur && cur.pid === newInfo.pid) fs.unlinkSync(path.join(paths.bgDir, `${newColour}.pid`));
+      } catch {
+        // ignore
+      }
+    }
+    // 旧色健康 + 固定入口回旧版本
+    let oldHealth = await fetchHealth(oldBase, token);
+    if (!oldColourServing(oldHealth, oldRunningVersion)) {
+      if (serviceMode === "systemd") await runSystemctl(runner, ["start", `pi-hub@${oldColour}`]);
+      else if (serviceMode === "process" && readVerifiedOldPid(paths, oldColour, entry) === null) {
+        // 旧色已不在：按磁盘（已恢复备份）重新拉起旧色（仅当磁盘版本确实是旧版本）
+        if (oldRunningVersion && packageVersionAt(ctx.installDir) === oldRunningVersion) {
+          try {
+            const info = spawnDetached({
+              spawnImpl: hooks.spawnImpl,
+              entry,
+              port: oldPort,
+              childEnv: { ...baseEnvForChild(env, configDir, oldPort), PI_HUB_RESUME_AFTER_RESTART: "0" },
+              logFile: path.join(paths.stateDir, `colour-${oldColour}.log`),
+            });
+            writeColourPid(paths, oldColour, { pid: info.pid, port: oldPort, colour: oldColour, starttime: info.starttime, startedAt: new Date().toISOString() });
+          } catch {
+            ok = false;
+          }
+        } else if (oldRunningVersion) {
+          ok = false;
+        }
+      }
+      oldHealth = await waitForHealth(oldBase, token, (h) => oldColourServing(h, oldRunningVersion), { timeoutMs: healthTimeoutMs, pollMs });
+    }
+    const restored = await waitForHealth(frontBase, token, (h) => oldColourServing(h, oldRunningVersion), { timeoutMs: healthTimeoutMs, pollMs });
+    if (!ok || !restored.ok) {
+      rollback.restoredVersion = null;
+      rollback.reasonCode = "rollback_failed";
+      return finish("failed", { errorCode: "rollback_failed", mode: "bluegreen" });
+    }
+    rollback.restoredVersion = oldRunningVersion ?? restored.health.body?.version ?? null;
+    versions.running = oldRunningVersion ?? restored.health.body?.version ?? null;
+    versions.webAssetsVersion = restored.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+    if (versions.installed !== oldRunningVersion) versions.installed = packageVersionAt(ctx.installDir);
+    return finish("rolled_back", { errorCode: code, mode: "bluegreen" });
+  };
+
+  if (serviceMode === "systemd") {
+    await runSystemctl(runner, ["reset-failed", `pi-hub@${newColour}`]);
+    await runSystemctl(runner, ["start", `pi-hub@${newColour}`]);
+  }
+
+  // D) 经固定前门验证新连接真的到目标版本（含 web 构建证）
+  const switched =
+    spawnError && serviceMode === "process"
+      ? { ok: false, reasonCode: "switch_failed" }
+      : await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
+  if (!switched.ok) {
+    const code = switched.reasonCode === "version_mismatch" ? "version_mismatch" : switched.reasonCode === "timeout" ? "timeout" : "switch_failed";
+    return rollbackColour(code);
+  }
+  versions.running = switched.health.body?.version ?? targetVersion;
+  versions.installed = switched.health.body?.installedVersion ?? versions.installed;
+  versions.webAssetsVersion = switched.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+
+  // E) 排空旧色：未知探活/未知连接数/未知任务都不当空闲，不杀旧任务；到点保留旧色并 deferred。
+  const drainRes = await drainOldColour(ctx, oldPort, oldBase);
+  Object.assign(drain, { drained: drainRes.drained, deferred: !drainRes.drained });
+
+  // 先落终态事实再停旧色（旧色若是调用者自身，进程会在停它时退出；journal 已保存）。
+  const outcome = finish("succeeded", { errorCode: null, mode: "bluegreen", drain: { drained: drainRes.drained, deferred: !drainRes.drained } });
+  if (drainRes.drained) {
+    const info = readColourPid(paths, oldColour);
+    if (serviceMode === "systemd" || (info && spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: oldPort }))) {
+      await stopColour({ paths, colour: oldColour, serviceMode, runner, entry, processInfo: info });
+    }
     try {
       fs.rmSync(backupDir, { recursive: true, force: true });
     } catch {
-      // 清理失败不影响成功结论
+      // ignore
     }
   }
-  return { ok: true, updateId: ctx.updateId, ...sanitizeFacts(ctx.facts()) };
+  void oldFixed;
+  void updateId;
+  void targetVersion;
+  return outcome;
+}
+
+function didInstallOrBackup(backupDir) {
+  try {
+    return fs.existsSync(path.join(backupDir, "package.json"));
+  } catch {
+    return false;
+  }
+}
+
+
+function oldColourServing(health, expectedVersion) {
+  return oldHealthMatches(health, expectedVersion);
+}
+
+function readVerifiedOldPid(paths, colour, entry) {
+  const info = readColourPid(paths, colour);
+  if (!info) return null;
+  if (!spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: info.port ?? null })) return null;
+  return info.pid;
 }
 
 async function runReexec(ctx) {
-  const { options, hooks, configDir, env, paths, entry, installDir, updateId, targetVersion, expectedWebAssets, healthTimeoutMs, pollMs, token, versions, rollback, drain, emit, finish, result, facts, getGeneration, setGeneration, releaseLock } = ctx;
-  let restartId = null;
-  const fixed = options.fixedPort
-    ? { port: options.fixedPort, host: options.fixedHost ?? "127.0.0.1" }
-    : await inferFixedPort({ configDir, env, fallback: paths.ports.front });
-  const fixedBase = `http://${fixed.host === "0.0.0.0" ? "127.0.0.1" : fixed.host}:${fixed.port}`;
-  const before = await fetchHealth(fixedBase, token);
-  const oldVersion = versions.running ?? before.body?.version ?? null;
-  versions.running = oldVersion;
+  const {
+    options,
+    hooks,
+    configDir,
+    env,
+    paths,
+    entry,
+    installDir,
+    updateId,
+    targetVersion,
+    expectedWebAssets,
+    healthTimeoutMs,
+    pollMs,
+    token,
+    versions,
+    rollback,
+    drain,
+    emit,
+    finish,
+    defer,
+    rollbackDisk,
+    backupDir,
+    fixed,
+    fixedBase,
+    oldFixed,
+    oldRunningVersion,
+    acquireFence,
+  } = ctx;
 
-  // A) 候选探测（独立临时端口，不动旧服务）
-  const probe = await probeCandidate({ plan: { paths, stateDir: paths.stateDir, entry, env, configDir, token, targetVersion, expectedWebAssets, healthTimeoutMs, pollMs, probePort: options.probePort }, hooks });
+  // A) 隔离候选探测
+  const probe = await probeCandidate({
+    paths,
+    configDir,
+    entry,
+    env,
+    token,
+    targetVersion,
+    expectedWebAssets,
+    healthTimeoutMs,
+    pollMs,
+    probePort: options.probePort,
+    hooks,
+  });
   if (!probe.ok) {
     const code = probe.reasonCode === "version_mismatch" ? "version_mismatch" : probe.reasonCode === "timeout" ? "timeout" : "switch_failed";
-    const backupDir = path.join(paths.stateDir, "backup");
-    try {
-      if (restoreInstallDir(backupDir, installDir)) {
-        versions.installed = packageVersionAt(installDir);
-        rollback.attempted = true;
-        rollback.restoredVersion = versions.installed;
-        rollback.reasonCode = code;
-      }
-    } catch {
-      rollback.reasonCode = "rollback_failed";
-    }
-    releaseLock();
-    return finish("failed", { errorCode: code, mode: "reexec" });
+    const rb = rollbackDisk(code);
+    return finish("failed", { errorCode: rb.ok ? code : "rollback_failed", mode: "reexec" });
   }
-  versions.webAssetsVersion = probe.health?.body?.webAssetsVersion ?? expectedWebAssets ?? null;
+  versions.webAssetsVersion = probe.health?.body?.webAssetsVersion ?? expectedWebAssets;
 
-  // B) 提交前重查 canSwitch
-  const finalCheck = await checkCanSwitch(options.canSwitch, getGeneration());
-  if (!finalCheck.ok) {
-    releaseLock();
-    return result({ errorCode: finalCheck.reasonCode ?? "busy", mode: "reexec", terminal: false, phase: "installed" });
-  }
-  setGeneration(finalCheck.generation ?? null);
+  // B) 写入栅栏 + 最后判忙
+  const fence = await acquireFence();
+  if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
+  const finalCheck = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
+  if (!finalCheck.ok) return defer("installed", finalCheck.reasonCode ?? "busy");
+  ctx.setGeneration(finalCheck.generation ?? null);
 
   const oldPidInfo = options.oldPid
-    ? { pid: options.oldPid, starttime: options.oldStarttime ?? readProcStat(options.oldPid)?.starttime ?? null }
-    : findPidFile(configDir, fixed.port);
-  const backupDir = path.join(paths.stateDir, "backup");
-  restartId = updateId && SAFE_ID.test(updateId) ? updateId : randomBytes(8).toString("hex");
-  const spawn = hooks.spawnImpl ?? (await import("node:child_process")).spawn;
-  const logFile = path.join(paths.stateDir, `reexec-${targetVersion}.log`);
-  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
-  const swLock = await acquireSwitchLock(paths);
-  if (!swLock.ok) {
-    releaseLock();
-    return result({ errorCode: "busy", mode: "reexec", terminal: false, phase: "installed" });
+    ? { pid: Number(options.oldPid), starttime: options.oldStarttime ?? readProcStat(Number(options.oldPid))?.starttime ?? null }
+    : findVerifiedPidFile({ configDir, entry, port: fixed.port, selfPid: process.pid });
+  if (oldFixed.ok && !oldPidInfo) {
+    // 旧服务在跑但 pidfile 不可核实：不凭未知 pid 发信号，延后。
+    return defer("installed", "busy");
   }
+  const backupExists = didInstallOrBackup(backupDir);
+  const restartId = updateId && SAFE_ID.test(updateId) ? updateId : randomBytes(8).toString("hex");
+  const logFile = path.join(paths.stateDir, `reexec-${targetVersion}.log`);
 
-  // 调用者就是旧 hub 进程：交给脱离进程组的 worker 完成换新/验证/回退（旧进程退出不能中断编排）。
+  const spawnServer = (expectedVersionForEnv = targetVersion) => {
+    const childEnv = { ...baseEnvForChild(env, configDir, fixed.port), PI_HUB_WAIT_PORT_FREE: "1", PI_HUB_RESTART_ID: restartId };
+    if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
+    if (expectedVersionForEnv === oldRunningVersion) childEnv.PI_HUB_RESUME_AFTER_RESTART = "0";
+    return spawnDetached({ spawnImpl: hooks.spawnImpl, entry, port: fixed.port, childEnv, logFile });
+  };
+
+  // self-reexec：调用者就是旧 hub 进程，交棒给脱离进程组的 worker（锁/切换权转移，不放开重抢）。
   if (oldPidInfo && oldPidInfo.pid === process.pid) {
-    const planFile = path.join(paths.stateDir, `plan-${updateId && SAFE_ID.test(updateId) ? updateId : "latest"}.json`);
+    const idPart = updateId && SAFE_ID.test(updateId) ? updateId : "latest";
+    const planFile = path.join(paths.stateDir, `plan-${idPart}.json`);
+    const goFile = path.join(paths.stateDir, `go-${idPart}.txt`);
     const runtimeModule = path.join(paths.stateDir, "runtime", "hotupdate.mjs");
     const plan = {
       configDir,
@@ -1008,7 +1584,6 @@ async function runReexec(ctx) {
       expectedWebAssets,
       healthTimeoutMs,
       pollMs,
-      token,
       fixedPort: fixed.port,
       fixedHost: fixed.host,
       entry,
@@ -1016,104 +1591,195 @@ async function runReexec(ctx) {
       backupDir,
       oldPid: oldPidInfo.pid,
       oldStarttime: oldPidInfo.starttime,
-      previousVersion: oldVersion,
+      previousVersion: oldRunningVersion,
       restartId,
+      goFile,
+      hadBackup: backupExists,
+      serviceMode: ctx.serviceMode,
       versions: { ...versions },
       rollback: { ...rollback },
       drain: { ...drain },
     };
+    let worker = null;
     try {
+      try {
+        fs.rmSync(goFile, { force: true });
+      } catch {
+        // ignore
+      }
       fs.writeFileSync(planFile, `${JSON.stringify(plan)}\n`, { mode: 0o600 });
-      emit("switching", { errorCode: null, mode: "reexec", restartId, terminal: false });
-      releaseSwitchLock(swLock);
-      releaseLock();
-      const worker = spawn(process.execPath, [runtimeModule, "--run-plan", planFile], {
-        env: { ...env, PI_HUB_CONFIG_DIR: configDir },
-        detached: true,
-        stdio: "ignore",
-      });
-      worker.unref?.();
-      return { ok: true, updateId, ...sanitizeFacts(facts()), phase: "switching", terminal: false, mode: "reexec", restartId };
+      emit("switching", { errorCode: null, mode: "reexec", restartId });
+      const spawn = hooks.spawnImpl ?? spawnDefault;
+      const workerLog = path.join(paths.stateDir, `worker-${idPart}.log`);
+      const workerFd = openLog(workerLog);
+      try {
+        worker = spawn(process.execPath, [runtimeModule, "--run-plan", planFile], {
+          env: { ...env, PI_HUB_CONFIG_DIR: configDir },
+          detached: true,
+          stdio: ["ignore", workerFd, workerFd],
+        });
+        worker.unref?.();
+      } finally {
+        fs.closeSync(workerFd);
+      }
+      const workerPid = worker.pid;
+      const workerStart = readProcStat(workerPid)?.starttime ?? null;
+      const adopted = await waitForLockAdoption({ configDir, paths, workerPid, timeoutMs: 8000 });
+      if (!adopted) {
+        await stopVerifiedPid(workerPid, workerStart, { group: true });
+        cleanupWorkerLocks({ configDir, paths, workerPid });
+        return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
+      }
+      // 锁已交给 worker：本进程不释放、不重抢；栅栏也由旧进程存活期持有（旧进程被停即释放）。
+      ctx.transferToWorker();
+      // 写 go 信号：worker 收到后再起新色/停旧进程，调用者有机会先返回 switching。
+      try {
+        fs.writeFileSync(goFile, `${Date.now()}\n`, { mode: 0o600 });
+      } catch {
+        // ignore
+      }
+      const snap = ctx.snapshot();
+      return { ok: false, updateId, ...snap, phase: "switching", terminal: false };
     } catch {
-      releaseSwitchLock(swLock);
-      releaseLock();
+      if (worker?.pid) {
+        await stopVerifiedPid(worker.pid, readProcStat(worker.pid)?.starttime ?? null, { group: true });
+        cleanupWorkerLocks({ configDir, paths, workerPid: worker.pid });
+      }
       return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
     }
   }
 
-  const spawnServer = () => {
-    const childEnv = colourChildEnv({ env, configDir, port: fixed.port });
-    childEnv.PI_HUB_WAIT_PORT_FREE = "1";
-    childEnv.PI_HUB_RESTART_ID = restartId;
-    if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
-    const out = fs.openSync(logFile, "a", 0o600);
-    let child;
-    try {
-      child = spawn(process.execPath, [entry, "serve", "--port", String(fixed.port), "--host", fixed.host ?? "127.0.0.1"], {
-        env: childEnv,
-        detached: true,
-        stdio: ["ignore", out, out],
-      });
-      child.unref?.();
-    } finally {
-      fs.closeSync(out);
-    }
-    return { pid: child.pid, starttime: readProcStat(child.pid)?.starttime ?? null };
-  };
-
+  // 普通 reexec（调用者不是旧 hub，例如 CLI 或测试）：同进程完成换新/验证/回退。
   emit("switching", { errorCode: null, mode: "reexec", restartId });
   let newInfo;
   try {
     newInfo = spawnServer();
   } catch {
-    releaseSwitchLock(swLock);
-    releaseLock();
     return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
   }
-  // 旧进程退出让出端口（先 spawn 新进程，它带 WAIT_PORT_FREE 重试）；验证 pid 身份后再发信号。
-  if (oldPidInfo) killPidVerified(oldPidInfo.pid, { starttime: oldPidInfo.starttime, signal: "SIGTERM" });
-
-  const sw = await waitForHealth(fixedBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
-  if (!sw.ok) {
-    rollback.attempted = true;
-    rollback.reasonCode = sw.reasonCode === "version_mismatch" ? "version_mismatch" : sw.reasonCode === "timeout" ? "timeout" : "switch_failed";
-    killPidVerified(newInfo.pid, { starttime: newInfo.starttime, signal: "SIGKILL", group: true });
-    try {
-      restoreInstallDir(backupDir, installDir);
-      versions.installed = packageVersionAt(installDir);
-      const oldInfo = spawnServer();
-      const restored = await waitForHealth(fixedBase, token, (h) => h.ok && h.body?.version === oldVersion, { timeoutMs: healthTimeoutMs, pollMs });
-      if (restored.ok) {
-        rollback.restoredVersion = oldVersion ?? restored.health.body?.version ?? null;
-        versions.running = restored.health.body?.version ?? oldVersion;
-        releaseSwitchLock(swLock);
-        releaseLock();
-        return finish("rolled_back", { errorCode: rollback.reasonCode, mode: "reexec" });
-      }
-      void oldInfo;
-      rollback.reasonCode = "rollback_failed";
-      releaseSwitchLock(swLock);
-      releaseLock();
-      return finish("failed", { errorCode: "rollback_failed", mode: "reexec" });
-    } catch {
-      rollback.reasonCode = "rollback_failed";
-      releaseSwitchLock(swLock);
-      releaseLock();
-      return finish("failed", { errorCode: "rollback_failed", mode: "reexec" });
+  if (oldPidInfo) {
+    const verified = spyVerifyPid(oldPidInfo.pid, { starttime: oldPidInfo.starttime, entry, port: fixed.port });
+    if (!verified) {
+      await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
+      return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
     }
+    killPidVerified(oldPidInfo.pid, { starttime: oldPidInfo.starttime, signal: "SIGTERM" });
   }
-  versions.running = sw.health.body?.version ?? null;
-  versions.installed = sw.health.body?.installedVersion ?? versions.installed;
-  versions.webAssetsVersion = sw.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
-  emit("succeeded", { terminal: true, errorCode: null, mode: "reexec", restartId, drain: { drained: true, deferred: false } });
+  const sw = await waitForHealth(fixedBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
+  if (sw.ok) {
+    versions.running = sw.health.body?.version ?? targetVersion;
+    versions.installed = sw.health.body?.installedVersion ?? versions.installed;
+    versions.webAssetsVersion = sw.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    return finish("succeeded", { errorCode: null, mode: "reexec", restartId, drain: { drained: true, deferred: false } });
+  }
+  const code = sw.reasonCode === "version_mismatch" ? "version_mismatch" : sw.reasonCode === "timeout" ? "timeout" : "switch_failed";
+  rollback.attempted = true;
+  rollback.reasonCode = code;
+  await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
+  const rb = rollbackDisk(code);
+  const expectedOld =
+    oldRunningVersion ??
+    (rb.ok ? packageVersionAt(installDir) : null);
+  if (!rb.ok || !expectedOld) {
+    rollback.restoredVersion = null;
+    rollback.reasonCode = "rollback_failed";
+    return finish("failed", { errorCode: "rollback_failed", mode: "reexec" });
+  }
   try {
-    fs.rmSync(backupDir, { recursive: true, force: true });
+    const oldInfo = spawnServer(expectedOld);
+    const restored = await waitForHealth(fixedBase, token, (h) => oldColourServing(h, expectedOld), { timeoutMs: healthTimeoutMs, pollMs });
+    if (restored.ok) {
+      rollback.restoredVersion = expectedOld;
+      versions.running = restored.health.body?.version ?? expectedOld;
+      versions.installed = packageVersionAt(installDir) ?? versions.installed;
+      versions.webAssetsVersion = restored.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+      return finish("rolled_back", { errorCode: code, mode: "reexec" });
+    }
+    await stopVerifiedPid(oldInfo.pid, oldInfo.starttime, { group: true });
+  } catch {
+    // fallthrough
+  }
+  rollback.restoredVersion = null;
+  rollback.reasonCode = "rollback_failed";
+  return finish("failed", { errorCode: "rollback_failed", mode: "reexec" });
+}
+
+async function waitForLockAdoption({ configDir, paths, workerPid, timeoutMs }) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const lock = readUpdateLock(configDir);
+    const swRaw = readRaw(paths.switchLockFile);
+    const swPid = Number.parseInt((swRaw ?? "").trim(), 10);
+    if (lock && Number(lock.pid) === workerPid && swPid === workerPid) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(25);
+  }
+}
+
+function cleanupWorkerLocks({ configDir, paths, workerPid }) {
+  try {
+    const lock = readUpdateLock(configDir);
+    if (lock && Number(lock.pid) === workerPid) fs.unlinkSync(path.join(configDir, "update.lock"));
   } catch {
     // ignore
   }
-  releaseSwitchLock(swLock);
-  releaseLock();
-  return { ok: true, updateId, ...sanitizeFacts(facts()) };
+  try {
+    const raw = readRaw(paths.switchLockFile);
+    if (raw !== null && Number.parseInt(raw.trim(), 10) === workerPid) fs.unlinkSync(paths.switchLockFile);
+  } catch {
+    // ignore
+  }
+}
+
+function adoptUpdateLock(configDir, plan) {
+  const file = path.join(configDir, "update.lock");
+  const raw = readRaw(file);
+  if (raw === null) return { ok: false };
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false };
+  }
+  if (!data || Number(data.pid) !== Number(plan.oldPid)) return { ok: false };
+  if (plan.updateId && data.updateId && data.updateId !== plan.updateId) return { ok: false };
+  const token = randomBytes(12).toString("hex");
+  const payload = {
+    ...data,
+    owner: "hotupdate-worker",
+    pid: process.pid,
+    token,
+    starttime: readProcStat(process.pid)?.starttime ?? null,
+    at: Date.now(),
+  };
+  try {
+    const tmp = `${file}.adopt-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, handle: { configDir, token, owner: "hotupdate-worker" } };
+}
+
+function adoptSwitchLock(paths, plan) {
+  const file = paths.switchLockFile;
+  const raw = readRaw(file);
+  if (raw === null) return { ok: false };
+  if (Number.parseInt(raw.trim(), 10) !== Number(plan.oldPid)) return { ok: false };
+  try {
+    const tmp = `${file}.adopt-${process.pid}`;
+    fs.writeFileSync(tmp, `${process.pid}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, file };
 }
 
 /** 脱离旧进程的 reexec 切换 worker：换新/验证/回退/写 journal，不依赖调用者存活。 */
@@ -1121,9 +1787,21 @@ async function runReexecWorkerPlan(plan) {
   const env = process.env;
   const configDir = plan.configDir;
   const paths = hotupdatePaths({ configDir, env });
-  const lock = acquireUpdateLock(configDir, { owner: "hotupdate-worker", env });
-  if (!lock.ok) {
-    writeJournal(configDir, plan.updateId, { phase: "installed", terminal: false, errorCode: "busy", mode: "reexec", versions: plan.versions, rollback: plan.rollback, drain: plan.drain, restartId: plan.restartId });
+  const lock = adoptUpdateLock(configDir, plan);
+  const swLock = lock.ok ? adoptSwitchLock(paths, plan) : { ok: false };
+  if (!lock.ok || !swLock.ok) {
+    console.error(`worker adopt failed: updateLock=${lock.ok} switchLock=${swLock.ok}`);
+    if (lock.ok) releaseUpdateLock(lock.handle);
+    writeJournal(configDir, plan.updateId, {
+      phase: "installed",
+      terminal: false,
+      errorCode: "busy",
+      mode: "reexec",
+      versions: plan.versions,
+      rollback: plan.rollback,
+      drain: plan.drain,
+      restartId: plan.restartId,
+    });
     return 1;
   }
   const state = {
@@ -1136,48 +1814,66 @@ async function runReexecWorkerPlan(plan) {
     drain: { ...plan.drain },
     restartId: plan.restartId,
   };
-  const save = (phase, extra = {}) => {
+  const save = (phaseName, extra = {}) => {
     Object.assign(state, extra);
-    state.phase = phase;
+    state.phase = phaseName;
     writeJournal(configDir, plan.updateId, state);
   };
-  const token = plan.token ?? readConfigToken(configDir);
-  const fixed = { port: plan.fixedPort, host: plan.fixedHost ?? "127.0.0.1" };
-  const fixedBase = `http://${fixed.host === "0.0.0.0" ? "127.0.0.1" : fixed.host}:${fixed.port}`;
-  const spawn = (await import("node:child_process")).spawn;
-  const logFile = path.join(paths.stateDir, `reexec-${plan.targetVersion}.log`);
-  fs.mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
-  const spawnServer = () => {
-    const childEnv = colourChildEnv({ env, configDir, port: fixed.port });
-    childEnv.PI_HUB_WAIT_PORT_FREE = "1";
-    childEnv.PI_HUB_RESTART_ID = plan.restartId ?? "";
-    if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
-    const out = fs.openSync(logFile, "a", 0o600);
-    let child;
+  const cleanup = () => {
+    releaseSwitchLock(swLock);
+    releaseUpdateLock(lock.handle);
     try {
-      child = spawn(process.execPath, [plan.entry, "serve", "--port", String(fixed.port), "--host", fixed.host ?? "127.0.0.1"], {
-        env: childEnv,
-        detached: true,
-        stdio: ["ignore", out, out],
-      });
-      child.unref?.();
-    } finally {
-      fs.closeSync(out);
+      fs.rmSync(plan.goFile, { force: true });
+    } catch {
+      // ignore
     }
-    return { pid: child.pid, starttime: readProcStat(child.pid)?.starttime ?? null };
   };
+  const token = readConfigToken(configDir);
+  const fixed = { port: plan.fixedPort, host: plan.fixedHost ?? "127.0.0.1" };
+  const fixedBase = loopbackBase(fixed.host, fixed.port);
+  if (!fixedBase) {
+    save("failed", { terminal: true, errorCode: "switch_failed" });
+    cleanup();
+    return 1;
+  }
+  const logFile = path.join(paths.stateDir, `reexec-${plan.targetVersion}.log`);
+  const spawnServer = () => {
+    const childEnv = { ...baseEnvForChild(env, configDir, fixed.port), PI_HUB_WAIT_PORT_FREE: "1", PI_HUB_RESTART_ID: plan.restartId ?? "" };
+    if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
+    return spawnDetached({ spawnImpl: undefined, entry: plan.entry, port: fixed.port, childEnv, logFile });
+  };
+  // 等调用者收到 switching 结果并把响应/输出发出去，再停旧进程/换新。
+  for (let i = 0; i < 100; i += 1) {
+    if (readRaw(plan.goFile) !== null) break;
+    await sleep(20);
+  }
+  await sleep(200);
+
   let newInfo;
   try {
     newInfo = spawnServer();
   } catch {
     save("failed", { terminal: true, errorCode: "switch_failed" });
-    releaseUpdateLock(lock.handle);
+    cleanup();
     return 1;
   }
-  if (plan.oldPid) killPidVerified(plan.oldPid, { starttime: plan.oldStarttime, signal: "SIGTERM" });
-  const sw = await waitForHealth(fixedBase, token, (h) => healthMatches(h, { targetVersion: plan.targetVersion, expectedWebAssets: plan.expectedWebAssets }), { timeoutMs: plan.healthTimeoutMs, pollMs: plan.pollMs });
+  if (plan.oldPid) {
+    // self-reexec：oldPid 是交出 plan 的调用者自身；核对 /proc starttime（pid 复用即拒）后发信号。
+    const stat = readProcStat(plan.oldPid);
+    if (!stat || !plan.oldStarttime || stat.starttime !== plan.oldStarttime) {
+      await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
+      save("failed", { terminal: true, errorCode: "switch_failed" });
+      cleanup();
+      return 1;
+    }
+    killPidVerified(plan.oldPid, { starttime: plan.oldStarttime, signal: "SIGTERM" });
+  }
+  const sw = await waitForHealth(fixedBase, token, (h) => healthMatches(h, { targetVersion: plan.targetVersion, expectedWebAssets: plan.expectedWebAssets }), {
+    timeoutMs: plan.healthTimeoutMs,
+    pollMs: plan.pollMs,
+  });
   if (sw.ok) {
-    state.versions.running = sw.health.body?.version ?? null;
+    state.versions.running = sw.health.body?.version ?? plan.targetVersion;
     state.versions.installed = sw.health.body?.installedVersion ?? state.versions.installed;
     state.versions.webAssetsVersion = sw.health.body?.webAssetsVersion ?? state.versions.webAssetsVersion;
     try {
@@ -1186,31 +1882,56 @@ async function runReexecWorkerPlan(plan) {
       // ignore
     }
     save("succeeded", { terminal: true, errorCode: null, drain: { drained: true, deferred: false } });
-    releaseUpdateLock(lock.handle);
+    cleanup();
     return 0;
   }
-  state.rollback.attempted = true;
   const code = sw.reasonCode === "version_mismatch" ? "version_mismatch" : sw.reasonCode === "timeout" ? "timeout" : "switch_failed";
+  state.rollback.attempted = true;
   state.rollback.reasonCode = code;
-  killPidVerified(newInfo.pid, { starttime: newInfo.starttime, signal: "SIGKILL", group: true });
+  await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
+  let restoredDisk = false;
   try {
-    restoreInstallDir(plan.backupDir, plan.installDir);
+    restoredDisk = restoreInstallDir(plan.backupDir, plan.installDir);
     state.versions.installed = packageVersionAt(plan.installDir);
-    spawnServer();
-    const restored = await waitForHealth(fixedBase, token, (h) => h.ok && h.body?.version === plan.previousVersion, { timeoutMs: plan.healthTimeoutMs, pollMs: plan.pollMs });
+  } catch {
+    restoredDisk = false;
+  }
+  if (restoredDisk && state.versions.installed !== plan.previousVersion && plan.previousVersion) restoredDisk = false;
+  if (!restoredDisk) {
+    state.rollback.restoredVersion = null;
+    state.rollback.reasonCode = "rollback_failed";
+    save("failed", { terminal: true, errorCode: "rollback_failed" });
+    cleanup();
+    return 1;
+  }
+  const expectedOld = plan.previousVersion ?? state.versions.installed;
+  if (!expectedOld) {
+    state.rollback.restoredVersion = null;
+    state.rollback.reasonCode = "rollback_failed";
+    save("failed", { terminal: true, errorCode: "rollback_failed" });
+    cleanup();
+    return 1;
+  }
+  try {
+    const oldInfo = spawnServer();
+    const restored = await waitForHealth(fixedBase, token, (h) => oldColourServing(h, expectedOld), { timeoutMs: plan.healthTimeoutMs, pollMs: plan.pollMs });
     if (restored.ok) {
-      state.rollback.restoredVersion = plan.previousVersion ?? restored.health.body?.version ?? null;
-      state.versions.running = restored.health.body?.version ?? plan.previousVersion;
+      state.rollback.restoredVersion = expectedOld;
+      state.versions.running = restored.health.body?.version ?? expectedOld;
+      state.versions.webAssetsVersion = restored.health.body?.webAssetsVersion ?? state.versions.webAssetsVersion;
       save("rolled_back", { terminal: true, errorCode: code });
     } else {
+      await stopVerifiedPid(oldInfo.pid, oldInfo.starttime, { group: true });
+      state.rollback.restoredVersion = null;
       state.rollback.reasonCode = "rollback_failed";
       save("failed", { terminal: true, errorCode: "rollback_failed" });
     }
   } catch {
+    state.rollback.restoredVersion = null;
     state.rollback.reasonCode = "rollback_failed";
     save("failed", { terminal: true, errorCode: "rollback_failed" });
   }
-  releaseUpdateLock(lock.handle);
+  cleanup();
   return 0;
 }
 
@@ -1222,9 +1943,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const plan = JSON.parse(fs.readFileSync(process.argv[idx + 1], "utf8"));
       runReexecWorkerPlan(plan).then(
         (code) => process.exit(code),
-        () => process.exit(1),
+        (err) => {
+          console.error(err?.stack ?? err);
+          process.exit(1);
+        },
       );
-    } catch {
+    } catch (err) {
+      console.error(err?.stack ?? err);
       process.exit(1);
     }
   }

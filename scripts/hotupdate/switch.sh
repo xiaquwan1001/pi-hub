@@ -50,11 +50,13 @@ status() {
 		printf '%-6s port %-5s unit %-9s health %-4s version %-9s conns %s\n' \
 			"$x" "$(port_of "$x")" "${state:-unknown}" "$code" "${ver:-?}" "$(conns "$x")"
 	done
-	printf 'front  :%s unit %-9s %s\n' "$FRONT_PORT" "$(systemctl --user is-active "$FRONT_UNIT" 2>/dev/null || echo unknown)" \
+	local front_state
+	front_state=$("$SYSTEMCTL" --user is-active "$FRONT_UNIT" 2>/dev/null || echo unknown)
+	printf 'front  :%s unit %-9s %s\n' "$FRONT_PORT" "${front_state:-unknown}" \
 		"→ ${colour:-<unset>}"
 	# 前门必须由 systemd 管着；否则 「热更新不断流」退化成手工进程，崩了没人拉起。
 	local main snap
-	main=$(systemctl --user show "$FRONT_UNIT" -p MainPID --value 2>/dev/null || echo 0)
+	main=$("$SYSTEMCTL" --user show "$FRONT_UNIT" -p MainPID --value 2>/dev/null || echo 0)
 	snap=$(ss -ltnpH "sport = :$FRONT_PORT" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
 	if [ -n "${main:-}" ] && [ "${main:-0}" != "0" ] && [ "${main:-0}" = "${snap:-}" ]; then
 		printf 'front pid     : %s (systemd MainPID，托管一致)\n' "$main"
@@ -84,19 +86,38 @@ esac
 
 if [ "$DRY_RUN" != 1 ]; then
 	mkdir -p "$BG_DIR"
-	# runHotUpdate（JS）在同一文件写活 pid；它持有时不并发切色
-	if [ -s "$BG_DIR/.switch.lock" ]; then
-		lock_pid="$(tr -dc '0-9' <"$BG_DIR/.switch.lock" | head -c 12)"
-		[ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null && die "另一个热切换/runHotUpdate 正在进行（$BG_DIR/.switch.lock pid $lock_pid）"
+	# 统一互斥：先拿 flock（不截断旧内容），再核对 .switch.lock / update.lock 里的活 pid；
+	# 与 runHotUpdate（JS 原子写 pid 锁）互斥，不靠时间抢活锁。
+	command -v flock >/dev/null 2>&1 || die "缺少 flock，无法保证切换互斥"
+	if lock_pid_alive "$CFG_DIR/update.lock"; then
+		die "更新/安装正在进行（$CFG_DIR/update.lock pid $(pid_in_lock "$CFG_DIR/update.lock")）"
 	fi
-	exec 9>"$BG_DIR/.switch.lock"
+	exec 9>>"$BG_DIR/.switch.lock"
 	flock -n 9 || die "另一个 switch.sh 正在跑（$BG_DIR/.switch.lock）"
+	existing_pid=$(pid_in_lock "$BG_DIR/.switch.lock")
+	if [ -n "$existing_pid" ] && [ "$existing_pid" != "$$" ] && kill -0 "$existing_pid" 2>/dev/null; then
+		die "另一个热切换/runHotUpdate 正在进行（$BG_DIR/.switch.lock pid $existing_pid）"
+	fi
+	printf '%s\n' "$$" >"$BG_DIR/.switch.lock"
+	if lock_pid_alive "$CFG_DIR/update.lock"; then
+		# 不在失败路径留下我们自己新建的空/临时锁文件。
+		if [ "$(pid_in_lock "$BG_DIR/.switch.lock")" = "$$" ]; then rm -f "$BG_DIR/.switch.lock"; fi
+		die "更新/安装正在进行（$CFG_DIR/update.lock pid $(pid_in_lock "$CFG_DIR/update.lock")）"
+	fi
 fi
 
-# ---------- 0. 前门必须在 ----------
-if [ "$(systemctl --user is-active "$FRONT_UNIT" 2>/dev/null || true)" != "active" ]; then
+# ---------- 0. 共享配置恢复态/自动更新 boot 守卫（不得用共享配置起候选触发恢复/代管） ----------
+if pending_recovery_state; then
+	die "共享配置存在未完成的重启/更新恢复状态：拒绝起候选触发恢复/代管（先处理 pending 重启/更新）"
+fi
+if auto_update_boot_enabled; then
+	die "主机开启自动更新 boot：拒绝用共享单元起候选（ExecStartPre 会触发自动安装/代管）"
+fi
+
+# ---------- 1. 前门必须在 ----------
+if [ "$("$SYSTEMCTL" --user is-active "$FRONT_UNIT" 2>/dev/null || true)" != "active" ]; then
 	note "起前门 systemctl --user start $FRONT_UNIT（:${FRONT_PORT}）"
-	run systemctl --user start "$FRONT_UNIT"
+	run "$SYSTEMCTL" --user start "$FRONT_UNIT"
 	run sleep 1
 fi
 
@@ -116,8 +137,8 @@ EXPECT="$(expected_version)"
 
 # ---------- 2. 起空闲色 ----------
 log "起 ${UNIT_PREFIX}${TARGET}（端口 $(port_of "$TARGET")，期望版本 $EXPECT）"
-run systemctl --user reset-failed "${UNIT_PREFIX}${TARGET}"
-run systemctl --user start "${UNIT_PREFIX}${TARGET}"
+run "$SYSTEMCTL" --user reset-failed "${UNIT_PREFIX}${TARGET}"
+run "$SYSTEMCTL" --user start "${UNIT_PREFIX}${TARGET}"
 
 # ---------- 3. 健康 + 版本断言（不一致就不翻） ----------
 if [ "$DRY_RUN" = 1 ]; then
@@ -135,6 +156,8 @@ else
 	if [ "$ok" != 1 ]; then
 		hint=""
 		[ -z "${TOKEN:-}" ] && hint="（$CFG_DIR/token 不存在：/v1/health 要鉴权，补上令牌或 PI_HUB_CONFIG_DIR）"
+		log "候选 $TARGET 未就绪（$code/${ver:-?}）：停止候选，保留旧色"
+		run "$SYSTEMCTL" --user stop "${UNIT_PREFIX}${TARGET}" >/dev/null 2>&1 || true
 		die "$TARGET 没有变成 health=200 + version=$EXPECT（最后一次 $code/${ver:-?}）—— **没有翻转**$hint；看 journalctl --user -u ${UNIT_PREFIX}${TARGET}"
 	fi
 	log "$TARGET 就绪：health=200 version=$ver"
@@ -157,15 +180,20 @@ elif [ "$DRY_RUN" = 1 ]; then
 ' "$(port_of "$OLD")" "$DRAIN"
 	printf '[dry-run] systemctl --user stop %s%s   # 仅在排空归零后
 ' "$UNIT_PREFIX" "$OLD"
-elif ! systemctl --user is-active --quiet "${UNIT_PREFIX}${OLD}"; then
+elif ! "$SYSTEMCTL" --user is-active --quiet "${UNIT_PREFIX}${OLD}"; then
 	log "${UNIT_PREFIX}${OLD} 本来就没在跑；跳过排空"
 else
 	started=$(date +%s)
 	while :; do
 		n=$(conns "$OLD")
-		[ "$n" -eq 0 ] && break
+		live=$(live_sessions "$OLD")
+		# 只有「连接数已知为 0」且「health liveSessions 已知为 0」才当排空完成；
+		# 任一项未知/异常都不得当成空闲，按延后处理并保留旧色。
+		if [ "$n" != "unknown" ] && [ "$live" != "unknown" ] && [ "$n" -eq 0 ] && [ "$live" -eq 0 ]; then
+			break
+		fi
 		if [ $(( $(date +%s) - started )) -ge "$DRAIN" ]; then
-			log "$OLD 在 ${DRAIN}s 内还有 $n 条在途连接 —— 保留旧色继续服务（deferred，不杀在途任务；下次再排空）"
+			log "$OLD 在 ${DRAIN}s 内未确认排空（conns=$n liveSessions=$live）—— 保留旧色继续服务（deferred，不杀在途任务；下次再排空）"
 			DEFERRED=1
 			break
 		fi
@@ -177,7 +205,7 @@ else
 		exit 0
 	fi
 	log "排空 $OLD 用了 $(( $(date +%s) - started ))s（剩余在途 $(conns "$OLD") 条），停它"
-	run systemctl --user stop "${UNIT_PREFIX}${OLD}"
+	run "$SYSTEMCTL" --user stop "${UNIT_PREFIX}${OLD}"
 fi
 
 [ "$DRY_RUN" = 1 ] && { printf '[dry-run] （未执行任何动作）\n'; exit 0; }

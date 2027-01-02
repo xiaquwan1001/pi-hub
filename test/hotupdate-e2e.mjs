@@ -21,6 +21,7 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fenceStub = async () => ({ ok: true, release: async () => {} });
 
 const { runHotUpdate, acquireUpdateLock, releaseUpdateLock, readHotUpdateJournal } = await import("../src/update-install.mjs");
 
@@ -78,7 +79,7 @@ function patchHealthCounter(dir, mode, fixedPort = 0) {
   if (!src.includes(needle)) throw new Error("health route needle missing");
   const guard =
     mode === "count"
-      ? `const __hc = (globalThis.__hu2HealthCount = (globalThis.__hu2HealthCount || 0) + 1); if (__hc >= 2) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`
+      ? `if (!String(process.env.PI_HUB_CONFIG_DIR ?? "").includes("probe-cfg")) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`
       : `if (String(process.env.PI_HUB_PORT ?? "") === "${fixedPort}") { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`;
   fs.writeFileSync(file, src.replace(needle, `${needle} ${guard}`));
 }
@@ -354,6 +355,7 @@ try {
         calls += 1;
         return calls === 1 ? { ok: true, generation: "g1" } : { ok: false, reasonCode: "busy", generation: "g1" };
       },
+      acquireWriteFence: fenceStub,
     },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
@@ -376,6 +378,7 @@ try {
       drainTimeoutMs: 600,
       pollMs: 80,
       canSwitch: async () => ({ ok: true, generation: "g2" }),
+      acquireWriteFence: fenceStub,
     },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
@@ -408,7 +411,7 @@ try {
 try {
   const ctx = await setupBlueGreen("candidate-start-fail", { [VERSION_B]: verBadStart, [VERSION_A]: verA });
   const res = await runHotUpdate(
-    { updateId: "u-bad-start", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, healthTimeoutMs: 1200, drainTimeoutMs: 300, pollMs: 100, canSwitch: async () => ({ ok: true }) },
+    { updateId: "u-bad-start", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, healthTimeoutMs: 1200, drainTimeoutMs: 300, pollMs: 100, canSwitch: async () => ({ ok: true }), acquireWriteFence: fenceStub },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
   check("候选起不来：失败终态（timeout/switch_failed）不报成功", res.ok === false && res.terminal === true && res.phase === "failed" && ["timeout", "switch_failed"].includes(res.errorCode), JSON.stringify(res));
@@ -425,7 +428,7 @@ try {
 try {
   const ctx = await setupBlueGreen("post-switch-rollback", { [VERSION_B]: verPostFail, [VERSION_A]: verA });
   const res = await runHotUpdate(
-    { updateId: "u-post-fail", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, healthTimeoutMs: 1500, drainTimeoutMs: 300, pollMs: 100, canSwitch: async () => ({ ok: true }) },
+    { updateId: "u-post-fail", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, healthTimeoutMs: 1500, drainTimeoutMs: 300, pollMs: 100, canSwitch: async () => ({ ok: true }), acquireWriteFence: fenceStub },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
   check("切后异常：验证已恢复 → rolled_back 终态", res.ok === false && res.phase === "rolled_back" && res.terminal === true && res.rollback?.attempted === true && res.rollback?.restoredVersion === VERSION_A, JSON.stringify(res));
@@ -450,7 +453,7 @@ try {
   check("单实例旧版已监听固定入口", oldHealth.ok);
   const oldPid = oldHub.pid;
   const res = await runHotUpdate(
-    { updateId: "u-reexec", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, fixedPort, fixedHost: "127.0.0.1", healthTimeoutMs: 10000, pollMs: 100, canSwitch: async () => ({ ok: true, generation: "r1" }) },
+    { updateId: "u-reexec", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, fixedPort, fixedHost: "127.0.0.1", healthTimeoutMs: 10000, pollMs: 100, canSwitch: async () => ({ ok: true, generation: "r1" }), acquireWriteFence: fenceStub },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
   check("单实例 reexec 成功：固定入口运行/安装版本 = B", res.ok === true && res.phase === "succeeded" && res.mode === "reexec" && res.versions.running === VERSION_B && res.versions.installed === VERSION_B, JSON.stringify(res));
@@ -475,7 +478,7 @@ try {
   const oldHub = spawnHub(ctx.env, ctx.entry, fixedPort);
   await waitHealth(fixedPort, ctx.token, (b) => b.version === VERSION_A);
   const res = await runHotUpdate(
-    { updateId: "u-reexec-fail", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, fixedPort, fixedHost: "127.0.0.1", healthTimeoutMs: 1800, pollMs: 100, canSwitch: async () => ({ ok: true }) },
+    { updateId: "u-reexec-fail", targetVersion: VERSION_B, configDir: ctx.configDir, entry: ctx.entry, env: ctx.env, fixedPort, fixedHost: "127.0.0.1", healthTimeoutMs: 1800, pollMs: 100, canSwitch: async () => ({ ok: true }), acquireWriteFence: fenceStub },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
   check("单实例切后异常：rolled_back 且恢复 A", res.ok === false && res.phase === "rolled_back" && res.terminal === true && res.rollback?.restoredVersion === VERSION_A && res.rollback?.attempted === true, JSON.stringify(res));
@@ -500,7 +503,7 @@ import { runHotUpdate } from ${JSON.stringify(new URL("../src/update-install.mjs
 const cfg = process.env.PI_HUB_CONFIG_DIR;
 const port = Number(process.env.E2E_FIXED_PORT);
 fs.writeFileSync(process.env.E2E_PIDFILE, JSON.stringify({ pid: process.pid, port, host: "127.0.0.1" }));
-const res = await runHotUpdate({ updateId: "u-self", targetVersion: ${JSON.stringify(VERSION_B)}, configDir: cfg, entry: process.env.E2E_ENTRY, env: process.env, fixedPort: port, fixedHost: "127.0.0.1", healthTimeoutMs: 10000, pollMs: 100, canSwitch: async () => ({ ok: true, generation: "s1" }) }, { entry: process.env.E2E_ENTRY, installDir: process.env.E2E_INSTALL_DIR });
+const res = await runHotUpdate({ updateId: "u-self", targetVersion: ${JSON.stringify(VERSION_B)}, configDir: cfg, entry: process.env.E2E_ENTRY, env: process.env, fixedPort: port, fixedHost: "127.0.0.1", healthTimeoutMs: 10000, pollMs: 100, canSwitch: async () => ({ ok: true, generation: "s1" }), acquireWriteFence: async () => ({ ok: true, release: async () => {} }) }, { entry: process.env.E2E_ENTRY, installDir: process.env.E2E_INSTALL_DIR });
 process.stdout.write("RESULT " + JSON.stringify(res) + "\\n");
 setTimeout(() => process.exit(0), 30000);
 `,
@@ -643,6 +646,70 @@ process.exit(0);
   check("场景 7 watchdog 未捕获异常", false, String(err?.stack ?? err));
 }
 
+// 清退所有属于本次 TMP 的 detached 子孙（核对 cmdline + /proc starttime），再删临时目录。
+function readStat(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    const f = stat.slice(close + 2).split(" ");
+    return { pgrp: Number(f[2]), starttime: f[19] ?? null };
+  } catch {
+    return null;
+  }
+}
+async function reapTmp() {
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    for (const entry of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === process.pid) continue;
+      let cmd = "";
+      try {
+        cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
+      } catch {
+        continue;
+      }
+      if (!cmd.includes(TMP)) continue;
+      const info = readStat(pid);
+      if (!info || !info.starttime) continue;
+      const again = readStat(pid);
+      if (!again || again.starttime !== info.starttime) continue;
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // ignore
+      }
+      if (info.pgrp === pid) {
+        try {
+          process.kill(-pid, signal);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    await sleep(120);
+  }
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    let alive = false;
+    for (const entry of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === process.pid) continue;
+      try {
+        if (fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(TMP)) {
+          alive = true;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!alive) break;
+    await sleep(50);
+  }
+}
+await reapTmp();
 try {
   fs.rmSync(TMP, { recursive: true, force: true });
 } catch {
