@@ -1093,7 +1093,9 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     return { ok: nextPhase === "succeeded", updateId, ...snapshot };
   };
   const defer = (phaseName, reason = "busy") => {
-    // 非终态等待/延后：journal 与返回值同一份事实。
+    // 再检查遇忙时保留已完成的阶段；切后清退不得退回安装/候选启动。
+    if (priorJournal?.phase === "switching") phaseName = "switching";
+    else if (priorJournal?.phase === "installed" && phaseName === "accepted") phaseName = "installed";
     phase = phaseName;
     terminal = false;
     errorCode = safeReason(reason, "busy");
@@ -1214,6 +1216,13 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     };
 
     const currentInstalled = packageVersionAt(installDir);
+    const retireOnly = priorJournal?.phase === "switching";
+    if (retireOnly || priorJournal?.phase === "installed") {
+      // 已完成安装的原单只能沿用那次安装；磁盘事实变化时不得覆盖备份、重新安装或翻色。
+      if (currentInstalled !== targetVersion || !versions.webAssetsVersion ||
+          webAssetsVersionAt(installDir) !== versions.webAssetsVersion) return refuseResume();
+      if (retireOnly && readActiveColour(paths.activeFile) !== internal.newColour) return refuseResume();
+    }
     versions.installed = currentInstalled;
     if (currentInstalled !== targetVersion) {
       emit("installing", { errorCode: null });
@@ -1257,7 +1266,7 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       const rb = rollbackDisk("version_mismatch");
       return (finish("failed", { errorCode: rb.ok ? "version_mismatch" : "rollback_failed" }));
     }
-    emit("installed", { errorCode: null });
+    if (!retireOnly) emit("installed", { errorCode: null });
 
     // 5) 模式/旧服务健康（在安装后判定；未知不让后续动作发生，延后保留旧服务）。
     const oldColour = readActiveColour(paths.activeFile);
@@ -1275,6 +1284,9 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     const oldFixedBase = oldColour ? frontBase : fixedBase;
     if (!oldFixedBase) return (defer("installed", "busy"));
     const oldFixed = await fetchHealth(oldFixedBase, token);
+    if (retireOnly && (oldColour !== internal.newColour || !healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok)) {
+      return defer("switching", "busy");
+    }
     if (!oldColour) {
       // 默认单实例：探活失败/status=0/旧实例归属不明时禁止替换（不能当成空闲连起两次）。
       if (!oldFixed.ok) return defer("installed", "busy");
@@ -1293,7 +1305,7 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     // 续办蓝绿切换后延后：只认原 journal 记录且能证明归属的旧色，由 runBlueGreen 持锁排空清退。
     let resumeRetire = null;
     if (oldFixed.ok && healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok) {
-      if (resuming && mode === "bluegreen" && priorJournal?.phase === "switching") {
+      if (retireOnly) {
         const active = readActiveColour(paths.activeFile);
         const prev = internal.oldColour;
         const switchedTo = internal.newColour;

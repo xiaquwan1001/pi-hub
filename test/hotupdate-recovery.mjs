@@ -28,6 +28,7 @@ const { runHotUpdate, readHotUpdateJournal, journalPath, acquireUpdateLock, rele
 
 const tracked = new Set();
 function track(child) {
+  child.ownStart = procInfo(child.pid)?.starttime;
   tracked.add(child);
   child.once("exit", () => tracked.delete(child));
   return child;
@@ -55,7 +56,7 @@ async function reapRoot(root) {
       if (!/^\d+$/.test(entry)) continue;
       const pid = Number(entry);
       if (pid === process.pid) continue;
-      if (!procCmd(pid).includes(root)) continue;
+      if (!procCmd(pid).includes(root + path.sep)) continue;
       const info = procInfo(pid);
       if (!info?.starttime) continue;
       const again = procInfo(pid);
@@ -64,13 +65,6 @@ async function reapRoot(root) {
         process.kill(pid, signal);
       } catch {
         // ignore
-      }
-      if (info.pgrp === pid) {
-        try {
-          process.kill(-pid, signal);
-        } catch {
-          // ignore
-        }
       }
     }
     await sleep(120);
@@ -92,7 +86,11 @@ async function reapRoot(root) {
   }
   for (const child of tracked) {
     try {
-      child.kill("SIGKILL");
+      // The tracked front runs from the checkout, not the temporary prefix.
+      if (child.ownStart && procInfo(child.pid)?.starttime === child.ownStart &&
+          procCmd(child.pid).split(" ")[1] === child.spawnargs[1] && procInfo(child.pid)?.starttime === child.ownStart) {
+        child.kill("SIGKILL");
+      }
     } catch {
       // ignore
     }
@@ -226,7 +224,8 @@ async function setupBlueGreen(c, { liveSessions = 0 } = {}) {
   const bgDir = path.join(c.root, "bg");
   fs.mkdirSync(bgDir, { recursive: true });
   const ports = { front: await freePort(), blue: await freePort(), green: await freePort() };
-  while (new Set([ports.front, ports.blue, ports.green]).size < 3) ports.front = await freePort();
+  while (ports.green === ports.blue) ports.green = await freePort();
+  while (ports.front === ports.blue || ports.front === ports.green) ports.front = await freePort();
   const activeFile = path.join(bgDir, "ACTIVE");
   const liveFile = path.join(c.root, "blue-live.txt");
   fs.writeFileSync(liveFile, String(liveSessions));
@@ -351,6 +350,16 @@ try {
     const backupExistsMid = exists(path.join(c.configDir, "hotupdate", "backup", "package.json"));
     check("2a 已装未切 busy：原单 installed/busy、安装 1 次、保留旧备份", mid.phase === "installed" && mid.terminal === false && mid.errorCode === "busy" && c.installRuns === 1 && backupExistsMid && fs.readFileSync(c.activeFile, "utf8").trim() === "blue", JSON.stringify({ mid, installs: c.installRuns, backupExistsMid }));
     first.cancelUpdateResume({ final: true });
+    const pkg = path.join(c.installDir, "package.json");
+    const original = fs.readFileSync(pkg);
+    fs.writeFileSync(pkg, JSON.stringify({ version: "1.0.1" }));
+    let reinstalls = 0;
+    const drift = await runHotUpdate({ updateId: acc.updateId, targetVersion: req.targetVersion, resume: true,
+      configDir: c.configDir, env: c.env, entry: c.entry, canSwitch: async () => ({ ok: true }) },
+      { runInstall: async () => { reinstalls++; return { ok: false }; } });
+    check("2a-1 已装后磁盘版本发生变化：不得重装或覆盖原备份", reinstalls === 0 && !drift.terminal && drift.phase === "installed" &&
+      exists(path.join(c.configDir, "hotupdate", "backup", "package.json")));
+    fs.writeFileSync(pkg, original);
     const next = adminFor(c, { canSwitch: async () => ({ ok: true, generation: "g2" }) });
     next.resumePendingUpdate({ immediate: true });
     const done = await waitTerminal(next, acc.updateId);
@@ -395,6 +404,13 @@ try {
     const backupMid = exists(path.join(c.configDir, "hotupdate", "backup", "package.json"));
     check("3a 切换后旧色仍有活会话：非终态 switching/busy、备份/旧色保留", first.phase === "switching" && first.terminal === false && first.errorCode === "busy" && first.drain?.deferred === true && installRuns === 1 && backupMid && fs.existsSync(`/proc/${c.oldHub.pid}`) && fs.readFileSync(c.activeFile, "utf8").trim() === "green", JSON.stringify({ first, backupMid }));
     check("3b journal 内部记录原旧色/上一运行版本供归属核对", j1?.internal?.oldColour === "blue" && j1?.internal?.newColour === "green" && j1?.internal?.previousVersion === "1.0.0", JSON.stringify(j1?.internal));
+
+    // 切换后的再检查也可能再次遇忙。必须保留 switching 与清退证明，否则下一次可能走回安装路径。
+    const resume = { ...baseOpts, resume: true };
+    const retryBusy = await runHotUpdate({ ...resume, canSwitch: async () => ({ ok: false, reasonCode: "busy" }) }, hooks);
+    check("3b-1 再次判忙不回退到 accepted", retryBusy.phase === "switching" && retryBusy.drain?.deferred === true && !retryBusy.terminal);
+    const noFence = await runHotUpdate({ ...resume, acquireWriteFence: async () => ({ ok: false }) }, hooks);
+    check("3b-2 未取得栅栏时仍保留原单清退阶段", noFence.phase === "switching" && noFence.drain?.deferred === true && !noFence.terminal);
 
     // 旧色 pidfile 不明（端口仍被占用）：不得停止未知进程
     const pidFile = path.join(c.bgDir, "blue.pid");
