@@ -412,7 +412,8 @@ export async function send() {
       clearModelChoice(selected);
       clearPromptMessageId(promptAttempt, promptKey);
       // 队列帧只带文本，先按发送会话登记；即使等回包时已切走，也能撤回并编辑附件。
-      if (data?.disposition === "queued") recordQueuedAttachments(id, { text: finalText, images, docs });
+      const queued = data?.disposition === "queued";
+      if (queued) recordQueuedAttachments(id, { text: finalText, images, docs });
       // 真的发出去才清附件（失败路径要原样还回去）：写字时那个键 + 现在这个键都清，
       // 因为 ensureSession 新建会话时键会从 `n:<cwd>` 换成新会话 id（两边都不能残留）。
       state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, sentDraftKey);
@@ -428,21 +429,12 @@ export async function send() {
       const homeDraftKey = draftKeyOf(id, null);
       if (state.draftKey !== homeDraftKey) state.draftKey = homeDraftKey;
       if (!data) return;
-      // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
-      if (data?.disposition === "queued") {
-        // queued：这句话还在服务端队列里（pi 直到真正执行才发 user_message），只在上方排队条展示；
-        // 对话区不能把「尚未发出」的它当已发送气泡留着（真正执行时服务端会发 user_message 再落气泡）。
-        if (echoItem) {
-          if (echoItem.pending !== false) removeItem(echoItem);
-          echoItem = null;
-        }
+      if (queued) {
+        // 排队未执行时只展示排队条。已先收到 user_message 的气泡不能移除。
+        if (echoItem.pending) removeItem(echoItem);
         toast(t("composer.queued"));
       }
-      // 只读会话里发送 = 自己接管（peek-mode-r1）：服务端把 owner 指针升级成 owner 并回 claimed，
-      // 本端从此是实时方（becomeLive 已有流时只收提示行，不重连）。
-      // 真冲突是 409 session_locked，走 catch。服务端对每条成功 prompt 都回 `claimed:true`，
-      // 所以「已接管」只在**本来就只读**（state.peeking，这次没连流）时弹一次；
-      // 否则正常实时会话、或桌面 attach 的会话都会每发一条都弹一次假提示。
+      // 每次成功都可能返回 claimed，只有原先只读才提示接管；409 冲突走失败路径。
       if (data?.claimed === true) {
         if (state.peeking) toast(t("composer.claimed"));
         becomeLive();
