@@ -31,7 +31,8 @@ import { isMeaningfulLiveSession } from "./sessions-index.mjs";
 import { AGENT_DIR, SESSIONS_DIR } from "./config.mjs";
 import { deploymentConfigRows, resolveMaxLive } from "./settings.mjs";
 import { deriveSessionState, aggregateSessionCounts, WORK } from "./session-state.mjs";
-import { ERROR_CODES, PHASES, acquireUpdateLock, readHotUpdateJournal, releaseUpdateLock } from "./hotupdate.mjs";
+import { ERROR_CODES, PHASES, acquireUpdateLock, hotupdatePaths, readActiveColour, readHotUpdateJournal, releaseUpdateLock } from "./hotupdate.mjs";
+import { readOpsAuth } from "./ops-auth.mjs";
 
 /** 响应发出后多久关服务（先把 202 + restartId 交给客户端，再退出）。 */
 export const RESTART_EXIT_DELAY_MS = 300;
@@ -821,6 +822,9 @@ export class AdminControl {
     acquireWriteFence = null,
     hotUpdateHooks = null,
     hotUpdateOptions = null,
+    resumeRecheckIntervalMs = null,
+    resumeRecheckMaxAttempts = null,
+    resumeRecheckMaxMs = null,
   } = {}) {
     this.configDir = configDir;
     this.registry = registry;
@@ -863,6 +867,16 @@ export class AdminControl {
     this.hotUpdateHooks = hotUpdateHooks ?? {};
     this.hotUpdateOptions = hotUpdateOptions ?? {};
     this.currentUpdateId = null;
+    /** HU-R：原单在忙态解除后的有界、可取消再检查（进程内定时器 + 生命周期入口续办）。 */
+    const envPositiveInt = (name, fallback) => {
+      const n = Number.parseInt(this.env?.[name] ?? "", 10);
+      return Number.isInteger(n) && n > 0 ? n : fallback;
+    };
+    const pickInt = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Math.floor(Number(value)) : fallback);
+    this.updateResumeIntervalMs = pickInt(resumeRecheckIntervalMs, envPositiveInt("PI_HUB_UPDATE_RESUME_INTERVAL_MS", 1500));
+    this.updateResumeMaxAttempts = pickInt(resumeRecheckMaxAttempts, envPositiveInt("PI_HUB_UPDATE_RESUME_MAX_ATTEMPTS", 1200));
+    this.updateResumeMaxMs = pickInt(resumeRecheckMaxMs, envPositiveInt("PI_HUB_UPDATE_RESUME_MAX_MS", 30 * 60 * 1000));
+    this.updateResume = { active: false, closed: false, id: null, timer: null, attempts: 0, deadline: 0, generation: 0 };
   }
 
   /** 只读（非 operator）诊断里的 doctor 缓存脱敏（复核 P2-1）：剥掉会话目录/会话文件等主机路径。 */
@@ -1457,14 +1471,15 @@ export class AdminControl {
     return null;
   }
 
-  async #runUpdateTask(id, lockHandle = null) {
+  async #runUpdateTask(id, lockHandle = null, extra = {}) {
     const record = this.#loadRecord(id);
     if (!record) {
       if (lockHandle) releaseUpdateLock(lockHandle);
       this.updateInProgress = false;
       if (this.currentUpdateId === id) this.currentUpdateId = null;
-      return;
+      return null;
     }
+    let taskResult = null;
     let runner = this.runHotUpdateImpl;
     try {
       if (!runner) {
@@ -1481,6 +1496,8 @@ export class AdminControl {
         ...(this.entry ? { entry: this.entry } : {}),
         ...(typeof this.canSwitchHook === "function" ? { canSwitch: this.canSwitchHook } : {}),
         ...(typeof this.acquireWriteFenceHook === "function" ? { acquireWriteFence: this.acquireWriteFenceHook } : {}),
+        ...(extra.resume === true ? { resume: true } : {}),
+        ...(typeof extra.isCancelled === "function" ? { isCancelled: extra.isCancelled } : {}),
         onPhase: (phase, detail) => {
           this.#applyFacts(id, { ...(detail ?? {}), phase });
         },
@@ -1491,9 +1508,9 @@ export class AdminControl {
           result.phase === "succeeded" ||
           (result.terminal === true && result.phase !== "failed" && result.phase !== "rolled_back");
         if (result.updateId && result.updateId !== id && claimsOk) {
-          this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+          taskResult = this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
         } else {
-          this.#applyFacts(id, {
+          taskResult = this.#applyFacts(id, {
             phase: result.phase,
             terminal: result.terminal,
             errorCode: result.errorCode,
@@ -1505,17 +1522,18 @@ export class AdminControl {
           });
         }
       } else {
-        this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+        taskResult = this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
       }
     } catch (err) {
       this.log("update task error", id, String(err?.message ?? err).slice(0, 120));
-      this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
+      taskResult = this.#applyFacts(id, { phase: "unconfirmed", terminal: false, errorCode: "unconfirmed" });
     } finally {
       // 锁交棒（self-reexec worker 改写 token）后这里 no-op；普通完成/失败在此释放。
       if (lockHandle) releaseUpdateLock(lockHandle);
       if (this.currentUpdateId === id) this.currentUpdateId = null;
       this.updateInProgress = false;
     }
+    return taskResult;
   }
 
   /** `POST /v1/admin/update`：门禁/核实版本/去重落盘后，后台走 runHotUpdate 唯一热更新链路。 */
@@ -1675,8 +1693,292 @@ export class AdminControl {
       this.currentUpdateId = null;
       throw new HttpError(500, "cannot persist update request", "spawn_failed");
     }
-    void this.#runUpdateTask(id, lock.handle).catch((err) => this.log("update task crashed", id, String(err?.message ?? err).slice(0, 120)));
+    void this.#runUpdateTask(id, lock.handle)
+      .then(() => {
+        this.#armResumeIfNeeded();
+      })
+      .catch((err) => this.log("update task crashed", id, String(err?.message ?? err).slice(0, 120)));
     return { ok: true, updateId: id, etaMs: updateTimeoutMs(this.env), restart: true, deduped: false };
+  }
+
+  #initiatorAuthorized(initiatorKey) {
+    if (typeof initiatorKey !== "string" || !initiatorKey) return false;
+    if (initiatorKey === "primary" || initiatorKey === "disabled") return true;
+    if (initiatorKey.startsWith("device:")) {
+      const id = initiatorKey.slice("device:".length);
+      if (!id) return false;
+      try {
+        const data = JSON.parse(fs.readFileSync(path.join(this.configDir, "devices.json"), "utf8"));
+        const list = Array.isArray(data?.devices) ? data.devices : [];
+        const device = list.find((row) => row && row.id === id);
+        return Boolean(device && device.revoked !== true);
+      } catch {
+        return false;
+      }
+    }
+    if (initiatorKey.startsWith("cookie:")) {
+      const key = initiatorKey.slice("cookie:".length);
+      if (!/^[0-9a-f]{64}$/.test(key)) return false;
+      try {
+        const rec = readOpsAuth(this.configDir).clients?.[key];
+        return Boolean(rec && !rec.revokedAt);
+      } catch {
+        return false;
+      }
+    }
+    if (initiatorKey.startsWith("proxy:")) {
+      const user = initiatorKey.slice("proxy:".length);
+      if (!user) return false;
+      const trust = String(this.env?.PI_HUB_TRUST_PROXY ?? "").trim().toLowerCase();
+      return trust === "1" || trust === "true" || trust === "on" || Boolean(String(this.env?.PI_HUB_PROXY_SECRET ?? "").trim());
+    }
+    // 未知发起者身份（无授权/撤销口径）一律不自动续办。
+    return false;
+  }
+
+  /** 只读判定原单能否安全续办；返回具体原因，任何未知/矛盾/撤销/禁用都拒绝执行。 */
+  #resumeEligibility(record) {
+    if (!record || record.fromJournal === true) return { ok: false, reason: "no_accepted_record" };
+    if (typeof record.id !== "string" || !SAFE_TASK_ID.test(record.id)) return { ok: false, reason: "invalid_id" };
+    if (typeof record.initiatorKey !== "string" || !record.initiatorKey) return { ok: false, reason: "no_initiator" };
+    if (record.restart !== true) return { ok: false, reason: "not_active_update" };
+    if (typeof record.clientRequestId !== "string" || !record.clientRequestId) return { ok: false, reason: "no_request_key" };
+    if (typeof record.targetVersion !== "string" || !SAFE_TARGET_VERSION.test(record.targetVersion)) {
+      return { ok: false, reason: "invalid_target" };
+    }
+    // 旧版（无 phase/terminal）的 ok/failed 是终态；running/未知/缺字段不得被续办。
+    if (!("phase" in record) || !("terminal" in record)) return { ok: false, reason: "legacy_unknown" };
+    if (record.terminal === true || ["succeeded", "failed", "rolled_back"].includes(record.phase)) {
+      return { ok: false, reason: "terminal" };
+    }
+    if (!["accepted", "installed", "switching"].includes(record.phase)) return { ok: false, reason: "phase_unknown" };
+    const allow = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir });
+    if (allow.value !== true) return { ok: false, reason: "disabled" };
+    if (!frozenEnabled("hotupdate", this.env)) return { ok: false, reason: "disabled" };
+    const journal = readHotUpdateJournal(this.configDir, record.id);
+    if (!journal || typeof journal !== "object" || Array.isArray(journal) || journal.updateId !== record.id) {
+      return { ok: false, reason: "no_journal" };
+    }
+    if (journal.terminal === true || ["succeeded", "failed", "rolled_back"].includes(journal.phase)) {
+      return { ok: false, reason: "terminal" };
+    }
+    if (!["accepted", "installed", "switching"].includes(journal.phase)) return { ok: false, reason: "journal_unknown" };
+    if (journal.errorCode !== "busy") return { ok: false, reason: "not_deferred" };
+    if (journal.phase !== record.phase) return { ok: false, reason: "phase_contradiction" };
+    if (journal.versions?.target && journal.versions.target !== record.targetVersion) {
+      return { ok: false, reason: "target_contradiction" };
+    }
+    if (journal.rollback?.attempted === true) return { ok: false, reason: "rollback_contradiction" };
+    if (journal.phase === "installed") {
+      if (journal.versions?.installed !== record.targetVersion) return { ok: false, reason: "install_contradiction" };
+    }
+    if (journal.phase === "switching") {
+      if (journal.mode !== "bluegreen") return { ok: false, reason: "unsupported_mode" };
+      if (
+        journal.versions?.running !== record.targetVersion ||
+        journal.versions?.installed !== record.targetVersion ||
+        typeof journal.versions?.webAssetsVersion !== "string" ||
+        !journal.versions.webAssetsVersion ||
+        journal.drain?.deferred !== true ||
+        journal.drain?.drained === true
+      ) {
+        return { ok: false, reason: "switch_contradiction" };
+      }
+      const internal = journal.internal && typeof journal.internal === "object" ? journal.internal : null;
+      const oldOk = internal && (internal.oldColour === "blue" || internal.oldColour === "green");
+      const newOk = internal && (internal.newColour === "blue" || internal.newColour === "green");
+      const prevOk = internal && typeof internal.previousVersion === "string" && internal.previousVersion.length > 0;
+      if (!oldOk || !newOk || internal.oldColour === internal.newColour || !prevOk) {
+        return { ok: false, reason: "unproven_old_colour" };
+      }
+      const paths = hotupdatePaths({ configDir: this.configDir, env: this.env });
+      const active = readActiveColour(paths.activeFile);
+      if (!active || active !== internal.newColour) return { ok: false, reason: "active_mismatch" };
+    }
+    if (!this.#initiatorAuthorized(record.initiatorKey)) return { ok: false, reason: "initiator_unauthorized" };
+    return { ok: true, reason: null };
+  }
+
+  #collectUnresolvedRecords() {
+    const records = new Map();
+    const add = (rec) => {
+      if (!rec || typeof rec !== "object" || !rec.id || typeof rec.id !== "string") return;
+      const prior = records.get(rec.id);
+      if (!prior) {
+        records.set(rec.id, rec);
+      } else if (prior.fromJournal && !rec.fromJournal) {
+        records.set(rec.id, rec);
+      } else {
+        records.set(rec.id, { ...prior, ...rec });
+      }
+    };
+    try {
+      const dir = path.join(this.configDir, "hotupdate");
+      for (const name of fs.readdirSync(dir)) {
+        if (!/^task-.*\.json$/.test(name)) continue;
+        try {
+          add(JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")));
+        } catch {
+          // ignore bad task file
+        }
+      }
+    } catch {
+      // ignore missing hotupdate dir
+    }
+    add(this.read(STATE_FILES.update));
+    const unresolved = [];
+    for (const rec of records.values()) {
+      if (isLegacyTerminalUpdate(rec)) continue;
+      if (rec.terminal === true) continue;
+      if (["succeeded", "failed", "rolled_back"].includes(rec.phase)) continue;
+      unresolved.push(rec);
+    }
+    // 多个未决单互相矛盾时不做选择，避免替用户挑目标。
+    return unresolved.length === 1 ? unresolved[0] : null;
+  }
+
+  #findResumableCandidate() {
+    const candidate = this.#collectUnresolvedRecords();
+    if (!candidate) return null;
+    const check = this.#resumeEligibility(candidate);
+    return check.ok ? candidate : null;
+  }
+
+  /** 生命周期入口可观察的未决原单：只认明确受理过（有发起者/键/目标）的结构，不执行只等待。 */
+  #findWatchablePending() {
+    const rec = this.#collectUnresolvedRecords();
+    if (!rec || rec.fromJournal === true) return null;
+    if (!("phase" in rec) || !("terminal" in rec)) return null;
+    if (!["accepted", "installed", "switching"].includes(rec.phase)) return null;
+    if (typeof rec.initiatorKey !== "string" || !rec.initiatorKey) return null;
+    if (typeof rec.clientRequestId !== "string" || !rec.clientRequestId) return null;
+    if (typeof rec.targetVersion !== "string" || !SAFE_TARGET_VERSION.test(rec.targetVersion)) return null;
+    if (rec.restart !== true) return null;
+    const allow = resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir });
+    if (allow.value !== true) return null;
+    if (!frozenEnabled("hotupdate", this.env)) return null;
+    const journal = readHotUpdateJournal(this.configDir, rec.id);
+    if (journal && typeof journal === "object" && journal.updateId === rec.id) {
+      if (journal.terminal === true || ["succeeded", "failed", "rolled_back"].includes(journal.phase)) return null;
+      const check = this.#resumeEligibility(rec);
+      if (check.ok) return rec;
+      if (check.reason === "not_deferred" || check.reason === "no_journal") return rec;
+      if (check.reason === "journal_unknown" && journal.phase === "installing") return rec;
+      return null;
+    }
+    // 尚未落 journal 的受理记录只观察等待，不执行；矛盾/撤权/禁用都不进入观察。
+    const check = this.#resumeEligibility(rec);
+    return check.ok || check.reason === "no_journal" ? rec : null;
+  }
+
+  #stopResume() {
+    if (this.updateResume.timer) clearTimeout(this.updateResume.timer);
+    this.updateResume.timer = null;
+    this.updateResume.active = false;
+    this.updateResume.id = null;
+    this.updateResume.generation += 1;
+  }
+
+  #scheduleResume(delayMs) {
+    if (this.updateResume.closed) return;
+    if (this.updateResume.timer) clearTimeout(this.updateResume.timer);
+    const gen = this.updateResume.generation;
+    const timer = setTimeout(() => {
+      this.updateResume.timer = null;
+      void this.#resumeTick(gen).catch((err) => this.log("update resume tick error", String(err?.message ?? err).slice(0, 120)));
+    }, Math.max(0, Number(delayMs) || 0));
+    timer.unref?.();
+    this.updateResume.timer = timer;
+  }
+
+  /** 有界、可取消地续办原授权延后单：同 ID/同目标/同发起者，锁内重读后才执行。 */
+  resumePendingUpdate({ immediate = false } = {}) {
+    if (this.updateResume.closed) return false;
+    if (this.updateResume.active) return true;
+    const candidate = this.#findResumableCandidate() ?? this.#findWatchablePending();
+    if (!candidate) return false;
+    this.updateResume.active = true;
+    this.updateResume.id = candidate.id;
+    this.updateResume.attempts = 0;
+    this.updateResume.deadline = Date.now() + this.updateResumeMaxMs;
+    this.updateResume.generation += 1;
+    this.#scheduleResume(immediate ? 0 : this.updateResumeIntervalMs);
+    return true;
+  }
+
+  resumeDeferredUpdate(opts = {}) {
+    return this.resumePendingUpdate(opts);
+  }
+
+  cancelUpdateResume({ final = false } = {}) {
+    this.#stopResume();
+    if (final) this.updateResume.closed = true;
+    return true;
+  }
+
+  #armResumeIfNeeded() {
+    if (this.updateResume.closed || this.updateResume.active) return false;
+    const candidate = this.#findResumableCandidate() ?? this.#findWatchablePending();
+    if (!candidate) return false;
+    return this.resumePendingUpdate();
+  }
+
+  async #resumeTick(gen) {
+    if (!this.updateResume.active || gen !== this.updateResume.generation) return;
+    if (this.updateResume.attempts >= this.updateResumeMaxAttempts || Date.now() > this.updateResume.deadline) {
+      this.#stopResume();
+      return;
+    }
+    this.updateResume.attempts += 1;
+    const targetId = this.updateResume.id;
+    const watch = this.#findWatchablePending();
+    if (!watch || watch.id !== targetId) {
+      this.#stopResume();
+      return;
+    }
+    const candidate = this.#findResumableCandidate();
+    if (!candidate || candidate.id !== targetId) {
+      // 仍在途/尚未到延后忙态（例如进程交接窗口或锁被 CLI/自动更新持有）：有界再查，不执行。
+      this.#scheduleResume(this.updateResumeIntervalMs);
+      return;
+    }
+    if (this.restartInProgress || this.updateInProgress) {
+      this.#scheduleResume(this.updateResumeIntervalMs);
+      return;
+    }
+    const lock = acquireUpdateLock(this.configDir, {
+      owner: "admin-resume",
+      updateId: targetId,
+      env: { ...this.env, PI_HUB_CONFIG_DIR: this.configDir },
+    });
+    if (!lock.ok) {
+      // CLI/自动/另一实例持锁：不抢，下一次有界再查。
+      this.#scheduleResume(this.updateResumeIntervalMs);
+      return;
+    }
+    // 锁内重读：防止拿锁前状态已被别的进程/请求推进或撤销。
+    const fresh = this.#loadRecord(targetId);
+    const check = fresh ? this.#resumeEligibility(fresh) : { ok: false, reason: "missing" };
+    if (!check.ok) {
+      releaseUpdateLock(lock.handle);
+      this.#stopResume();
+      return;
+    }
+    this.updateInProgress = true;
+    this.currentUpdateId = targetId;
+    const isCancelled = () => gen !== this.updateResume.generation || !this.updateResume.active;
+    try {
+      await this.#runUpdateTask(targetId, lock.handle, { resume: true, isCancelled });
+    } catch (err) {
+      this.log("update resume error", targetId, String(err?.message ?? err).slice(0, 120));
+    }
+    if (gen !== this.updateResume.generation || !this.updateResume.active) return;
+    const after = this.#findResumableCandidate();
+    if (after && after.id === targetId) {
+      this.#scheduleResume(this.updateResumeIntervalMs);
+    } else {
+      this.#stopResume();
+    }
   }
 
   updateState(id, { principalKey = null } = {}) {

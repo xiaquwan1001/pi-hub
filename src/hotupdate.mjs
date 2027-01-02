@@ -424,9 +424,28 @@ function sanitizeFacts(facts) {
   return out;
 }
 
-function writeJournal(configDir, updateId, facts) {
+/** 只给续办使用的内部事实（旧色归属/上一运行版本）；不进入客户端返回值/脱敏字段。 */
+function sanitizeInternal(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  if (value.oldColour === "blue" || value.oldColour === "green") out.oldColour = value.oldColour;
+  if (value.newColour === "blue" || value.newColour === "green") out.newColour = value.newColour;
+  if (typeof value.previousVersion === "string" && /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value.previousVersion)) {
+    out.previousVersion = value.previousVersion;
+  }
+  if (typeof value.switchedAt === "string" && Number.isFinite(Date.parse(value.switchedAt))) out.switchedAt = value.switchedAt;
+  return out;
+}
+
+function writeJournal(configDir, updateId, facts, internal = null) {
   try {
-    const body = { updateId: SAFE_ID.test(String(updateId ?? "")) ? String(updateId) : null, ...sanitizeFacts(facts), at: new Date().toISOString() };
+    const extra = internal && typeof internal === "object" ? sanitizeInternal(internal) : {};
+    const body = {
+      updateId: SAFE_ID.test(String(updateId ?? "")) ? String(updateId) : null,
+      ...sanitizeFacts(facts),
+      ...(Object.keys(extra).length ? { internal: extra } : {}),
+      at: new Date().toISOString(),
+    };
     atomicWrite(journalPath(configDir, updateId), `${JSON.stringify(body, null, 2)}\n`);
   } catch {
     // journal 写失败不毁业务，但调用方仍拿到内存结果
@@ -572,7 +591,7 @@ function oldHealthMatches(health, expectedVersion) {
   return typeof b.version === "string" && b.version.length > 0;
 }
 
-async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs = 200 } = {}) {
+async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs = 200, isCancelled = null } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last = { ok: false, status: 0, body: null };
   let lastReason = "timeout";
@@ -586,6 +605,7 @@ async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs 
     } else if (last.status && last.status !== 0) {
       lastReason = "switch_failed";
     }
+    if (typeof isCancelled === "function" && isCancelled()) return { ok: false, health: last, reasonCode: "busy" };
     if (Date.now() >= deadline) return { ok: false, health: last, reasonCode: lastReason };
     await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
   }
@@ -956,9 +976,75 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   let phase = "accepted";
   let terminal = false;
   let errorCode = null;
+  const resuming = options.resume === true;
+  const priorJournal = resuming ? readHotUpdateJournal(configDir, updateId) : null;
+  const internal = sanitizeInternal(priorJournal?.internal);
+  const refuseResume = () => {
+    const prior = sanitizeFacts(priorJournal ?? {});
+    return {
+      ok: false,
+      updateId,
+      phase: prior.phase ?? "unconfirmed",
+      terminal: false,
+      errorCode: "unconfirmed",
+      mode: prior.mode ?? null,
+      versions: prior.versions ?? { target: targetVersion, installed: null, running: null, webAssetsVersion: null },
+      rollback: prior.rollback ?? { attempted: false, restoredVersion: null, reasonCode: null },
+      drain: prior.drain ?? { drained: false, deferred: false },
+      restartId: prior.restartId ?? null,
+    };
+  };
+  if (resuming) {
+    const priorPhaseOk = priorJournal && priorJournal.updateId === updateId && PHASES.includes(priorJournal.phase);
+    const terminalBad = priorJournal?.terminal === true || ["succeeded", "failed", "rolled_back"].includes(priorJournal?.phase);
+    const targetBad = !targetVersion || (priorJournal?.versions?.target && priorJournal.versions.target !== targetVersion);
+    const errorBad = Boolean(priorJournal?.errorCode && priorJournal.errorCode !== "busy");
+    const modeUnsupported = priorJournal?.mode === "reexec" && priorJournal?.phase === "switching";
+    const rollbackBad = priorJournal?.rollback?.attempted === true;
+    const installedBad =
+      priorJournal?.phase === "installed" &&
+      priorJournal?.versions?.installed &&
+      priorJournal.versions.installed !== targetVersion;
+    const switchInternal = sanitizeInternal(priorJournal?.internal);
+    const switchBad =
+      priorJournal?.phase === "switching" &&
+      (priorJournal?.mode !== "bluegreen" ||
+        (priorJournal?.versions?.running && priorJournal.versions.running !== targetVersion) ||
+        (priorJournal?.versions?.installed && priorJournal.versions.installed !== targetVersion) ||
+        priorJournal?.drain?.deferred !== true ||
+        priorJournal?.drain?.drained === true ||
+        !switchInternal.oldColour ||
+        !switchInternal.newColour ||
+        switchInternal.oldColour === switchInternal.newColour ||
+        !switchInternal.previousVersion);
+    if (
+      !priorPhaseOk ||
+      terminalBad ||
+      targetBad ||
+      errorBad ||
+      modeUnsupported ||
+      rollbackBad ||
+      installedBad ||
+      switchBad ||
+      !["accepted", "installed", "switching"].includes(priorJournal.phase) ||
+      priorJournal.errorCode !== "busy"
+    ) {
+      return refuseResume();
+    }
+    const priorFacts = sanitizeFacts(priorJournal);
+    Object.assign(versions, priorFacts.versions ?? {});
+    versions.target = targetVersion;
+    Object.assign(rollback, priorFacts.rollback ?? {});
+    Object.assign(drain, priorFacts.drain ?? {});
+    mode = priorFacts.mode ?? null;
+    restartId = priorFacts.restartId ?? null;
+    phase = priorFacts.phase ?? "accepted";
+    terminal = false;
+    errorCode = "busy";
+  }
 
   const facts = () => ({ phase, terminal, errorCode, mode, versions, rollback, drain, restartId });
-  const writeFacts = () => writeJournal(configDir, updateId, facts());
+  const writeFacts = () => writeJournal(configDir, updateId, facts(), internal);
   const emit = (nextPhase, extra = {}) => {
     phase = nextPhase;
     if ("errorCode" in extra) errorCode = extra.errorCode ?? null;
@@ -1053,7 +1139,7 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     }
   };
 
-  emit("accepted", {});
+  if (!resuming) emit("accepted", {});
   let outcome = null;
   const runPipeline = async () => {
     if (!frozenEnabled("hotupdate", env)) return finish("failed", { errorCode: "disabled" });
@@ -1204,16 +1290,34 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     }
 
     // 已在运行目标版本（含 web 构建证）⇒ 幂等成功，不重复起色/翻转。
+    // 续办蓝绿切换后延后：只认原 journal 记录且能证明归属的旧色，由 runBlueGreen 持锁排空清退。
+    let resumeRetire = null;
     if (oldFixed.ok && healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok) {
-      // 前门已经是目标版不代表上一轮清退已完成。只查备用色，不凭同版本认领/停掉它。
-      if (oldColour && await standbyOccupied({ paths, hooks, serviceMode, runner }, oldColour === "blue" ? "green" : "blue")) {
-        drain.deferred = true;
-        return defer("switching", "busy");
+      if (resuming && mode === "bluegreen" && priorJournal?.phase === "switching") {
+        const active = readActiveColour(paths.activeFile);
+        const prev = internal.oldColour;
+        const switchedTo = internal.newColour;
+        const prevOk = (prev === "blue" || prev === "green") && prev !== active;
+        const proofOk =
+          Boolean(active) &&
+          switchedTo === active &&
+          prevOk &&
+          typeof internal.previousVersion === "string" &&
+          internal.previousVersion.length > 0;
+        if (!proofOk) return defer("switching", "busy");
+        resumeRetire = { oldColour: prev, previousVersion: internal.previousVersion };
       }
-      versions.running = oldFixed.body?.version ?? targetVersion;
-      versions.installed = oldFixed.body?.installedVersion ?? targetVersion;
-      versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets;
-      return (finish("succeeded", { errorCode: null, mode, drain: { drained: true, deferred: false } }));
+      if (!resumeRetire) {
+        // 前门已经是目标版不代表上一轮清退已完成。只查备用色，不凭同版本认领/停掉它。
+        if (oldColour && await standbyOccupied({ paths, hooks, serviceMode, runner }, oldColour === "blue" ? "green" : "blue")) {
+          drain.deferred = true;
+          return defer("switching", "busy");
+        }
+        versions.running = oldFixed.body?.version ?? targetVersion;
+        versions.installed = oldFixed.body?.installedVersion ?? targetVersion;
+        versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets;
+        return (finish("succeeded", { errorCode: null, mode, drain: { drained: true, deferred: false } }));
+      }
     }
 
     // 不支持的具名外网卡绑定：可靠延后，不降级成仅 127.0.0.1。
@@ -1265,6 +1369,9 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       oldColour,
       oldFixed,
       oldRunningVersion: versions.running,
+      resumeRetire,
+      internal,
+      writeFacts,
       getGeneration: () => generation,
       setGeneration: (g) => {
         generation = g;
@@ -1414,6 +1521,7 @@ async function drainOldColour(ctx, oldPort, oldBase) {
       drained = true;
       break;
     }
+    if (typeof options.isCancelled === "function" && options.isCancelled()) break;
     if (Date.now() >= deadline) break;
     await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
   }
@@ -1440,7 +1548,9 @@ async function standbyOccupied({ paths, hooks, serviceMode, runner }, colour) {
   return state.code !== 3 || String(state.stdout).trim() !== "inactive";
 }
 
-async function retireDrainedColour({ paths, oldColour: colour, serviceMode, runner, entry }) {
+async function retireDrainedColour(ctx, colourOverride = null) {
+  const { paths, oldColour, serviceMode, runner, entry } = ctx;
+  const colour = colourOverride ?? oldColour;
   const port = colourPort(paths, colour);
   const info = readColourPid(paths, colour);
   if (serviceMode === "systemd") {
@@ -1451,6 +1561,113 @@ async function retireDrainedColour({ paths, oldColour: colour, serviceMode, runn
   }
   const stopped = await stopColour({ paths, colour, serviceMode, runner, entry, processInfo: info });
   return stopped.ok && stopped.stopped;
+}
+
+/**
+ * 续办「已切到目标色、但旧色未排空/未清退」的原单：
+ * - 只认原 journal 内部记录的旧色 + 上一运行版本；ACTIVE 必须已是目标色；
+ * - 旧色归属不明/探活未知/连接数未知/仍活会话/当前进程就是旧色 ⇒ 不停止、不报成功，延后保留备份；
+ * - 只有证明属于原单且已排空，才持更新锁/切换锁/写入栅栏清退旧色并收原单。
+ */
+async function runResumeRetire(ctx, claim) {
+  const {
+    paths,
+    serviceMode,
+    runner,
+    entry,
+    token,
+    versions,
+    drain,
+    finish,
+    defer,
+    backupDir,
+    hooks,
+    options,
+  } = ctx;
+  const oldColour = claim.oldColour;
+  const previousVersion = claim.previousVersion;
+  const activeColour = readActiveColour(paths.activeFile);
+  const oldPort = colourPort(paths, oldColour);
+  const oldBase = loopbackBase("127.0.0.1", oldPort);
+  const frontBase = loopbackBase("127.0.0.1", paths.ports.front);
+  if (!oldBase || !frontBase || !activeColour || activeColour === oldColour) return defer("switching", "busy");
+  if (typeof previousVersion !== "string" || !previousVersion) return defer("switching", "busy");
+
+  const frontCheck = await waitForHealth(
+    frontBase,
+    token,
+    (h) => healthMatches(h, { targetVersion: ctx.targetVersion, expectedWebAssets: ctx.expectedWebAssets }),
+    { timeoutMs: Math.min(ctx.healthTimeoutMs, 2000), pollMs: ctx.pollMs, isCancelled: options.isCancelled },
+  );
+  if (!frontCheck.ok) return defer("switching", "busy");
+
+  const snap = procPortSnapshot(oldPort, { readFile: hooks?.procNetReader });
+  if (!snap.known) return defer("switching", "busy");
+  const pidInfo = readColourPid(paths, oldColour);
+  let oldAlive = false;
+  if (serviceMode === "systemd") {
+    if (typeof runner !== "function") return defer("switching", "busy");
+    const state = await runSystemctl(runner, ["is-active", `pi-hub@${oldColour}`]);
+    const text = String(state.stdout ?? "").trim();
+    if (state.ok && text === "active") oldAlive = true;
+    else if (!(state.code === 3 && text === "inactive")) return defer("switching", "busy");
+  } else if (pidInfo) {
+    if (pidInfo.pid === process.pid) return defer("switching", "busy");
+    const verified = spyVerifyPid(pidInfo.pid, { starttime: pidInfo.starttime ?? null, entry, port: oldPort });
+    if (verified) oldAlive = true;
+    else if (pidAlive(pidInfo.pid) || snap.listening || snap.established) return defer("switching", "busy");
+  } else if (snap.listening || snap.established) {
+    // 旧色端口有人但没有可核实归属的 pidfile：只延后，不猜 pid、不发信号。
+    return defer("switching", "busy");
+  }
+
+  if (oldAlive) {
+    const oldHealth = await fetchHealth(oldBase, token);
+    if (!oldHealth.ok) return defer("switching", "busy");
+    if (oldHealth.body?.version !== previousVersion) return defer("switching", "busy");
+    const drainRes = await drainOldColour(ctx, oldPort, oldBase);
+    if (!drainRes.drained) {
+      drain.deferred = true;
+      return defer("switching", "busy");
+    }
+    if (!(await retireDrainedColour(ctx, oldColour))) {
+      drain.deferred = true;
+      return defer("switching", "busy");
+    }
+  } else {
+    let countOk = false;
+    try {
+      const raw =
+        typeof hooks.countConnections === "function"
+          ? hooks.countConnections(oldPort)
+          : procConnections(oldPort, { readFile: hooks?.procNetReader });
+      if (Number.isInteger(raw) && raw === 0) countOk = true;
+    } catch {
+      countOk = false;
+    }
+    if (!countOk) return defer("switching", "busy");
+    const can = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
+    if (!can.ok) return defer("switching", can.reasonCode ?? "busy");
+    ctx.setGeneration(can.generation ?? null);
+  }
+
+  const still = await waitForHealth(
+    frontBase,
+    token,
+    (h) => healthMatches(h, { targetVersion: ctx.targetVersion, expectedWebAssets: ctx.expectedWebAssets }),
+    { timeoutMs: ctx.healthTimeoutMs, pollMs: ctx.pollMs, isCancelled: options.isCancelled },
+  );
+  if (!still.ok) {
+    drain.deferred = true;
+    return defer("switching", "busy");
+  }
+  versions.running = still.health.body?.version ?? versions.running;
+  versions.installed = still.health.body?.installedVersion ?? versions.installed;
+  versions.webAssetsVersion = still.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
+  drain.drained = true;
+  drain.deferred = false;
+  ctx.setPostFenceSuccessCleanup(() => fs.rmSync(backupDir, { recursive: true, force: true }));
+  return finish("succeeded", { errorCode: null, mode: "bluegreen" });
 }
 
 async function runBlueGreen(ctx) {
@@ -1493,6 +1710,8 @@ async function runBlueGreen(ctx) {
   // A) 写入栅栏（HU-1 契约）先拿到；缺栅栏/拒绝一律延后旧服务，不动备用色。
   const fence = await acquireFence();
   if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
+
+  if (ctx.resumeRetire) return await runResumeRetire(ctx, ctx.resumeRetire);
 
   // B) 验证备用色确实可用且未被占用；已有未排空/未知归属的备用色一律不碰（不发任何单元/进程操作）。
   if (await standbyOccupied(ctx, newColour)) return defer("installed", "busy");
@@ -1577,6 +1796,14 @@ async function runBlueGreen(ctx) {
 
   // E) 同步翻 ACTIVE（判忙后到写文件之间无 await）；旧色保持不动。
   writeActive(paths.activeFile, newColour);
+  // 记录可供原单续办证明归属的旧色/上一运行版本；只存 journal 内部，不进客户端字段。
+  Object.assign(ctx.internal, {
+    oldColour,
+    newColour,
+    previousVersion: typeof oldRunningVersion === "string" && oldRunningVersion ? oldRunningVersion : undefined,
+    switchedAt: new Date().toISOString(),
+  });
+  ctx.writeFacts();
 
   // F) 原入口仍要复查：经固定前门的新连接确实到达目标版本 + Web 构建证。
   const switched = await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), {
