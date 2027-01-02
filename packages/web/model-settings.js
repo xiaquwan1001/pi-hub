@@ -59,10 +59,29 @@ export function settingsItemRegistry() {
   return SETTINGS_ITEM_TABLE.map((item) => ({ ...item }));
 }
 
-/** 缓存保留天数归一：0/7/30 合法，其余回退 7（对齐安卓默认 7 天）。 */
+const HISTORY_CACHE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 缓存开关归一：只有明确 "0" 是关，其余（缺省/坏值）都按开。 */
+export function normalizeCacheEnabled(value) {
+  return String(value) === "0" ? "0" : "1";
+}
+
+/** 缓存保留天数归一：0/7/30 合法，其余（含缺省 null/undefined/空串）回退 7（对齐安卓默认 7 天）。 */
 export function normalizeRetentionDays(value) {
-  const n = Number(value);
+  const text = value === null || value === undefined ? "" : String(value).trim();
+  const n = text ? Number(text) : NaN;
   return n === 0 || n === 7 || n === 30 ? n : 7;
+}
+
+/**
+ * 历史缓存策略单一出口：设置面存的字符串 → 读写路径用的 enabled/ttl。
+ * 关闭或保留期 0（界面「不保留」）⇒ enabled=false（不读不写、立即清空）；
+ * 0 天不得落成底层 ttl=0（那是 historyCacheExpired 的「不自动清理」语义）。
+ */
+export function historyCachePolicy(enabledValue, retentionDaysValue) {
+  const days = normalizeRetentionDays(retentionDaysValue);
+  const enabled = normalizeCacheEnabled(enabledValue) === "1" && days > 0;
+  return { enabled, days, ttlMs: days * HISTORY_CACHE_DAY_MS };
 }
 
 /** 未读定期清理天数归一：0/1/7/30 合法，其余回退 0（不自动清理）。 */
@@ -136,7 +155,7 @@ export function settingsChoiceRows() {
     {
       id: "cacheEnabled", labelKey: "settings.cacheEnabled", storeKey: SETTINGS_STORE_KEYS.cacheEnabled,
       choices: ["1", "0"], labelKeys: { 1: "settings.cacheOn", 0: "settings.cacheOff" },
-      normalize: (value) => (String(value) === "0" ? "0" : "1"),
+      normalize: normalizeCacheEnabled,
     },
     {
       id: "cacheRetentionDays", labelKey: "settings.cacheRetentionDays", storeKey: SETTINGS_STORE_KEYS.cacheRetentionDays,
