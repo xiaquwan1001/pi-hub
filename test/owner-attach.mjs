@@ -310,6 +310,201 @@ test("Registry.open：指针是本进程 ⇒ spawn（hub 自己起的子进程�
   assert.equal(selfOpened.spawned.length, 1);
 });
 
+// ---------------------------------------------------------------- 2b) owner 判据不可用 vs 确认无主人 / CLI 兜底
+// 合成回归（cb725df 上必红）：core 与 CLI 均不可用时，桌面写者存在但无法判定；不得把
+// 「不可判定」自动当作可接管（spawn=0/无写入/无假成功/有修复入口），且无插件新建会话仍可写。
+await awaitTest("owner 判据不可用（core+CLI 均缺）⇒ 已有会话 409 session_locked + 修复入口，spawn=0/无写入；新建会话仍可写", async () => {
+  const root = path.join(TMP, "no-oracle");
+  fs.cpSync(path.join(ROOT, "src"), path.join(root, "src"), { recursive: true });
+  const emptyBin = path.join(root, "empty-bin");
+  const home = path.join(root, "home");
+  for (const d of [emptyBin, home, path.join(root, "config"), path.join(root, "sessions"), path.join(root, "uploads"), path.join(root, "mailbox")]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  const ownedFile = sessionFileFixture([
+    { type: "session", id: "s-no-oracle-owned", cwd: TMP, timestamp: nowIso() },
+    { type: "message", id: "u1", parentId: null, timestamp: nowIso(), message: { role: "user", content: [{ type: "text", text: "桌面在写" }] } },
+  ]);
+  writePointer(ownedFile);
+  const plainFile = sessionFileFixture([{ type: "session", id: "s-no-oracle-plain", cwd: TMP, timestamp: nowIso() }]);
+  dropPointer(plainFile);
+  const runner = path.join(root, "runner.mjs");
+  fs.writeFileSync(
+    runner,
+    `import fs from "node:fs";
+import assert from "node:assert/strict";
+import { readOwner, livePlan } from "./src/session-owner.mjs";
+import { ownerConflict } from "./src/pi-session.mjs";
+import { Registry } from "./src/registry.mjs";
+const [ownedFile, plainFile, cwd] = process.argv.slice(2);
+const before = fs.readFileSync(ownedFile, "utf8");
+for (const file of [ownedFile, plainFile]) {
+  const st = readOwner(file);
+  assert.equal(st.ownerUnavailable, true, "no core+cli must mark ownerUnavailable: " + st.reason);
+  assert.equal(st.alive, false);
+  assert.match(st.reason, /^no-core\\(/);
+  const plan = livePlan(st);
+  assert.equal(plan.ownerUnavailable, true);
+  assert.equal(plan.kind, "spawn");
+}
+let conflictErr = null;
+try { ownerConflict(ownedFile); } catch (err) { conflictErr = err; }
+assert.equal(conflictErr?.statusCode, 409, "ownerConflict must refuse unavailable probe");
+assert.equal(conflictErr?.code, "session_locked");
+assert.match(conflictErr.message, /pi-hub status --doctor/);
+assert.ok(!/已关闭|已停止|已停|no-pointer/.test(conflictErr.message), "不得宣称已停或确认无主人");
+assert.equal(ownerConflict(ownedFile, { childPid: process.pid }), null, "hub 自己已有子进程的会话可续写");
+assert.equal(fs.readFileSync(ownedFile, "utf8"), before, "判据不可用不得写会话文件");
+const spawned = [];
+const registry = new Registry({
+  log: () => {},
+  createSession: (opts) => {
+    spawned.push(opts.id);
+    return {
+      id: opts.id, cwd: opts.cwd, sessionFile: opts.sessionFile ?? null, closed: false,
+      state: { status: "idle", isStreaming: false, isCompacting: false },
+      async start() { return this; }, stop() {}, snapshot() { return { id: this.id, status: "idle" }; },
+    };
+  },
+});
+for (const file of [ownedFile, plainFile]) {
+  spawned.length = 0;
+  let err = null;
+  try { await registry.open({ id: "existing-" + Math.random(), cwd, sessionFile: file }); } catch (e) { err = e; }
+  assert.equal(err?.status ?? err?.statusCode, 409, "existing session must be blocked when probe unavailable");
+  assert.equal(err?.code, "session_locked");
+  assert.match(err.message, /pi-hub status --doctor/);
+  assert.equal(spawned.length, 0, "spawn must stay 0");
+}
+assert.equal(fs.readFileSync(ownedFile, "utf8"), before, "no message write after blocked open");
+const created = await registry.open({ id: "brand-new", cwd, sessionFile: null });
+assert.equal(created.id, "brand-new");
+assert.deepEqual(spawned, ["brand-new"], "无插件新建会话仍可写（sessionFile=null）");
+console.log("NO_ORACLE_OK");
+`,
+  );
+  const run = spawnSync(process.execPath, [runner, ownedFile, plainFile, TMP], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      PATH: emptyBin,
+      PI_HUB_AGENT_DIR: AGENT_DIR,
+      PI_CODING_AGENT_DIR: AGENT_DIR,
+      PI_HUB_CONFIG_DIR: path.join(root, "config"),
+      PI_CODING_AGENT_SESSION_DIR: path.join(root, "sessions"),
+      PI_HUB_UPLOAD_DIR: path.join(root, "uploads"),
+      PI_MAILBOX_DIR: path.join(root, "mailbox"),
+      PI_HUB_WEB: "off",
+    },
+  });
+  assert.equal(run.status, 0, `no-oracle child exit=${run.status}\nstdout=${run.stdout}\nstderr=${run.stderr}`);
+  assert.match(run.stdout, /NO_ORACLE_OK/);
+});
+
+await awaitTest("有效 CLI 兜底（core 缺失）⇒ 活 owner attach、无指针/死指针仍 spawn，不被锁死", async () => {
+  const root = path.join(TMP, "cli-only");
+  fs.cpSync(path.join(ROOT, "src"), path.join(root, "src"), { recursive: true });
+  const cliBin = path.join(root, "bin");
+  const home = path.join(root, "home");
+  for (const d of [cliBin, home, path.join(root, "config"), path.join(root, "sessions"), path.join(root, "uploads"), path.join(root, "mailbox")]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  const cliPath = path.join(ROOT, "node_modules", "pi-session-integrity", "bin", "pi-session-integrity.mjs");
+  const wrapper = path.join(cliBin, "pi-session-integrity");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(cliPath)} "$@"\n`, { mode: 0o755 });
+  const ownedFile = sessionFileFixture([{ type: "session", id: "s-cli-owned", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(ownedFile);
+  const plainFile = sessionFileFixture([{ type: "session", id: "s-cli-plain", cwd: TMP, timestamp: nowIso() }]);
+  dropPointer(plainFile);
+  const deadFile = sessionFileFixture([{ type: "session", id: "s-cli-dead", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(deadFile, { pid: 999_999, startTime: "1" });
+  const viewerFile = sessionFileFixture([{ type: "session", id: "s-cli-viewer", cwd: TMP, timestamp: nowIso() }]);
+  writePointer(viewerFile, { mode: "viewer" });
+  const runner = path.join(root, "runner.mjs");
+  fs.writeFileSync(
+    runner,
+    `import assert from "node:assert/strict";
+import { readOwner, livePlan } from "./src/session-owner.mjs";
+import { ownerConflict } from "./src/pi-session.mjs";
+import { Registry } from "./src/registry.mjs";
+const [ownedFile, plainFile, deadFile, viewerFile, cwd] = process.argv.slice(2);
+// 确认真的走在 CLI 兜底（不是 core）
+const owned = readOwner(ownedFile);
+assert.equal(owned.alive, true, owned.reason);
+assert.equal(owned.reason, "cli");
+assert.equal(owned.ownerUnavailable, false);
+assert.equal(livePlan(owned).kind, "attach");
+assert.equal(ownerConflict(ownedFile)?.owner?.pid !== undefined, true, "CLI alive owner must still conflict");
+const plain = readOwner(plainFile);
+assert.equal(plain.alive, false);
+assert.equal(plain.ownerUnavailable, false);
+assert.equal(plain.reason, "no-pointer");
+assert.equal(livePlan(plain).kind, "spawn");
+assert.equal(ownerConflict(plainFile), null, "CLI 确认无指针仍可接管 spawn");
+const dead = readOwner(deadFile);
+assert.equal(dead.alive, false);
+assert.equal(dead.reason, "cli-stale");
+assert.equal(dead.ownerUnavailable, false);
+assert.equal(livePlan(dead).kind, "spawn");
+const viewer = readOwner(viewerFile);
+assert.equal(viewer.alive, true);
+assert.equal(viewer.mode, "viewer");
+assert.equal(livePlan(viewer).kind, "viewer");
+assert.equal(ownerConflict(viewerFile), null, "viewer 写路径仍允许 auto-upgrade");
+const spawned = [];
+const registry = new Registry({
+  log: () => {},
+  createSession: (opts) => {
+    spawned.push(opts.id);
+    return {
+      id: opts.id, cwd: opts.cwd, sessionFile: opts.sessionFile ?? null, closed: false,
+      state: { status: "idle", isStreaming: false, isCompacting: false },
+      async start() { return this; }, stop() {}, snapshot() { return { id: this.id, status: "idle" }; },
+    };
+  },
+});
+for (const id of ["plain", "dead"]) {
+  spawned.length = 0;
+  const file = id === "plain" ? plainFile : deadFile;
+  const s = await registry.open({ id, cwd, sessionFile: file });
+  assert.equal(s.mode, undefined, id + " should spawn");
+  assert.deepEqual(spawned, [id]);
+  s.stop("test-done");
+  registry.live.delete(id);
+}
+spawned.length = 0;
+const attached = await registry.open({ id: "owned", cwd, sessionFile: ownedFile });
+assert.equal(attached.mode, "attached", "CLI 活 owner 仍 attach 不 spawn");
+assert.equal(spawned.length, 0);
+attached.stop("test-done");
+registry.live.delete("owned");
+console.log("CLI_ONLY_OK");
+`,
+  );
+  const run = spawnSync(process.execPath, [runner, ownedFile, plainFile, deadFile, viewerFile, TMP], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      PATH: `${cliBin}:/usr/bin:/bin`,
+      PI_HUB_AGENT_DIR: AGENT_DIR,
+      PI_CODING_AGENT_DIR: AGENT_DIR,
+      PI_HUB_CONFIG_DIR: path.join(root, "config"),
+      PI_CODING_AGENT_SESSION_DIR: path.join(root, "sessions"),
+      PI_HUB_UPLOAD_DIR: path.join(root, "uploads"),
+      PI_MAILBOX_DIR: path.join(root, "mailbox"),
+      PI_HUB_WEB: "off",
+    },
+  });
+  assert.equal(run.status, 0, `cli-only child exit=${run.status}\nstdout=${run.stdout}\nstderr=${run.stderr}`);
+  assert.match(run.stdout, /CLI_ONLY_OK/);
+});
+
 // ---------------------------------------------------------------- 3) 只读投影
 const projectionFile = sessionFileFixture([
   { type: "session", id: "s-proj", cwd: TMP, timestamp: nowIso() },

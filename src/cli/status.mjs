@@ -12,6 +12,7 @@ import { readTemplate, renderUnit, serviceNameOf, unitDir } from "../systemd-ins
 import { deploymentConfigRows, describeConfigSource, formatConfigValue, resolveMaxLive } from "../settings.mjs";
 import { PairingStore } from "../pairing.mjs";
 import { CORE_STATUS, MAILBOX_STATUS, hasMailboxContract } from "../plugin-boundary/contracts.mjs";
+import { ownerCliAvailable } from "../session-owner.mjs";
 import { probePiVersion } from "../pi-version.mjs";
 import { listModels } from "../rpc-once.mjs";
 import { listSessions } from "../sessions-index.mjs";
@@ -141,8 +142,18 @@ async function doctor(ctx) {
   if (pi.ok) console.log(`pi version: ${pi.version}`);
   console.log(`write guard: owner pointer`);
   console.log(`session-integrity core: ${CORE_STATUS}`);
+  const ownerCli = CORE_STATUS === "ok" ? false : ownerCliAvailable();
+  console.log(`owner oracle: ${CORE_STATUS === "ok" ? "core" : ownerCli ? "cli" : "unavailable"}`);
   if (CORE_STATUS !== "ok") {
-    console.log("WARN 读不到 `pi-session-integrity/core`：写保护退化为 fail-open（无指针 ⇒ 接管 spawn，与桌面可能双写）");
+    if (ownerCli) {
+      console.log(
+        "WARN 未解析到 `pi-session-integrity/core`（" + CORE_STATUS + "）：已有会话 owner 判定改用 PATH 中的 pi-session-integrity CLI 兜底，外部活跃列表等投影会降级；写保护仍按 CLI 判定（不是 fail-open）。修复：确保 Pi 个人目录中的 pi-session-integrity 插件版本与 core 契约匹配（或保持 CLI 在 PATH），然后运行 pi-hub status --doctor 复核。",
+      );
+    } else {
+      console.log(
+        "WARN 读不到 `pi-session-integrity/core`（" + CORE_STATUS + "），PATH 中也没有可用的 pi-session-integrity CLI：无法判定已有会话的 owner，hub 会拒绝自动接管已有会话（409 session_locked，历史仍可只读查看）以免启动第二个写者。修复：检查并安装/升级 Pi 个人目录中的 pi-session-integrity 插件（或让 pi-session-integrity CLI 在 PATH 可用），再运行 pi-hub status --doctor 复核。",
+      );
+    }
   }
   console.log(`mailbox contract: ${MAILBOX_STATUS}`);
   if (!hasMailboxContract()) {

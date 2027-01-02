@@ -7,7 +7,7 @@ import { sessionNameAt } from "./session-names.mjs";
 import { extensionPlan, isSessionExtensions, piArgs } from "./pi-args.mjs";
 import { BACKGROUND_LEASE_MS, backgroundSignal, liveSessionEnv, openApprovalChannel } from "./plugin-boundary/index.mjs";
 import { killChildTree, piSpawnSpec, processGroupSpawnOptions } from "./pi-spawn.mjs";
-import { readOwner, livePlan } from "./session-owner.mjs";
+import { readOwner, livePlan, ownerUnavailableMessage } from "./session-owner.mjs";
 import { PREVIEW_MAX, activeHistoryMessages, countersFromMessages, findUserMessageEntryId, projectMessageBlocks, readFilePreview, readHistory, readSessionRecords } from "./sessions-index.mjs";
 import { mintSessionToken, rekeySessionToken, revokeSessionToken } from "./session-token.mjs";
 import { CONNECTION } from "./protocol.mjs";
@@ -116,12 +116,21 @@ export const USER_ENTRY_ID_RETRY_MS = 20;
  * mode 语义只有一份：`livePlan()`（与 `registry.open` 的 attach/viewer 判定同一个口）——
  * 两处各写一套是本文件与 `registry.mjs` 之间的漂移点，改动必须落在 `session-owner.mjs`。
  * @param {string|null} sessionFile
- * @param {{childPid?:number|null}} [opts]
+ * @param {{childPid?:number|null, sessionId?:string|null}} [opts]
  * @returns {{owner:object, reason:string}|null}
+ * @throws 409 session_locked：已有会话且 owner 判据不可用（core+CLI 都不可用）；活 owner 仍返回冲突对象
  */
-export function ownerConflict(sessionFile, { childPid = null } = {}) {
+export function ownerConflict(sessionFile, { childPid = null, sessionId = null } = {}) {
   if (!sessionFile) return null;
   const plan = livePlan(readOwner(sessionFile), { childPid });
+  // owner 判据不可用（core+CLI 都不可用）≠ 确认无主人：已有会话且没有本会话自己的 pi 子进程时，
+  // 用现有 409 session_locked + 修复入口拒绝自动接管（历史只读不受影响）。
+  if (plan.ownerUnavailable && !childPid) {
+    const err = new Error(ownerUnavailableMessage(sessionId ?? sessionFile));
+    err.statusCode = 409;
+    err.code = "session_locked";
+    throw err;
+  }
   if (plan.kind !== "attach") return null;
   return { owner: plan.owner, reason: plan.reason };
 }
@@ -315,7 +324,7 @@ export class LiveSession {
    * 判据只有一份：`ownerConflict` → `livePlan()`，与 `registry.open` 的 attach/viewer 判定同源。
    */
   #assertOwnerFree() {
-    const conflict = ownerConflict(this.sessionFile, { childPid: this.child?.pid ?? null });
+    const conflict = ownerConflict(this.sessionFile, { childPid: this.child?.pid ?? null, sessionId: this.id });
     if (!conflict) return;
     const err = new Error(
       `session ${this.id} 正被另一个 pi 进程写（pid ${conflict.owner.pid}, ${conflict.reason}）；关掉那边或 /clone`,
