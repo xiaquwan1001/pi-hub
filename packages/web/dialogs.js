@@ -23,6 +23,7 @@ import { bindMsgContextMenu, linkMsgMenu } from "./msg-menu.js";
 // rewind-any-point-r1（N6）：任意点位回退弹层 + 直达二次确认（走既有 rewindSessionAt → /tree，不 /fork）。
 import { commitRewind, confirmRewindEntry } from "./rewind-picker.js";
 import { bindSessionTree } from "./session-tree.js";
+import { focusDrawerSearch } from "./drawer-shortcuts.js";
 import { bindSelectTextModal, openSelectTextModal } from "./select-text.js";
 // T7 切换前置：朗读优先走薄壳 TTS 桥（`speak/stopSpeak`），无桥保持 `window.speechSynthesis`；分享 markdown 走分享桥。
 import { shellHasMethod, shellOnSpeakDone, shellSpeak, shellStopSpeak } from "./platform-shell.js";
@@ -730,9 +731,7 @@ export function bindDialogs() {
       event.preventDefault();
       if (action === HOTKEY_ACTIONS.SEARCH) {
         openDrawer();
-        const search = $("session-search");
-        search.focus();
-        search.select();
+        focusDrawerSearch();
       } else {
         // Ctrl/⌘+B：折叠/展开侧栏（与参考端 DSH 的 sidebar.left.toggle 同一个键位习惯）
         toggleSidebar();

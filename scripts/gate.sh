@@ -216,6 +216,9 @@ case "$MODE" in
     run_step "web-model-layer:selftest" 180 node "$HUB/scripts/check-web-model-layer.mjs" --selftest
     # 桌面宽屏侧栏拖拽宽度（纯宽度钳制 + 静态接线）；只读 packages/web
     run_step "web-sidebar-resize" 120 node "$HUB/test/web-sidebar-resize.mjs"
+    run_step "web-drawer-collapse" 120 node "$HUB/test/web-drawer-collapse.mjs"
+    run_step "web-motion" 120 node "$HUB/test/web-motion.mjs"
+    run_step "web-shell-bridge" 120 node "$HUB/test/web-shell-bridge.mjs"
     # A7（platform-intent-r1 / PLAN-IMPL2）：server 侧平台 API 白名单隔离 —— src/**/*.mjs 剥注释后命中
     # child_process（spawn/spawnSync/execFile/execFileSync/exec/execSync）或 process.platform 的文件
     # 必须在 platform-boundary-whitelist-server.txt 登记（每条带理由）；白名单外命中 ⇒ FAIL（打印 file:line）。
@@ -474,6 +477,7 @@ if [ "$MODE" = "all" ]; then
   run_step "web-auth" 300 node "$HUB/test/web-auth.mjs"
   # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
   run_step "web-render" 300 node "$HUB/test/web-render.mjs"
+  run_step "web-welcome-layout" 120 node "$HUB/test/web-welcome-layout.mjs"
   run_step "web-preview-forward" 120 node "$HUB/test/web-preview-forward.mjs"
   # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
   run_step "web-drafts" 300 node "$HUB/test/web-drafts.mjs"

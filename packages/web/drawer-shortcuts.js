@@ -9,6 +9,15 @@ export function pickWorkspace(opener, onPick) {
   return openCwdPickerFor({ initialPath: newSessionCwd() || "", opener, onPick });
 }
 
+/** 点击确认后再显示隐藏的搜索框。按下时展开会移动触点下的按钮，导致 WebView 把 click 发给别的行。 */
+export function focusDrawerSearch() {
+  const input = $("session-search");
+  $("drawer").classList.remove("drawer-header-level-2");
+  input.focus(); // focus 由 shell-mobile 接管展开；失焦后按原滚动位置恢复。
+  input.scrollIntoView?.({ block: "nearest" });
+  input.select?.();
+}
+
 /** 由 actions.js#bindSessionActions 绑定一次，直接闭包持有动作，不另设可空注入点。 */
 export function bindDrawerShortcuts({ newSessionIn, prepareNewSession, setNewSessionOpen, renderDrawer }) {
   async function addWorkspace(picked) {
@@ -26,11 +35,6 @@ export function bindDrawerShortcuts({ newSessionIn, prepareNewSession, setNewSes
     const button = event.target.closest("button");
     if (button === $("btn-drawer-new-chat")) return newSessionIn(newSessionCwd());
     if (button === $("btn-drawer-new-workspace")) return pickWorkspace(button, addWorkspace);
-    if (button === $("btn-drawer-search")) {
-      const input = $("session-search");
-      input.scrollIntoView?.({ block: "nearest" });
-      input.focus();
-      input.select?.();
-    }
+    if (button === $("btn-drawer-search")) focusDrawerSearch();
   });
 }

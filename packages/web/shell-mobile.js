@@ -288,17 +288,6 @@ export function bindShellMobile() {
       document.addEventListener("pointerup", refreshAfterInteraction, { passive: true });
       document.addEventListener("keyup", refreshAfterInteraction, { passive: true });
     }
-    // 2 档时搜索框收起（搜索行入口常驻）；点「搜索」入口先展开再做既有聚焦，
-    // 避免 drawer-shortcuts.js 聚焦到 display:none 的输入框。pointerdown/focusin 不新增 click 监听。
-    const searchEntry = $("btn-drawer-search");
-    if (searchEntry) {
-      const revealForSearch = () => {
-        state = { collapsed: false, level: 0, anchor: Math.max(0, Number(list.scrollTop) || 0) };
-        refreshDrawer();
-      };
-      searchEntry.addEventListener("pointerdown", revealForSearch, { passive: true });
-      searchEntry.addEventListener("focusin", revealForSearch);
-    }
     refreshDrawer();
   }
 }

@@ -87,18 +87,40 @@ check("drawerTopBarVisible：搜索态/多选态强制显示，普通折叠隐�
 
 // DOM/CSS 断言：只影响薄壳，最深层搜索入口不消失，不用 :has/@starting-style
 const styleBlock = css.slice(css.indexOf("html.pihub-shell .drawer.drawer-top-collapsed .drawer-top"), css.indexOf("/* ＋ 面板入口"));
-check("CSS 限定 html.pihub-shell：1 档隐新建工作区，2 档隐新对话 + 搜索框，搜索行入口保留", 
+check("CSS 限定 html.pihub-shell：1 档隐新建工作区，2 档隐新对话 + 搜索框，搜索行入口保留",
   css.includes("html.pihub-shell .drawer.drawer-header-level-1 #btn-drawer-new-workspace") &&
   css.includes("html.pihub-shell .drawer.drawer-header-level-2 #btn-drawer-new-chat") &&
   css.includes("html.pihub-shell .drawer.drawer-header-level-2 .drawer-head") &&
   !/html\.pihub-shell \.drawer\.drawer-header-level-\d[^{]*#btn-drawer-search/.test(styleBlock) &&
   !styleBlock.includes(":has(") && !styleBlock.includes("@starting-style"));
 const src = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
-check("shell-mobile 接线：三档类切换 / 搜索输入与多选条触发 / 搜索入口 pointerdown 展开 / 无 click 监听", 
+check("shell-mobile 接线：三档类切换 / 搜索输入与多选条触发 / 不在按下或聚焦入口时移走按钮 / 无 click 监听",
   src.includes("drawer-header-level-1") && src.includes("drawer-header-level-2") &&
   src.includes('["input", "focus", "blur"]') && src.includes("refreshAfterInteraction") && !/\bnew MutationObserver\b/.test(src) &&
-  src.includes('searchEntry.addEventListener("pointerdown"') &&
-  !/addEventListener\(\s*["']click["']/.test(src));
+  !src.includes('"btn-drawer-search"') && !/addEventListener\(\s*["']click["']/.test(src));
+
+// 模拟二档的 display:none：隐藏状态下 focus 不生效。触摸与键盘必须在聚焦前先显示输入框。
+const { bindDrawerShortcuts, focusDrawerSearch } = await import(pathToFileURL(path.join(WEB, "drawer-shortcuts.js")).href);
+const classes = new Set();
+let clicked, focused, selected;
+const button = { closest: () => button };
+const nodes = {
+  drawer: { classList: { remove: (name) => classes.delete(name) } },
+  "drawer-quick-actions": { addEventListener(type, fn) { if (type === "click") clicked = fn; } },
+  "btn-drawer-search": button,
+  "session-search": {
+    focus() { focused = !classes.has("drawer-header-level-2"); },
+    select() { selected = focused; },
+  },
+};
+document.getElementById = (id) => nodes[id] ?? null;
+bindDrawerShortcuts({});
+for (const [label, activate] of [["搜索行单击", () => clicked({ target: button })], ["键盘搜索", focusDrawerSearch]]) {
+  classes.add("drawer-header-level-2");
+  focused = selected = false;
+  activate();
+  check(label + "：从二档直接聚焦并选中", focused && selected);
+}
 
 console.log(failures ? `FAIL ${failures} 项` : "ALL PASS");
 process.exit(failures ? 1 : 0);
