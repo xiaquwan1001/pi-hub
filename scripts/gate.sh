@@ -413,6 +413,8 @@ case "$MODE" in
     # 会话流重连：有缺口时不回放，正常回放在 live 边界前，快照不占 seq。
     run_step "stream-gap" 120 node "$HUB/test/stream-gap.mjs"
     run_step "web-stream:selftest" 120 node "$HUB/test/web-stream.mjs" --selftest
+    run_step "web-stream-dup" 120 node "$HUB/test/web-stream-dup.mjs"
+    run_step "web-echo" 120 node "$HUB/test/web-echo.mjs"
     # 活跃工作区细粒度增量（additive SSE session_live / live_sessions）：真 SSE 广播 + 快照 + selftest
     run_step "session-live" 300 node "$HUB/test/session-live.mjs"
     run_step "session-live:selftest" 420 node "$HUB/test/session-live.mjs" --selftest
@@ -478,6 +480,7 @@ if [ "$MODE" = "all" ]; then
   run_step "web-auth" 300 node "$HUB/test/web-auth.mjs"
   # 首屏真渲染（v0.32.0 纯背景事故的回归门）：起真 server + 无头 Firefox；缺 Firefox ⇒ 77。
   run_step "web-render" 300 node "$HUB/test/web-render.mjs"
+  run_step "web-drawer-gesture" 120 node "$HUB/test/web-drawer-gesture.mjs"
   run_step "web-welcome-layout" 120 node "$HUB/test/web-welcome-layout.mjs"
   run_step "web-preview-forward" 120 node "$HUB/test/web-preview-forward.mjs"
   # 输入缓冲区按会话隔离（ui-r19 R1）：真 Firefox + 真 DOM，缺 Firefox ⇒ 77
