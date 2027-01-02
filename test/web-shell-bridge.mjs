@@ -17,6 +17,7 @@
  * 用法：node test/web-shell-bridge.mjs
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -1138,6 +1139,163 @@ check(
       html.includes('id="drawer-workspace-label"') &&
       rawCss.includes("html.pihub-shell .drawer-quick-actions") &&
       fs.readFileSync(path.join(WEB, "panels.js"), "utf8").includes("slot.textContent = shell ? slotView.text : String(count);"),
+  );
+}
+
+
+// ---------- 移动端视觉 R1-B：会话「＋」面板排版/层级与键盘遮挡回归 ----------
+{
+  const rawCss = fs.readFileSync(path.join(WEB, "style.css"), "utf8");
+  const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8");
+  const shellMobileSrc = fs.readFileSync(path.join(WEB, "shell-mobile.js"), "utf8");
+  const panelBlock = (rawCss.match(/html\.pihub-shell \.composer-panel-items \{([^}]*)\}/) ?? [])[1] ?? "";
+  const rowBlock = (rawCss.match(/html\.pihub-shell \.composer-panel-items \.select,\nhtml\.pihub-shell \.composer-panel-items \.icon-btn\.file,\nhtml\.pihub-shell \.composer-panel-items \.panel-row \{([^}]*)\}/) ?? [])[1] ?? "";
+  const appsBlock = (rawCss.match(/html\.pihub-shell #app\.screen \{([^}]*)\}/) ?? [])[1] ?? "";
+  const thinkingChipsBlock = (rawCss.match(/html\.pihub-shell \.composer-panel-items \.panel-thinking \.thinking-chips \{([^}]*)\}/) ?? [])[1] ?? "";
+  const thinkingInputBlock = (rawCss.match(/html\.pihub-shell \.composer-panel-items \.panel-thinking \{([^}]*)\}/) ?? [])[1] ?? "";
+  const chipBlock = (rawCss.match(/html\.pihub-shell \.panel-thinking \.thinking-chips \.chip \{([^}]*)\}/) ?? [])[1] ?? "";
+  const modelSelectBlock = (rawCss.match(/html\.pihub-shell \.composer-panel-items \.select select \{([^}]*)\}/) ?? [])[1] ?? "";
+  const panelZ = Number((panelBlock.match(/(?:^|\s)z-index:\s*(\d+)/) ?? [])[1]);
+  const modalZ = Number((/\.modal\s*\{[^}]*z-index:\s*(\d+)/.exec(rawCss) ?? [])[1]);
+  const drawerZ = Number((/\.drawer\s*\{[^}]*z-index:\s*(\d+)/.exec(rawCss) ?? [])[1]);
+  const toggleZ = Number((/\.drawer-toggle\s*\{[^}]*z-index:\s*(\d+)/.exec(rawCss) ?? [])[1]);
+  const newCss = [panelBlock, rowBlock, appsBlock, thinkingChipsBlock, thinkingInputBlock, chipBlock, modelSelectBlock].join("\n");
+
+  check(
+    "R1-B 面板几何：右锚输入条向上悬浮、宽度 min(340px, 100vw-24px)、限高 min(380px, 可用高度) 内部滚动",
+    /right:\s*0;/.test(panelBlock) && /left:\s*auto;/.test(panelBlock) &&
+      /bottom:\s*calc\(100% \+ 8px\);/.test(panelBlock) &&
+      /width:\s*min\(340px, calc\(100vw - 24px\)\);/.test(panelBlock) &&
+      /max-width:\s*calc\(100vw - 24px\);/.test(panelBlock) &&
+      /max-height:\s*min\(380px, var\(--composer-panel-max-h/.test(panelBlock) &&
+      /overflow-y:\s*auto;/.test(panelBlock) && /overflow-x:\s*hidden;/.test(panelBlock) &&
+      /grid-template-columns:\s*minmax\(0, 1fr\);/.test(panelBlock),
+  );
+  check(
+    "R1-B 层级：薄壳 #app 脱离 fixed 层叠上下文；面板 z-index 高于 ☰/抽屉/顶栏且低于 modal",
+    /position:\s*absolute;/.test(appsBlock) && /bottom:\s*var\(--shell-vv-inset-bottom, 0px\);/.test(appsBlock) &&
+      Number.isFinite(panelZ) && panelZ > toggleZ && panelZ > drawerZ && panelZ < modalZ,
+    `panel=${panelZ} toggle=${toggleZ} drawer=${drawerZ} modal=${modalZ}`,
+  );
+  check(
+    "R1-B 7 行统一规格：单列行同缩进/图标列/间距/≥44px 触控高度，7 项标签可见；推理 chips 单行横滑不换行、模型选择器占满可读区",
+    /gap:\s*10px;/.test(rowBlock) && /min-height:\s*46px;/.test(rowBlock) && /padding:\s*0 14px;/.test(rowBlock) &&
+      /flex-wrap:\s*nowrap;/.test(rowBlock) &&
+      /width:\s*18px;/.test(rawCss.slice(rawCss.indexOf("html.pihub-shell .composer-panel-items .panel-icon {"), rawCss.indexOf("html.pihub-shell .composer-panel-items .panel-icon {") + 220)) &&
+      ["usage", "subagent", "plugins"].every((key) => html.includes(`class="panel-label" data-i18n="composer.panel.${key}"`)) &&
+      /flex-wrap:\s*nowrap;/.test(thinkingInputBlock) &&
+      /flex-wrap:\s*nowrap;/.test(thinkingChipsBlock) && /justify-content:\s*flex-start;/.test(thinkingChipsBlock) &&
+      /overflow-x:\s*auto;/.test(thinkingChipsBlock) && /overflow-y:\s*hidden;/.test(thinkingChipsBlock) &&
+      /flex:\s*none;/.test(chipBlock) && /white-space:\s*nowrap;/.test(chipBlock) &&
+      /margin-left:\s*auto;/.test(modelSelectBlock) && /flex:\s*1 1 auto;/.test(modelSelectBlock) &&
+      /max-width:\s*none;/.test(modelSelectBlock) && /min-width:\s*0;/.test(modelSelectBlock),
+  );
+  check(
+    "R1-B 兼容门：新面板/层叠规则不用 :has / @starting-style；外部 pointerdown / Esc / 返回仍收起",
+    !/:has\(|@starting-style/.test(newCss) &&
+      shellMobileSrc.includes('"pointerdown"') && shellMobileSrc.includes('event?.key === "Escape"') &&
+      shellMobileSrc.includes('toggle.checked = false') &&
+      shellMobileSrc.includes('visualViewport') && shellMobileSrc.includes('--composer-panel-max-h'),
+  );
+
+  const viewport = await load("platform-viewport.js");
+  check(
+    "R1-B 纯函数 viewportBottomInset：键盘压缩可视视口让出高度；无 visualViewport/缩放非 1 降级 0",
+    viewport.viewportBottomInset({ innerHeight: 852, visualViewport: { height: 520, offsetTop: 0, scale: 1 } }) === 332 &&
+      viewport.viewportBottomInset({ innerHeight: 852, visualViewport: { height: 520, offsetTop: 10, scale: 1 } }) === 322 &&
+      viewport.viewportBottomInset({ innerHeight: 852, visualViewport: null }) === 0 &&
+      viewport.viewportBottomInset({ innerHeight: 852, visualViewport: { height: 520, offsetTop: 0, scale: 1.5 } }) === 0 &&
+      viewport.viewportBottomInset({ innerHeight: 852, visualViewport: { height: NaN } }) === 0,
+  );
+  check(
+    "R1-B 纯函数 composerPanelMaxHeight：380 上限 / 键盘压缩后受顶栏下方可用高度约束 / 越界与非法输入安全降级",
+    viewport.composerPanelMaxHeight({ composerTop: 780, topbarBottom: 60, viewportTop: 0 }) === 380 &&
+      viewport.composerPanelMaxHeight({ composerTop: 448, topbarBottom: 60, viewportTop: 0 }) === 372 &&
+      viewport.composerPanelMaxHeight({ composerTop: 448, topbarBottom: 60, viewportTop: 100 }) === 332 &&
+      viewport.composerPanelMaxHeight({ composerTop: 100, topbarBottom: 60, viewportTop: 0 }) === 24 &&
+      viewport.composerPanelMaxHeight({ composerTop: 50, topbarBottom: 60, viewportTop: 0 }) === 0 &&
+      viewport.composerPanelMaxHeight({ composerTop: NaN, topbarBottom: 60, viewportTop: 0 }) === 0,
+  );
+
+  // 阴控：把顶栏下界从纯函数里删掉，键盘场景会误算出更大高度（必红）。
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "r1b-viewport-"));
+  try {
+    const source = fs.readFileSync(path.join(WEB, "platform-viewport.js"), "utf8");
+    const mutated = source.replace(/const topBound = Math\.max\([^\n]+\);/, "const topBound = 0;");
+    if (mutated === source) {
+      check("R1-B 阴控：composerPanelMaxHeight 忽略顶栏下界后高度失真（源码替换命中）", false);
+    } else {
+      fs.writeFileSync(path.join(tmpDir, "platform-viewport.mjs"), mutated);
+      const broken = await import(pathToFileURL(path.join(tmpDir, "platform-viewport.mjs")).href);
+      const expected = 372;
+      const bad = broken.composerPanelMaxHeight({ composerTop: 448, topbarBottom: 60, viewportTop: 0 });
+      check(
+        "R1-B 阴控：composerPanelMaxHeight 忽略顶栏下界后键盘场景算出 380（必红）",
+        bad !== expected && bad === 380,
+        `bad=${bad}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // syncShellViewport：真写 CSS 变量（含 visualViewport 降级为 0）+ 外部 pointerdown / Esc 收起行为。
+  const mobile = await import(pathToFileURL(path.join(WEB, "shell-mobile.js")).href);
+  const rootStyle = { props: {}, setProperty(key, value) { this.props[key] = value; } };
+  globalThis.window = { innerHeight: 852, visualViewport: { height: 520, offsetTop: 0, scale: 1 } };
+  globalThis.document = {
+    documentElement: { style: rootStyle, classList: { contains: () => true } },
+    querySelector(sel) {
+      if (sel === ".composer-row") return { getBoundingClientRect: () => ({ top: 448 }) };
+      if (sel === ".topbar") return { getBoundingClientRect: () => ({ bottom: 60 }) };
+      return null;
+    },
+  };
+  const synced = mobile.syncShellViewport();
+  check(
+    "R1-B syncShellViewport：写入 --shell-vv-inset-bottom 与 --composer-panel-max-h（键盘 520 时 maxH=372）",
+    rootStyle.props["--shell-vv-inset-bottom"] === "332px" &&
+      rootStyle.props["--composer-panel-max-h"] === "372px" && synced?.maxHeight === 372,
+  );
+  globalThis.window = { innerHeight: 520 };
+  mobile.syncShellViewport();
+  check(
+    "R1-B syncShellViewport：visualViewport 不可用时降级 inset=0（仍按布局视口算面板限高）",
+    rootStyle.props["--shell-vv-inset-bottom"] === "0px" && rootStyle.props["--composer-panel-max-h"] === "372px",
+  );
+
+  const captured = [];
+  const inRow = { id: "prompt" };
+  const rowEl = { contains: (target) => target === inRow };
+  const toggleEl = {
+    checked: true,
+    addEventListener(type, fn) { captured.push({ type, fn }); },
+    closest: (sel) => (sel === ".composer-row" ? rowEl : null),
+  };
+  const outsideTarget = { id: "outside" };
+  const elements = { "composer-panel-toggle": toggleEl };
+  globalThis.document = {
+    getElementById: (id) => elements[id] ?? null,
+    addEventListener(type, fn, capture) { captured.push({ type, fn, capture, doc: true }); },
+    documentElement: { style: { setProperty() {} }, classList: { contains: () => false } },
+  };
+  installWindow({ native: null, shell: null });
+  globalThis.window.PiHubShell = { onBack: null };
+  mobile.bindShellMobile();
+  const pointerdown = captured.find((l) => l.doc && l.type === "pointerdown");
+  const keydown = captured.find((l) => l.doc && l.type === "keydown");
+  toggleEl.checked = true;
+  pointerdown?.fn({ target: outsideTarget });
+  const closedOutside = toggleEl.checked === false;
+  toggleEl.checked = true;
+  pointerdown?.fn({ target: inRow });
+  const stayedInside = toggleEl.checked === true;
+  toggleEl.checked = true;
+  keydown?.fn({ key: "Escape" });
+  const closedEsc = toggleEl.checked === false;
+  check(
+    "R1-B 外部点击收起 / 面板内按下不收起 / Esc 收起（bindShellMobile 接线仍生效）",
+    closedOutside && stayedInside && closedEsc && captured.some((l) => l.type === "change" && !l.doc),
   );
 }
 
