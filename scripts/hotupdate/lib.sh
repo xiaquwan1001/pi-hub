@@ -58,6 +58,43 @@ conns() {
 	[[ "$n" =~ ^[0-9]+$ ]] || { echo unknown; return; }
 	echo "$n"
 }
+# 独立内核证据（Linux /proc/net/tcp + tcp6）：输出 "<listening> <established>" 或 unknown。
+# 监听态(0A)与 established(01)分列；任一连接表都读不到/无可用证据 => unknown（不得当成空闲）。
+proc_port_counts() {
+	local port="$1" hex readable=0 listening=0 established=0 file out l e
+	[[ "$port" =~ ^[0-9]+$ ]] || { echo unknown; return; }
+	hex=$(printf '%04X' "$port" 2>/dev/null) || { echo unknown; return; }
+	for file in /proc/net/tcp /proc/net/tcp6; do
+		[ -r "$file" ] || continue
+		readable=$((readable + 1))
+		out=$(awk -v hp=":$hex" '
+			NR > 1 {
+				if (toupper($2) ~ (toupper(hp) "$")) {
+					st = toupper($4)
+					if (st == "0A") l++
+					else if (st == "01") e++
+				}
+			}
+			END { printf "%d %d\n", l + 0, e + 0 }
+		' "$file" 2>/dev/null) || continue
+		l=$(printf '%s' "$out" | awk '{print $1}')
+		e=$(printf '%s' "$out" | awk '{print $2}')
+		[[ "$l" =~ ^[0-9]+$ && "$e" =~ ^[0-9]+$ ]] || continue
+		listening=$((listening + l))
+		established=$((established + e))
+	done
+	[ "$readable" -gt 0 ] || { echo unknown; return; }
+	printf '%s %s\n' "$listening" "$established"
+}
+# 显式受信 runner 核实单元严格 inactive（is-active 输出 inactive 且退出码 3）；
+# active / 状态不明 / 错码一律返回非 0，调用方不得操作该单元。
+unit_strictly_inactive() {
+	local out rc
+	out=$("$SYSTEMCTL" --user is-active "${UNIT_PREFIX}$1" 2>/dev/null)
+	rc=$?
+	out="${out//[[:space:]]/}"
+	[ "$rc" -eq 3 ] && [ "$out" = "inactive" ]
+}
 # 该色健康接口报告的 liveSessions；探活失败/非 200/字段缺失一律 unknown（不得当 0）。
 live_sessions() {
 	local port body code v

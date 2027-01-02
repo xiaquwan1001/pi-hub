@@ -139,26 +139,30 @@ EXPECT="$(expected_version)"
 [ -n "$EXPECT" ] || die "不知道期望版本：给 --expect-version，或让 $HUB_ROOT/package.json 可读（断言 version 的这步不能省）"
 
 # ---------- 1.5 备用色必须可用且未被占用（先验证，再动任何单元/进程） ----------
+# 结论只来自独立内核证据（/proc/net/tcp+tcp6 监听/established 分列）与显式受信 runner 的严格
+# inactive；读不到/未知/错码一律延后，绝不向归属不明端口发鉴权探针。
 if [ "$DRY_RUN" != 1 ]; then
-	target_state=$(unit_state "$TARGET")
-	if [ "$target_state" = "active" ]; then
-		die "备用色 $TARGET 单元已 active（可能仍有在途任务/归属不明）：拒绝改动"
+	target_port=$(port_of "$TARGET")
+	[ -n "$target_port" ] || die "备用色 $TARGET 端口未知：拒绝改动"
+	proc_counts=$(proc_port_counts "$target_port")
+	if [ "$proc_counts" = "unknown" ]; then
+		die "备用色 $TARGET 端口 $target_port 连接表不可读（/proc/net/tcp+tcp6）：未知状态，拒绝改动"
 	fi
-	target_conns=$(conns "$TARGET")
-	if [ "$target_conns" != "0" ]; then
-		die "备用色 $TARGET 端口 $(port_of "$TARGET") 连接数不可确认空闲（conns=$target_conns）：拒绝改动"
+	read -r target_listening target_established <<<"$proc_counts"
+	if [ "${target_listening:-}" != "0" ]; then
+		die "备用色 $TARGET 端口 $target_port 已有监听（listening=$target_listening）：归属不明，拒绝改动"
 	fi
-	target_listener=$(listener_pid "$(port_of "$TARGET")")
-	if [ -n "${target_listener:-}" ]; then
-		die "备用色 $TARGET 端口 $(port_of "$TARGET") 已有监听进程（pid=$target_listener）：归属不明，拒绝改动"
+	if [ "${target_established:-}" != "0" ]; then
+		die "备用色 $TARGET 端口 $target_port 仍有连接（established=$target_established）：拒绝改动"
 	fi
-	target_pr=$(probe "$TARGET"); target_code=$(health_code "$target_pr")
-	target_live=$(live_sessions "$TARGET")
-	if [[ "${target_live:-}" =~ ^[0-9]+$ ]] && [ "$target_live" -gt 0 ]; then
-		die "备用色 $TARGET 仍有 $target_live 个活会话：未排空，拒绝改动"
+	if [ -f "$BG_DIR/$TARGET.pid" ]; then
+		target_pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$BG_DIR/$TARGET.pid" | head -1)
+		if [ -n "${target_pid:-}" ] && kill -0 "$target_pid" 2>/dev/null; then
+			die "备用色 $TARGET 仍有存活 pidfile 进程（pid=$target_pid）：归属不明，拒绝改动"
+		fi
 	fi
-	if [ "$target_code" = "200" ] && [ "$target_live" = "unknown" ]; then
-		die "备用色 $TARGET 健康应答但 liveSessions 未知：无法确认未被占用，拒绝改动"
+	if ! unit_strictly_inactive "$TARGET"; then
+		die "备用色 $TARGET 单元状态不可确认 inactive（仅接受 is-active=inactive 且退出码 3）：拒绝改动"
 	fi
 fi
 
