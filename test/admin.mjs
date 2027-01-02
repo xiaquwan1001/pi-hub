@@ -42,6 +42,7 @@ const {
   resumeSkipReason,
   SELF_UPDATE_HINT,
   selfUpdateHint,
+  SELF_UPDATE_CUSTOM_HINT,
   snapshotLiveSessions,
   STATE_FILES,
   SYSTEMD_PROBE_TIMEOUT_MS,
@@ -593,14 +594,14 @@ function makeAdmin({
   const unverified = makeAdmin({ installableProvider: async () => ({ version: null, source: "unknown", checkedAt: null, errorCode: "check_failed" }) });
   let unverifiedErr = null;
   try {
-    await unverified.control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
+    await unverified.control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "unverified-1" });
   } catch (err) {
     unverifiedErr = err;
   }
   check("installable 检查失败/未知 ⇒ 拒绝提交（409 busy，无副作用）", unverifiedErr?.status === 409 && unverifiedErr.code === "busy" && readState(unverified.configDir, STATE_FILES.update) === null, `${unverifiedErr?.status}/${unverifiedErr?.code}`);
   let mismatchErr = null;
   try {
-    await control.scheduleUpdate({ confirm: "update", targetVersion: "9.9.9" });
+    await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "9.9.9", clientRequestId: "mismatch-1" });
   } catch (err) {
     mismatchErr = err;
   }
@@ -616,14 +617,38 @@ function makeAdmin({
     label: gitCmd,
   });
   checkEq("updateCommandOf: 空白 PI_HUB_UPDATE_CMD 不算覆盖", updateCommandOf({ PI_HUB_UPDATE_CMD: "  " }).kind, "npm");
-  check("selfUpdateHint: 自定义命令的 hint 带原命令", selfUpdateHint(gitEnv).includes(gitCmd) && !selfUpdateHint(gitEnv).includes("npm i -g"), selfUpdateHint(gitEnv));
+  check("selfUpdateHint: 自定义命令的 hint 不泄露自定义命令/路径（也不误报 npm）", selfUpdateHint(gitEnv) === SELF_UPDATE_CUSTOM_HINT && !selfUpdateHint(gitEnv).includes(gitCmd) && !selfUpdateHint(gitEnv).includes("/srv/pi-hub") && !selfUpdateHint(gitEnv).includes("npm i -g"), selfUpdateHint(gitEnv));
   let gitGate = null;
   try {
-    await makeAdmin({ env: { ...gitEnv, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.scheduleUpdate({ confirm: "update", targetVersion: "0.94.0" });
+    await makeAdmin({ env: { ...gitEnv, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.scheduleUpdate({ confirm: "update", clientRequestId: "git-off-1", targetVersion: "0.94.0" });
   } catch (err) {
     gitGate = err;
   }
-  check("403 hint 跟着更新方式走（git 部署不报 npm）", gitGate?.status === 403 && String(gitGate?.hint).includes(gitCmd), gitGate?.hint ?? "");
+  check("403 hint 跟着更新方式走（git 部署不报 npm 且不泄露自定义命令/路径）", gitGate?.status === 403 && gitGate?.hint === SELF_UPDATE_CUSTOM_HINT && !String(gitGate?.hint).includes(gitCmd) && !String(gitGate?.hint).includes("/srv/pi-hub"), gitGate?.hint ?? "");
+  const customStatus = await makeAdmin({ env: { PI_HUB_UPDATE_CMD: gitCmd, PI_HUB_ALLOW_SELF_UPDATE: "0" } }).control.status();
+  check(
+    "status 不泄露自定义更新命令/路径（updateMethod 只给类别，updateHint 给通用指引）",
+    customStatus.updateMethod === "custom" && !JSON.stringify(customStatus).includes(gitCmd) && !JSON.stringify(customStatus).includes("/srv/pi-hub") && customStatus.updateHint === SELF_UPDATE_CUSTOM_HINT,
+    JSON.stringify({ updateMethod: customStatus.updateMethod, updateHint: customStatus.updateHint }),
+  );
+  // 主动更新明确拒绝不支持的组合（缺目标 / 缺幂等键 / restart=false），且无副作用。
+  const comboDir = fs.mkdtempSync(path.join(tmp, "combo-"));
+  let comboRuns = 0;
+  const combo = makeAdmin({ dir: comboDir, env: {}, runHotUpdateImpl: async () => { comboRuns += 1; return { ok: false, phase: "failed", terminal: true, errorCode: "install_failed" }; } });
+  for (const [label, args] of [
+    ["missing targetVersion", { confirm: "update", restart: true, clientRequestId: "combo-no-target" }],
+    ["missing clientRequestId", { confirm: "update", restart: true, targetVersion: "0.94.0" }],
+    ["blank clientRequestId", { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "   " }],
+    ["restart:false", { confirm: "update", restart: false, targetVersion: "0.94.0", clientRequestId: "combo-no-restart" }],
+  ]) {
+    let err = null;
+    try {
+      await combo.control.scheduleUpdate(args);
+    } catch (e) {
+      err = e;
+    }
+    check(`主动更新拒绝不支持组合：${label} ⇒ 400 且无副作用`, err?.status === 400 && err.code === "invalid_setting" && comboRuns === 0 && readState(comboDir, STATE_FILES.update) === null, `${err?.status}/${err?.code}`);
+  }
 }
 
 // ---------- 7.5) HU-1 更新任务：受理持久化 / 去重 / 单次执行 / 查单 / 失败语义 / 脱敏 ----------
@@ -721,7 +746,7 @@ function persistentAccepted(record, id) {
   ];
   for (const [name, result] of cases) {
     const { control } = makeAdmin({ runHotUpdateImpl: async () => ({ ok: result.phase === "succeeded", updateId: "x", ...result }) });
-    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0" });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: `fail-${name}` });
     for (let i = 0; i < 80; i += 1) {
       if (control.updateState(res.updateId).phase === result.phase) break;
       await new Promise((r) => setTimeout(r, 5));
@@ -753,7 +778,7 @@ function persistentAccepted(record, id) {
   // journal 只到 switching 时保持非终态 busy，不假报成功
   {
     const { control, configDir } = makeAdmin({ runHotUpdateImpl: async () => ({ ok: false, phase: "switching", terminal: false, errorCode: "busy", drain: { drained: false, deferred: true }, versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: "wb-0.94.0" } }) });
-    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0" });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "busy-drain-1" });
     for (let i = 0; i < 80; i += 1) {
       const s = control.updateState(res.updateId);
       if (s.phase === "switching") break;
@@ -762,6 +787,164 @@ function persistentAccepted(record, id) {
     const got = control.updateState(res.updateId);
     check("排空未清退（switching+busy）非终态，新连接命中目标也不报成功", got.phase === "switching" && got.terminal === false && got.errorCode === "busy", JSON.stringify(got));
     void configDir;
+  }
+}
+
+// ---------- 7.6) HU-1R 受理互斥 / 锁交接 / 未决单 / journal 证据 ----------
+{
+  const { readUpdateLock, journalPath } = await import("../src/hotupdate.mjs");
+  const pendingResult = {
+    ok: false, updateId: "x", phase: "switching", terminal: false, errorCode: "busy", mode: "bluegreen",
+    versions: { target: "0.94.0", installed: "0.94.0", running: "0.93.22", webAssetsVersion: "wb-0.94.0" },
+    drain: { drained: false, deferred: true },
+    rollback: { attempted: false, restoredVersion: null, reasonCode: null },
+  };
+  const successResult = (id) => ({
+    ok: true, updateId: id, phase: "succeeded", terminal: true, errorCode: null,
+    versions: { target: "0.94.0", installed: "0.94.0", running: "0.94.0", webAssetsVersion: "wb-0.94.0" },
+    rollback: { attempted: false, restoredVersion: null, reasonCode: null },
+  });
+  {
+    const dir = fs.mkdtempSync(path.join(tmp, "handover-lock-"));
+    let lockInside = null;
+    let calls = 0;
+    const { control } = makeAdmin({
+      dir,
+      env: {},
+      runHotUpdateImpl: async (opts) => {
+        calls += 1;
+        lockInside = readUpdateLock(dir);
+        return successResult(opts.updateId);
+      },
+    });
+    const res = await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "handover-lock-1", initiatorKey: "primary" });
+    for (let i = 0; i < 80; i += 1) {
+      if (readState(dir, STATE_FILES.update)?.terminal === true) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    check("受理持共享更新锁贯穿 runner 交接，完成后释放", lockInside?.pid === process.pid && calls === 1 && readUpdateLock(dir) === null && Boolean(res.updateId), JSON.stringify({ lockInside, calls, after: readUpdateLock(dir) }));
+  }
+  {
+    const dir = fs.mkdtempSync(path.join(tmp, "persist-fail-"));
+    let calls = 0;
+    const { control } = makeAdmin({
+      dir,
+      env: {},
+      runHotUpdateImpl: async () => {
+        calls += 1;
+        return { ok: false, phase: "failed", terminal: true, errorCode: "install_failed" };
+      },
+    });
+    control.write = () => false;
+    let err = null;
+    try {
+      await control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "persist-fail-1" });
+    } catch (e) {
+      err = e;
+    }
+    const leftoverTasks = fs.existsSync(path.join(dir, "hotupdate")) ? fs.readdirSync(path.join(dir, "hotupdate")).filter((name) => name.startsWith("task-")).length : 0;
+    check("写盘失败 ⇒ 500、不启动 runner、释放锁且不留任务", err?.status === 500 && calls === 0 && readUpdateLock(dir) === null && readState(dir, STATE_FILES.update) === null && leftoverTasks === 0, JSON.stringify({ status: err?.status, calls, lock: readUpdateLock(dir), leftoverTasks }));
+  }
+  {
+    const dir = fs.mkdtempSync(path.join(tmp, "concurrent-"));
+    let calls = 0;
+    let gateResolve;
+    const gate = new Promise((r) => { gateResolve = r; });
+    const { control } = makeAdmin({
+      dir,
+      env: {},
+      runHotUpdateImpl: async (opts) => {
+        calls += 1;
+        await gate;
+        return successResult(opts.updateId);
+      },
+    });
+    const results = await Promise.allSettled([
+      control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "conc-a", initiatorKey: "primary" }),
+      control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "conc-b", initiatorKey: "primary" }),
+    ]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    const bad = results.filter((r) => r.status === "rejected");
+    gateResolve();
+    for (let i = 0; i < 80; i += 1) {
+      if (readState(dir, STATE_FILES.update)?.terminal === true) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    check("并发不同键只受理一单（另一个 409 busy）", ok.length === 1 && bad.length === 1 && bad[0].reason?.status === 409 && calls === 1, JSON.stringify({ ok: ok.length, bad: bad.map((x) => x.reason?.status), calls }));
+  }
+  {
+    const dir = fs.mkdtempSync(path.join(tmp, "unresolved-"));
+    let calls = 0;
+    const { control } = makeAdmin({
+      dir,
+      env: {},
+      runHotUpdateImpl: async (opts) => {
+        calls += 1;
+        return { ...pendingResult, updateId: opts.updateId };
+      },
+    });
+    const req = { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "unresolved-1", initiatorKey: "primary" };
+    const first = await control.scheduleUpdate(req);
+    for (let i = 0; i < 80; i += 1) {
+      if (control.updateState(first.updateId, { principalKey: "primary" }).phase === "switching") break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const replay = await control.scheduleUpdate(req);
+    let err = null;
+    try {
+      await control.scheduleUpdate({ ...req, clientRequestId: "unresolved-2" });
+    } catch (e) {
+      err = e;
+    }
+    const last = (await control.status({ principalKey: "primary" })).update.last;
+    check("未决 switching/busy 禁止其他键替换；同键回原单不重装", calls === 1 && replay.updateId === first.updateId && replay.deduped === true && err?.status === 409 && last?.id === first.updateId, JSON.stringify({ calls, replay, status: err?.status, lastId: last?.id }));
+    const before = calls;
+    control.updateState(first.updateId, { principalKey: "primary" });
+    await control.status({ principalKey: "primary" });
+    check("查单/status 不触发安装或停服", calls === before, `calls=${calls - before}`);
+  }
+  {
+    const facts = { target: "0.94.0", installed: "0.94.0", running: "0.94.0", webAssetsVersion: "wb-0.94.0" };
+    const req = { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "journal-1", initiatorKey: "primary" };
+    const cases = [
+      ["consistent", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false } }, true],
+      ["running contradicts", { phase: "succeeded", terminal: true, errorCode: null, versions: { ...facts, running: "0.93.22" }, rollback: { attempted: false } }, false],
+      ["installed contradicts", { phase: "succeeded", terminal: true, errorCode: null, versions: { ...facts, installed: "0.93.22" }, rollback: { attempted: false } }, false],
+      ["missing web evidence", { phase: "succeeded", terminal: true, errorCode: null, versions: { ...facts, webAssetsVersion: null }, rollback: { attempted: false } }, false],
+      ["rollback contradiction", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } }, false],
+      ["id mismatch", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, wrongId: true }, false],
+    ];
+    for (const [name, j, expectSuccess] of cases) {
+      const dir = fs.mkdtempSync(path.join(tmp, "journal-case-"));
+      const seed = makeAdmin({ dir, env: {}, runHotUpdateImpl: async (opts) => ({ ...pendingResult, updateId: opts.updateId }) });
+      const rec = await seed.control.scheduleUpdate(req);
+      for (let i = 0; i < 80; i += 1) {
+        if (seed.control.updateState(rec.updateId, { principalKey: "primary" }).phase === "switching") break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const { wrongId, ...body } = j;
+      fs.mkdirSync(path.join(dir, "hotupdate"), { recursive: true });
+      fs.writeFileSync(journalPath(dir, rec.updateId), JSON.stringify({ ...body, updateId: wrongId ? "other-id" : rec.updateId, at: new Date().toISOString() }));
+      const nc = makeAdmin({ dir, env: {}, runHotUpdateImpl: async () => { throw new Error("no rerun"); } });
+      const detail = nc.control.updateState(rec.updateId, { principalKey: "primary" });
+      const last = (await nc.control.status({ principalKey: "primary" })).update.last;
+      const replay = await nc.control.scheduleUpdate(req);
+      const isSuccess = (x) => x?.phase === "succeeded" && x?.terminal === true;
+      check(`journal ${name} ⇒ detail/last/replay ${expectSuccess ? "报成功" : "不报成功"}`, isSuccess(detail) === expectSuccess && isSuccess(last) === expectSuccess && isSuccess({ phase: replay.phase, terminal: replay.terminal }) === expectSuccess, JSON.stringify({ detail: detail.phase, last: last?.phase, replay: { phase: replay.phase, terminal: replay.terminal } }));
+    }
+    const soloDir = fs.mkdtempSync(path.join(tmp, "journal-solo-"));
+    const soloId = "solo-journal-1";
+    fs.mkdirSync(path.join(soloDir, "hotupdate"), { recursive: true });
+    fs.writeFileSync(journalPath(soloDir, soloId), JSON.stringify({ updateId: soloId, phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, mode: "reexec", at: new Date().toISOString() }));
+    const solo = makeAdmin({ dir: soloDir, env: {} });
+    let soloErr = null;
+    try {
+      solo.control.updateState(soloId, { principalKey: "primary" });
+    } catch (e) {
+      soloErr = e;
+    }
+    const soloStatus = await solo.control.status({ principalKey: "primary" });
+    check("无发起者证明的 journal-only 不得开放详情/线索（404 + last=null）", soloErr?.status === 404 && soloStatus.update.last === null, JSON.stringify({ status: soloErr?.status, last: soloStatus.update.last }));
   }
 }
 
@@ -990,10 +1173,10 @@ async function liveServerTests() {
     const noConfirm = await call("POST", "/v1/admin/restart", { body: {} });
     check("POST /v1/admin/restart 缺 confirm ⇒ 400 invalid_confirm", noConfirm.status === 400 && noConfirm.body.error?.code === "invalid_confirm", JSON.stringify(noConfirm.body));
 
-    let gate = await call("POST", "/v1/admin/update", { body: { confirm: "update", targetVersion: "9.9.9" } });
+    let gate = await call("POST", "/v1/admin/update", { body: { confirm: "update", restart: true, targetVersion: "9.9.9", clientRequestId: "live-mismatch" } });
     check("POST /v1/admin/update 目标与主机核实版本不符 ⇒ 409 不提交", gate.status === 409 && gate.body.error?.code === "busy", JSON.stringify(gate.body));
     installableError = "check_failed";
-    const gate2 = await call("POST", "/v1/admin/update", { body: { confirm: "update", targetVersion: "0.94.0" } });
+    const gate2 = await call("POST", "/v1/admin/update", { body: { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "live-check-fail" } });
     check("installable 检查失败 ⇒ 409 不提交", gate2.status === 409 && gate2.body.error?.code === "busy", JSON.stringify(gate2.body));
     installableError = null;
     const okUpdate = await call("POST", "/v1/admin/update", { body: { confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: "live-1" } });
@@ -1230,7 +1413,7 @@ async function opsPanelTests() {
 
 async function hu1IdentityAndFenceTests() {
   const { createHash } = await import("node:crypto");
-  const { createWriteFenceController } = await import("../src/update-fence.mjs");
+  const { createWriteFenceController, updateFencePath } = await import("../src/update-fence.mjs");
   const opsFile = path.join(tmp, "ops-auth.json");
   const fetchJson = async (url) => {
     if (String(url).includes("registry.npmjs.org")) return { version: "0.95.0" };
@@ -1429,6 +1612,94 @@ async function hu1IdentityAndFenceTests() {
       unknownErr = err;
     }
     check("蓝绿 ACTIVE 未知时 release 抛错且保持停写（不开放写）", unknownErr instanceof Error && c2.assertWriteAllowed().ok === false && c2.readFence()?.blockedAll === true, String(unknownErr?.message ?? ""));
+    // 缺失 ACTIVE 不回落 fence.activeColour 缓存
+    const dir3 = fs.mkdtempSync(path.join(tmp, "fence-bg3-"));
+    const bg3 = path.join(dir3, "bluegreen");
+    fs.mkdirSync(bg3, { recursive: true });
+    const active3 = path.join(bg3, "ACTIVE");
+    fs.writeFileSync(active3, "green\n");
+    const c3 = createWriteFenceController({ configDir: dir3, env: { PI_HUB_BG_DIR: bg3, PI_HUB_COLOUR: "green", PI_HUB_BLUE_PORT: "6770", PI_HUB_GREEN_PORT: "6771" } });
+    const f3 = await c3.acquireWriteFence({ updateId: "bg-3", mode: "bluegreen", targetVersion: "0.95.0" });
+    await f3.release({ activeColour: "green", drain: { drained: true, deferred: false } });
+    const releasedGreen = c3.assertWriteAllowed().ok === true;
+    fs.unlinkSync(active3);
+    check("缺失 ACTIVE 不回落缓存 activeColour（释放后删 ACTIVE 即停写）", releasedGreen && c3.assertWriteAllowed().ok === false, JSON.stringify(c3.assertWriteAllowed()));
+    // 空/坏栅栏不得开写；正常无栅栏正控可写
+    const dir4 = fs.mkdtempSync(path.join(tmp, "fence-empty-"));
+    const c4 = createWriteFenceController({ configDir: dir4, env: {} });
+    const normalOk = c4.assertWriteAllowed().ok === true;
+    fs.writeFileSync(updateFencePath(dir4), "");
+    const emptyDenied = c4.assertWriteAllowed().ok === false;
+    fs.writeFileSync(updateFencePath(dir4), "{bad json");
+    const corruptDenied = c4.assertWriteAllowed().ok === false;
+    fs.writeFileSync(updateFencePath(dir4), JSON.stringify({ version: 1, mode: "reexec" }));
+    const badOwnerDenied = c4.assertWriteAllowed().ok === false;
+    check("正常无栅栏可写；空/坏/缺 ownerPid 栅栏均不得开写", normalOk && emptyDenied && corruptDenied && badOwnerDenied, JSON.stringify({ normalOk, emptyDenied, corruptDenied, badOwnerDenied }));
+    // 释放失败（写栅栏失败）不得开写
+    const dir5 = fs.mkdtempSync(path.join(tmp, "fence-release-fail-"));
+    const bg5 = path.join(dir5, "bluegreen");
+    fs.mkdirSync(bg5, { recursive: true });
+    fs.writeFileSync(path.join(bg5, "ACTIVE"), "green\n");
+    const c5 = createWriteFenceController({ configDir: dir5, env: { PI_HUB_BG_DIR: bg5, PI_HUB_COLOUR: "green", PI_HUB_BLUE_PORT: "6770", PI_HUB_GREEN_PORT: "6771" } });
+    const f5 = await c5.acquireWriteFence({ updateId: "bg-5", mode: "bluegreen", targetVersion: "0.95.0" });
+    fs.chmodSync(dir5, 0o500);
+    let releaseErr = null;
+    try {
+      await f5.release({ activeColour: "green", drain: { drained: true, deferred: false } });
+    } catch (err) {
+      releaseErr = err;
+    } finally {
+      fs.chmodSync(dir5, 0o700);
+    }
+    check("栅栏释放写盘失败 ⇒ 抛错且保持停写（不开放写）", releaseErr instanceof Error && c5.assertWriteAllowed().ok === false && c5.readFence()?.blockedAll === true, String(releaseErr?.message ?? ""));
+    // reexec 以实际绑定端口/归属（非首个 pidfile）决定旧实例
+    const dir6 = fs.mkdtempSync(path.join(tmp, "fence-reexec-owner-"));
+    const boundPort = 6937;
+    fs.writeFileSync(path.join(dir6, "hub-1111.json"), JSON.stringify({ pid: 999999, port: 1111, host: "127.0.0.1" }));
+    fs.writeFileSync(path.join(dir6, `hub-${boundPort}.json`), JSON.stringify({ pid: process.pid, port: boundPort, host: "127.0.0.1" }));
+    const c6 = createWriteFenceController({ configDir: dir6, env: {}, boundAddress: () => ({ host: "127.0.0.1", port: boundPort }) });
+    const f6 = await c6.acquireWriteFence({ updateId: "reexec-owner", mode: "reexec", targetVersion: "0.95.0" });
+    const ownerPid = c6.readFence()?.ownerPid;
+    const oldBlocked = c6.assertWriteAllowed().ok === false;
+    await f6.release({});
+    check("reexec 按实际绑定端口/归属决定旧实例（忽略首个无关 pidfile），释放后恢复可写", f6.ok === true && ownerPid === process.pid && oldBlocked && c6.assertWriteAllowed().ok === true, JSON.stringify({ ownerPid, oldBlocked }));
+  }
+  // 在途写只在处理器真正结束时释放，不因客户端提前断开连接计为完成
+  {
+    const hbHub = createHubServer({ fetchJson: async () => ({ tag_name: "v0.0.0" }), livenessScanMs: 0, autoUpdateIntervalMs: 0, admin: { env: { PI_HUB_NO_SYSTEMD: "1" }, exit: () => {} } });
+    const hbAddr = await hbHub.listen({ port: 0, host: "127.0.0.1" });
+    const hbBase = `http://127.0.0.1:${hbAddr.port}`;
+    const hbBearer = { authorization: `Bearer ${hbHub.token}`, "content-type": "application/json" };
+    let releaseOpen;
+    let startedResolve;
+    const started = new Promise((r) => { startedResolve = r; });
+    hbHub.registry.open = async () => {
+      startedResolve();
+      await new Promise((r) => { releaseOpen = r; });
+      return { snapshot: () => ({ id: "in-flight-session" }), boot: false };
+    };
+    try {
+      const ac = new AbortController();
+      const pendingFetch = fetch(hbBase + "/v1/sessions", {
+        method: "POST",
+        headers: hbBearer,
+        body: JSON.stringify({ cwd: fs.realpathSync(tmp) }),
+        signal: ac.signal,
+      }).catch(() => null);
+      await started;
+      const during = hbHub.updateFence.activeWrites;
+      ac.abort();
+      await new Promise((r) => setTimeout(r, 30));
+      const afterClientClose = hbHub.updateFence.activeWrites;
+      releaseOpen?.();
+      await pendingFetch;
+      await new Promise((r) => setTimeout(r, 30));
+      const afterHandlerDone = hbHub.updateFence.activeWrites;
+      check("客户端关闭连接不把在途写计为完成（处理器结束才释放）", during === 1 && afterClientClose === 1 && afterHandlerDone === 0, JSON.stringify({ during, afterClientClose, afterHandlerDone }));
+    } finally {
+      releaseOpen?.();
+      await hbHub.close().catch(() => {});
+    }
   }
 }
 

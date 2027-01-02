@@ -3240,6 +3240,8 @@ export function createHubServer({
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method ?? "GET";
     const t0 = accessLog ? process.hrtime.bigint() : 0n;
+    /** 本次受保护写在途计数结束函数：只在处理器真正结束时调用，不因客户端关闭连接提前算完成。 */
+    let endProtectedWrite = null;
     if (accessLog) {
       res.on("finish", () => {
         const ms = Number(process.hrtime.bigint() - t0) / 1e6;
@@ -3338,9 +3340,7 @@ export function createHubServer({
         if (isProtectedWrite && fenceController) {
           const verdict = fenceController.assertWriteAllowed();
           if (!verdict.ok) throw new HttpError(409, "update switch in progress; session writes are temporarily blocked", "busy");
-          const endWrite = fenceController.beginWrite();
-          res.once("finish", endWrite);
-          res.once("close", endWrite);
+          endProtectedWrite = fenceController.beginWrite();
         }
       }
 
@@ -5067,6 +5067,9 @@ export function createHubServer({
         Object.assign(error, extra);
         json(res, status, { error }, retryAfterHeaders(extra));
       } else res.end();
+    } finally {
+      // 在途写只随处理器真正结束（包括写入完成/失败）释放；客户端断开(res close)不算完成。
+      if (typeof endProtectedWrite === "function") endProtectedWrite();
     }
   };
 

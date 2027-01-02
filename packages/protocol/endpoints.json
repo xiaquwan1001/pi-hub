@@ -7779,7 +7779,7 @@
         "android"
       ],
       "status": "stable",
-      "summary": "自更新（confirm=update；默认允许主动更新，settings.allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0 明确禁用 → 403）；受理先落盘去重，202 只表示受理，返回 updateId/etaMs/restart/deduped，后台走 runHotUpdate 唯一热更新链路",
+      "summary": "自更新（confirm=update；默认允许主动更新，settings.allowSelfUpdate=false 或 PI_HUB_ALLOW_SELF_UPDATE=0 明确禁用 → 403）；主动更新必须 restart=true、targetVersion 为主机核实的精确可安装版本、clientRequestId 为 1–128 字符幂等键（同键同载荷回原单，同键异载荷/其他在途未决单 409）；受理先落盘去重，202 只表示受理，返回 updateId/etaMs/restart/deduped，后台走 runHotUpdate 唯一热更新链路",
       "request": {
         "fields": [
           {
@@ -7788,8 +7788,7 @@
           },
           {
             "name": "restart",
-            "type": "boolean",
-            "required": false
+            "type": "boolean"
           },
           {
             "name": "resume",
@@ -7811,13 +7810,11 @@
           },
           {
             "name": "targetVersion",
-            "type": "string",
-            "required": false
+            "type": "string"
           },
           {
             "name": "clientRequestId",
-            "type": "string",
-            "required": false
+            "type": "string"
           }
         ]
       },
