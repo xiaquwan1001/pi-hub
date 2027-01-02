@@ -7776,6 +7776,7 @@
       "operator": true,
       "sessionToken": false,
       "clients": [
+        "web",
         "android"
       ],
       "status": "stable",
@@ -7862,6 +7863,7 @@
       "operator": true,
       "sessionToken": false,
       "clients": [
+        "web",
         "android"
       ],
       "status": "stable",

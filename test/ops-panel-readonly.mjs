@@ -114,6 +114,16 @@ try {
       opened.status === 200 && opened.body?.canOperate === false && Array.isArray(opened.body?.liveSessions) && openedDiag.status === 200 && openedDiag.body?.redacted === true && openedDiag.body?.logTail === null && openedDiag.body?.operator === false,
       `${opened.status}/${openedDiag.status}`,
     );
+    const updateDenied = await call("POST", "/v1/admin/update", {
+      headers: withRemote(cookieHeaders),
+      body: { confirm: "update", restart: true, clientRequestId: "viewer-update", targetVersion: "1.0.0" },
+    });
+    const queryDenied = await call("GET", "/v1/admin/update/viewer-update", { headers: withRemote({ cookie }) });
+    check(
+      "Q6 开启只读概览不授权 viewer 提交更新或查询详情",
+      [updateDenied, queryDenied].every((r) => r.status === 403 && r.body?.error?.code === "operator_required"),
+      [updateDenied.status, queryDenied.status].join("/"),
+    );
     const writeDenied = await call("POST", "/v1/admin/settings", { headers: withRemote(cookieHeaders), body: { resumeAfterRestart: false } });
     const maxLiveDenied = await call("POST", "/v1/settings", { headers: withRemote(cookieHeaders), body: { maxLive: 2 } });
     check(
@@ -249,7 +259,7 @@ try {
     (/.*(?:\btoken\b|authorization).*/i.exec(opsCode) ?? [""])[0],
   );
   check(
-    "只读面板不做写操作（无 method: \"POST\"/DELETE；不调用写路由）",
+    "ops-panel.js 概览模块不直接调用写路由（更新入口的请求次数见 web-render UPDATE 场景）",
     !/method:\s*["'](POST|DELETE|PUT|PATCH)["']/.test(opsCode) && !/settings-set|session-inactive|session-delete|admin-restart|admin-update/.test(opsCode),
   );
   // 复核 P1-2：Q7 落地后既有写控件（maxLive / 回收槽位 / 工作区不活跃）在未授权时置灰 + 授权引导。
