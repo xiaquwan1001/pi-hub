@@ -1,11 +1,11 @@
 // 面板与外围：设置面、存活上限、更新提示、首次运行向导、子代理面板、主题与字号。
-
 import { $, historyCacheKeys, state, store, STORE_KEYS } from "./state.js";
 import { api, syncConnPanel, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
 import { bindSessionDefaults, loadSessionDefaults, renderSessionDefaults } from "./session-defaults.js";
 import { bindPiConfigPanel } from "./pi-config-panel.js";
+import { bindUpdateCenter } from "./update-panel.js";
 import { clearHistoryCaches, progressRemeasure, pruneHistoryCaches } from "./timeline.js";
 import { loadSessions, openSession, postSessionInactive } from "./sessions.js";
 import { renderDrawer } from "./drawer.js";
@@ -30,6 +30,7 @@ import {
 import { pruneReadAt } from "./model-status.js";
 import { parsePathList, serializePathList } from "./workspaces.js";
 import { updateDecision } from "./model-update.js";
+import { updateCheckReasonText, updateInstallNotice, updateSummaryView } from "./update-model.js";
 import { applyI18nDom, LOCALE_MODES, normalizeLocaleMode, setLocale, t, tError } from "./i18n.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js"; import { applyShellLocaleOverrides } from "./shell-locale.js";
 // 子代理只读页（lane W）：panels 只判断这一行能不能点，打开/轮询/关闭在 subagent.js（单向防环）。
@@ -50,20 +51,16 @@ import {
   updateBannerView,
 } from "./model.js";
 import { shellHasBridge, shellSetWebTheme, shellSystemTheme, shellUiActive } from "./platform-shell.js";
-
 // 上行回调（打破 import 环）：这些函数住在更上层的模块里，静态 import 会成环，
 // 改由 app.js 在 boot() 之前用 link() 注入；模块内的调用写法与普通函数完全一致。
 let anchoredMenu, closeAnchoredMenu, openMenuAt;
-
 /** app.js 装配注入上层模块函数（boot() 之前一定调用过）。 */
 export function link(deps) {
   ({ anchoredMenu, closeAnchoredMenu, openMenuAt } = deps);
 }
-
 export { loadThinking } from "./session-apply.js";
-
+export { resumeUpdateCenter, resetUpdateCenter } from "./update-panel.js";
 // ---------- 设置面（X4：字号 / 主题 / 本地缓存 / 服务端地址） ----------
-
 export function applyTheme() {
   const mode = normalizeTheme(store(STORE_KEYS.theme));
   // 薄壳内 auto 以原生系统主题为准（旧 WebView 的 prefers-color-scheme 可能不跟随系统 uiMode）；
@@ -74,11 +71,9 @@ export function applyTheme() {
   // 无桥（浏览器/老壳）no-op；boot 冷启与设置切换/系统主题事件都会走到这里。
   shellSetWebTheme(mode);
 }
-
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("pihub:system-theme", () => applyTheme());
 }
-
 export function applyFontScale() {
   const mode = normalizeFontScale(store(STORE_KEYS.fontScale));
   document.documentElement.dataset.font = mode;
@@ -86,14 +81,12 @@ export function applyFontScale() {
   // 字号档位改的是 .messages 的 zoom：行高跟着变，高度表与轨道位置都要重量
   progressRemeasure();
 }
-
 /** 首屏定屏（与 applyTheme/applyFontScale 同批）：落语言偏好 → <html lang> + manifest → 静态 DOM。 */
 export function applyLocale() {
   setLocale(store(STORE_KEYS.locale) ?? "follow");
   applyI18nDom();
   applyShellLocaleOverrides();
 }
-
 /** 切换语言后重渲染可见面（设置/抽屉/输入栏）；不 reload、不动在途会话。 */
 function rerenderLocaleSurfaces() {
   renderSettings();
@@ -101,7 +94,6 @@ function rerenderLocaleSurfaces() {
   renderSendMode();
   renderAttachments();
 }
-
 function historyCacheStats() {
   const keys = historyCacheKeys();
   let bytes = 0;
@@ -112,7 +104,6 @@ function historyCacheStats() {
   }
   return { count: keys.length, bytes };
 }
-
 function buildChips(container, choices, current, onPick, name = "") {
   container.textContent = "";
   if (name) container.setAttribute("role", "radiogroup");
@@ -140,7 +131,6 @@ function buildChips(container, choices, current, onPick, name = "") {
     container.append(chip);
   });
 }
-
 /** 设置面可选组容器（B-15/B-21）：统一用原生 <details class="settings-section">（收起/展开 + 缩进同静态分组），
  *  内含标签 summary + chip-row（buildChips 的 click 监听已存在，不新增入口计数）。 */
 function settingsGroup(host, labelKey) {
@@ -151,7 +141,6 @@ function settingsGroup(host, labelKey) {
   wrap.append(body); section.append(label, wrap); host.append(section);
   return body;
 }
-
 /** B-15（U9 逐项 web 补：发送模式默认 / 缓存开关 / 保留天数 / 未读清理 / 隐藏工作区恢复）+ B-21（off/interval）。 */
 function renderSettingsExtras() {
   const host = $("settings-extra");
@@ -182,7 +171,6 @@ function renderSettingsExtras() {
     loadSessions().catch(() => {}); renderSettings();
   });
 }
-
 export function renderSettings() {
   buildChips($("font-scale-chips"), localizedChoices(FONT_SCALE_CHOICES, FONT_LABEL_KEYS), normalizeFontScale(store(STORE_KEYS.fontScale)), (value) => { store(STORE_KEYS.fontScale, value); applyFontScale(); renderSettings(); }, "font-scale");
   buildChips($("theme-chips"), localizedChoices(THEME_CHOICES, THEME_LABEL_KEYS), normalizeTheme(store(STORE_KEYS.theme)), (value) => { store(STORE_KEYS.theme, value); applyTheme(); renderSettings(); }, "theme");
@@ -196,7 +184,7 @@ export function renderSettings() {
   applyMaxLiveOperatorGate();
 }
 
-/** 设置面板「关于 / 服务端」（只读）：/v1/update + /v1/health 字段；写操作只在 App/CLI 做。 */
+/** 设置面板「关于 / 服务端」只读展示；主动更新由运维面板单独确认。 */
 async function renderServerInfo() {
   const line = $("settings-server");
   const title = $("settings-notes-title");
@@ -610,16 +598,19 @@ registerModalCloser("settings", closeSettings);
 export async function checkUpdate() {
   try {
     const data = await api(endpointPath("update-check"));
-    if (data?.error) {
-      toast(t("settings.updateCheckFailed", { message: data.error }));
-      return;
-    }
+    if (data?.error) { toast(t("settings.updateCheckFailed", { message: data.error })); return; }
     const parts = [t("settings.updateServerLine", { current: data.server.current, latest: data.server.latest ?? "?" })];
     if (data.android?.current) parts.push(t("settings.updateAndroidLine", { current: data.android.current, latest: data.android.latest ?? "?" }));
+    const summary = updateSummaryView({ update: data });
+    if (summary.state === "available" && summary.targetVersion) parts.push(t("opsUpdate.state.available", { target: summary.targetVersion }));
+    else if (summary.state === "up_to_date") parts.push(t("opsUpdate.state.up_to_date"));
+    else if (summary.state === "ahead") parts.push(t("opsUpdate.state.ahead"));
+    else if (summary.state === "check_failed" || summary.state === "unverified") {
+      parts.push(t(summary.state === "check_failed" ? "opsUpdate.state.check_failed" : "opsUpdate.state.unverified", { reason: updateCheckReasonText(summary.checkReason) }));
+    }
+    else if (summary.state === "pending_switch" && summary.targetVersion) parts.push(t("opsUpdate.state.pending_switch", { target: summary.targetVersion, running: summary.running ?? "?" }));
     toast(parts.join(" · "));
-  } catch (err) {
-    toast(t("settings.updateCheckFailed", { message: tError(err) }));
-  }
+  } catch (err) { toast(t("settings.updateCheckFailed", { message: tError(err) })); }
 }
 
 // ---------- 自动更新提示 ----------
@@ -645,15 +636,29 @@ export async function checkUpdateNotice() {
     store(STORE_KEYS.updateCheckedAt, String(Date.now()));
     const data = await api(endpointPath("update-check"));
     const view = updateBannerView(data);
-    if (!view) return;
-    $("update-banner-text").textContent = view.text;
-    if (data?.server?.url) $("update-banner-link").href = data.server.url;
-    // 前 3 条 + 「展开改了什么」：条目全部来自 API 的 server.newer（不在这里写死 changelog）。
-    fillNotes($("update-banner-notes"), view.items);
-    fillNotes($("update-banner-all"), view.all);
-    $("update-banner-all").hidden = true;
-    $("update-banner-more").hidden = view.all.length <= view.items.length;
-    $("update-banner-more").textContent = view.moreLabel;
+    const install = updateInstallNotice(data);
+    const installRow = $("update-install-row");
+    if (installRow) {
+      installRow.hidden = !install;
+      if (install) $("update-install-text").textContent = install.text;
+    }
+    if (!view && !install) return;
+    if (view) {
+      $("update-banner-text").textContent = view.text;
+      $("update-banner-link").hidden = false;
+      if (data?.server?.url) $("update-banner-link").href = data.server.url;
+      fillNotes($("update-banner-notes"), view.items);
+      fillNotes($("update-banner-all"), view.all);
+      $("update-banner-all").hidden = true;
+      $("update-banner-more").hidden = view.all.length <= view.items.length;
+      $("update-banner-more").textContent = view.moreLabel;
+    } else {
+      $("update-banner-text").textContent = "";
+      $("update-banner-link").hidden = true;
+      fillNotes($("update-banner-notes"), []);
+      fillNotes($("update-banner-all"), []);
+      $("update-banner-more").hidden = true;
+    }
     $("update-banner").hidden = false;
   } catch {
     // 离线、内网、旧服务端（404）：不打扰
@@ -714,6 +719,7 @@ registerModalCloser("first-run", dismissFirstRun);
 export function bindPanels() {
   bindSessionDefaults();
   bindPiConfigPanel();
+  bindUpdateCenter({ onOpenPanel: openOpsPanel });
   $("btn-ops-panel").addEventListener("click", () => openOpsPanel());
   $("btn-ops-refresh").addEventListener("click", () => loadOpsPanel());
   $("btn-ops-close").addEventListener("click", closeOpsPanel);

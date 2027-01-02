@@ -1299,5 +1299,26 @@ check(
   );
 }
 
+// ---------- HU-3：Web/薄壳统一更新入口只用 Web 同源实现（不新增原生更新桥/Kotlin 业务） ----------
+{
+  const updatePanelSrc = fs.readFileSync(path.join(WEB, "update-panel.js"), "utf8");
+  const updateModelSrc = fs.readFileSync(path.join(WEB, "update-model.js"), "utf8");
+  installWindow({ native: makeNative(), shell: null });
+  const um = await load("update-model.js");
+  const store = um.putPendingClue(um.parsePendingStore(null), "https://shell.example", "sid-shell", { clientRequestId: "cid-shell", targetVersion: "0.93.23", updateId: null });
+  const scoped = um.getPendingClue(store, "https://shell.example", "sid-other") === null && um.getPendingClue(store, "https://shell.example", "sid-shell")?.clientRequestId === "cid-shell";
+  check(
+    "HU-3 统一更新入口：Web 只用同源生成端点与浏览器存储，不调用 PiHubNative/原生更新桥（薄壳/直连同入口）",
+    updatePanelSrc.includes('endpointPath("admin-update")') &&
+      updatePanelSrc.includes('endpointPath("admin-update-state"') &&
+      updatePanelSrc.includes('endpointPath("admin-status")') &&
+      !/PiHubNative|shellHasBridge|secretRead|secretWrite|setWebTheme/.test(updatePanelSrc) &&
+      !/kernel|Kotlin|android/i.test(updatePanelSrc) &&
+      !/PiHubNative/.test(updateModelSrc) &&
+      scoped,
+    `scoped=${scoped}`,
+  );
+}
+
 console.log(failures ? `FAIL ${failures} 项` : "ALL PASS");
 process.exit(failures ? 1 : 0);

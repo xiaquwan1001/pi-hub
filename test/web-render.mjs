@@ -124,7 +124,7 @@ function freePort() {
  * 运行态场景（过程组展开/收起、关闭按钮）需要在同一个真页面上「现点击再断言」，
  * 静态断言与页面内造假 DOM 都不算数。单条抛异常 ⇒ 记 `{__error}`，由调用方折成 FAIL。
  */
-async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
+async function render(url, { waitMs = 6000, steps = [], prefs = [], preloadScript = null, newWindow = false } = {}) {
   const renderT0 = Date.now();
   let tBrowser = 0;
   let tWait = 0;
@@ -218,16 +218,28 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
 
     await send("session.new", { capabilities: {} });
     await send("session.subscribe", { events: ["log.entryAdded"] });
+    let context;
+    if (newWindow) {
+      const created = await send("browsingContext.create", { type: "window" });
+      context = created.context;
+    } else {
+      const tree = await send("browsingContext.getTree", {});
+      context = tree.contexts[0].context;
+    }
     // 在页面脚本之前装捕获器：uncaught error / unhandledrejection 都记进 window.__errs。
     await send("script.addPreloadScript", {
+      contexts: [context],
       functionDeclaration: `() => {
         window.__errs = [];
         addEventListener("error", (e) => window.__errs.push("ERR " + e.message + " @ " + (e.filename || "") + ":" + e.lineno + ":" + e.colno + "\\n" + (e.error && e.error.stack ? e.error.stack : "")));
         addEventListener("unhandledrejection", (e) => window.__errs.push("REJ " + (e.reason && e.reason.stack ? e.reason.stack : String(e.reason))));
       }`,
     });
-    const tree = await send("browsingContext.getTree", {});
-    const context = tree.contexts[0].context;
+    let preloadId = null;
+    if (preloadScript) {
+      const added = await send("script.addPreloadScript", { contexts: [context], functionDeclaration: preloadScript });
+      preloadId = added?.script ?? null;
+    }
     await send("browsingContext.navigate", { context, url, wait: "complete" });
     await new Promise((r) => setTimeout(r, waitMs));
     tWait = Date.now();
@@ -260,6 +272,55 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
         continue;
       }
       try {
+        if (expression && typeof expression === "object" && (expression.reload || expression.wait || expression.pressKey || expression.tabUntil)) {
+          if (expression.wait) {
+            await new Promise((r) => setTimeout(r, expression.wait));
+            stepValues.push({ wait: expression.wait });
+            continue;
+          }
+          if (expression.reload) {
+            if (preloadId) { try { await send("script.removePreloadScript", { script: preloadId }); } catch { /* ignore */ } }
+            if (preloadScript) {
+              const added = await send("script.addPreloadScript", { contexts: [context], functionDeclaration: preloadScript });
+              preloadId = added?.script ?? null;
+            }
+            const reloadTarget = new URL(url);
+            reloadTarget.searchParams.set("_reload", String(Date.now()));
+            await send("browsingContext.navigate", { context, url: reloadTarget.href, wait: "complete" });
+            await new Promise((r) => setTimeout(r, expression.reloadMs ?? 600));
+            stepValues.push({ reloaded: true });
+            continue;
+          }
+          const keyOf = (name) => ({
+            Enter: { value: "\uE006", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+            Tab: { value: "\uE004", code: "Tab", windowsVirtualKeyCode: 9 },
+            " ": { value: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+            Space: { value: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+            Escape: { value: "\uE00C", code: "Escape", windowsVirtualKeyCode: 27 },
+          }[name] ?? { value: String(name) });
+          const press = (name) => {
+            const def = keyOf(name);
+            const down = { type: "keyDown", ...def };
+            const up = { type: "keyUp", value: def.value, ...(def.code ? { code: def.code } : {}) };
+            return send("input.performActions", { context, actions: [{ type: "key", id: "keyboard", actions: [down, up] }] });
+          };
+          if (expression.pressKey) {
+            await press(expression.pressKey);
+            stepValues.push({ pressKey: expression.pressKey, active: await evaluate("document.activeElement && document.activeElement.id ? document.activeElement.id : ''") });
+            continue;
+          }
+          if (expression.tabUntil) {
+            const targetId = String(expression.tabUntil).replace(/^#/, "");
+            let reached = false; let last = "";
+            for (let i = 0; i < (expression.max ?? 60); i += 1) {
+              await press("Tab");
+              last = await evaluate("document.activeElement && document.activeElement.id ? document.activeElement.id : ''");
+              if (last === targetId) { reached = true; break; }
+            }
+            stepValues.push({ tabUntil: targetId, reached, last });
+            continue;
+          }
+        }
         // .click() 和合成 PointerEvent 都绕过浏览器的指针捕获及 click 重定向。
         if (expression?.pointerClick) {
           const [x, y] = JSON.parse(await evaluate(`(() => {
@@ -4086,6 +4147,936 @@ function allReadRenderChecks(obs) {
   return results;
 }
 
+/** 场景 UPDATE（HU-3）：Web 更新入口/确认提交/查单恢复/严格成功核验（真 DOM + 合成 HTTP 夹具）。 */
+const SCENARIO_UPDATE_CENTER = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const updatePanel = await import(modUrl("update-panel.js"));
+    const appMod = await import(modUrl("app.js"));
+    const i18nMod = await import(modUrl("i18n.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (fn, ms = 2500) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        try { const v = fn(); if (v) return v; } catch {}
+        await wait(20);
+      }
+      return null;
+    };
+    const jsonResponse = (status, payload) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(payload),
+    });
+    const prevFetch = window.fetch;
+    const prevStorage = (() => { try { return localStorage.getItem("pihub.updatePending.v1"); } catch { return null; } })();
+    const prevSessionId = stateMod.state.sessionId;
+    const prevDraftKey = stateMod.state.draftKey;
+    const promptEl = document.getElementById("prompt");
+    const prevPrompt = promptEl ? promptEl.value : "";
+    const itemsRef = stateMod.state.items;
+    const itemsLen = stateMod.state.items.length;
+    const syncCalls = { post: 0, query: [], status: 0 };
+    const fixture = {
+      running: "0.93.22", installed: "0.93.22", webAssets: "web-v1", versionSkew: false, webAssetsSkew: false,
+      sessionId: "sid-A", canOperate: true, canUpdate: true, updateDisabledReason: null,
+      installable: { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null },
+      updateLast: null, mode: "accept",
+      task: { id: "upd-1", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } },
+    };
+    let lastPost = null;
+    const calls = [];
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = String(opts.method || "GET").toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      const rec = { url: u, method, body };
+      calls.push(rec);
+      if (fixture.delayPreflight && method === "GET" && ["/v1/admin/status", "/v1/web/session", "/v1/health", "/v1/update", "/v1/web/csrf"].includes(u)) await wait(fixture.delayPreflight);
+      if (fixture.queryDelayMs && method === "GET" && u.indexOf("/v1/admin/update/") === 0) await wait(fixture.queryDelayMs);
+      if (u.indexOf("/v1/admin/update") === 0 && method === "POST" && u === "/v1/admin/update") {
+        syncCalls.post += 1;
+        lastPost = body;
+        if (fixture.mode === "csrf_error") return jsonResponse(403, { error: { code: "csrf", message: "csrf stale" } });
+        if (fixture.mode === "accept_delayed") {
+          fixture.updateLast = { id: "upd-1", clientRequestId: body.clientRequestId };
+          fixture.task = { ...fixture.task, id: "upd-1", phase: "installed", terminal: false, errorCode: "busy",
+            versions: { ...fixture.task.versions, installed: "0.93.23" } };
+          await wait(fixture.postDelayMs ?? 180);
+          return jsonResponse(202, { ok: true, updateId: "upd-1", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "accept") {
+          fixture.updateLast = { id: "upd-1", clientRequestId: body.clientRequestId };
+          fixture.task = { ...fixture.task, id: "upd-1", phase: "installed", terminal: false, errorCode: "busy",
+            versions: { ...fixture.task.versions, installed: "0.93.23" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-1", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "accept_failed") {
+          fixture.updateLast = { id: "upd-3", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-3", phase: "failed", terminal: true, errorCode: "rollback_failed",
+            versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-3", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "accept_rolled_back") {
+          fixture.updateLast = { id: "upd-4", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-4", phase: "rolled_back", terminal: true, errorCode: "switch_failed",
+            versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } };
+          return jsonResponse(202, { ok: true, updateId: "upd-4", etaMs: 1000, restart: true, deduped: false });
+        }
+        if (fixture.mode === "lose_recover") {
+          fixture.updateLast = { id: "upd-2", clientRequestId: body.clientRequestId };
+          fixture.task = { id: "upd-2", phase: "installed", terminal: false, errorCode: "busy",
+            versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.22", webAssetsVersion: "web-v2" },
+            rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+          throw new TypeError("network lost after submit");
+        }
+        if (fixture.mode === "lose_unconfirmed") {
+          fixture.updateLast = { id: "upd-other", clientRequestId: "someone-other-request" };
+          throw new TypeError("network lost after submit");
+        }
+        return jsonResponse(409, { error: { code: "update_conflict", message: "conflict" } });
+      }
+      if (u.indexOf("/v1/admin/update/") === 0 && method === "GET") {
+        const id = decodeURIComponent(u.slice("/v1/admin/update/".length));
+        syncCalls.query.push(id);
+        if (fixture.task && fixture.task.id === id) return jsonResponse(200, fixture.mismatchQueryId ? { ...fixture.task, id: id + "-wrong" } : fixture.task);
+        return jsonResponse(404, { error: { code: "unknown_update_id", message: "unknown" } });
+      }
+      if (u === "/v1/admin/status") {
+        syncCalls.status += 1;
+        return jsonResponse(200, {
+          ok: true, version: fixture.running,
+          service: { mode: "reexec", installedVersion: fixture.installed, versionSkew: fixture.versionSkew },
+          canOperate: fixture.canOperate, canUpdate: fixture.canUpdate, updateDisabledReason: fixture.updateDisabledReason,
+          counts: { live: 1, working: 1, parked: 0, inactive: 0, revivable: 0 },
+          liveSessions: [{ id: "s-live", title: "任务甲", work: "working", cwd: "/work/a" }],
+          update: { inProgress: Boolean(fixture.updateLast), last: fixture.updateLast },
+        });
+      }
+      if (u === "/v1/update") {
+        return jsonResponse(200, { server: { current: fixture.running, latest: fixture.running, installable: fixture.installable } });
+      }
+      if (u === "/v1/health") {
+        return jsonResponse(200, { ok: true, version: fixture.running, installedVersion: fixture.installed,
+          webAssetsVersion: fixture.webAssets, versionSkew: fixture.versionSkew, webAssetsSkew: fixture.webAssetsSkew, liveSessions: 1 });
+      }
+      if (u === "/v1/web/session") return jsonResponse(200, { ok: true, sessionId: fixture.sessionId });
+      if (u === "/v1/web/csrf") return jsonResponse(200, { csrf: "csrf-fixture" });
+      if (u === "/v1/sessions/sess-update-case") return jsonResponse(200, { session: { id: "sess-update-case" }, index: { id: "sess-update-case" }, live: true });
+      return jsonResponse(200, { ok: true });
+    };
+    try {
+      stateMod.state.sessionId = "sess-update-case";
+      stateMod.state.draftKey = "sess-update-case";
+      if (promptEl) promptEl.value = "保留中的草稿";
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      document.getElementById("btn-settings").click();
+      await wait(30);
+      document.getElementById("btn-ops-panel").click();
+      const loaded = await waitFor(() => document.getElementById("ops-update-state")?.textContent.includes("可更新到"), 2500);
+      const versionsText0 = document.getElementById("ops-update-versions")?.textContent ?? "";
+      const stateText0 = document.getElementById("ops-update-state")?.textContent ?? "";
+      const impactText = document.getElementById("ops-update-impact")?.textContent ?? "";
+      const startBtn = document.getElementById("btn-ops-update-start");
+      const confirmBtn = document.getElementById("btn-ops-update-confirm");
+      const cancelBtn = document.getElementById("btn-ops-update-cancel");
+      const confirmBox = document.getElementById("ops-update-confirm");
+      const progressText = () => document.getElementById("ops-update-progress")?.textContent ?? "";
+      const reasonText = () => document.getElementById("ops-update-reason")?.textContent ?? "";
+
+      // 只读 / 主机禁用 / 检查失败：准确原因、不显示已最新、零写入
+      fixture.canOperate = false; fixture.canUpdate = false; fixture.updateDisabledReason = "host-disabled-fixture";
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const readonlyReason = reasonText();
+      const readonlyStartDisabled = startBtn.disabled === true;
+      const postsReadonly = syncCalls.post;
+      fixture.canOperate = true; fixture.canUpdate = false;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const disabledReason = reasonText();
+      const disabledStartDisabled = startBtn.disabled === true;
+      fixture.canUpdate = true; fixture.installable = { ...fixture.installable, errorCode: "npm_unreachable", checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const failStateText = document.getElementById("ops-update-state")?.textContent ?? "";
+      const failStartDisabled = startBtn.disabled === true;
+      const failNoLatest = !failStateText.includes("已是最新");
+      fixture.installable = { ...fixture.installable, errorCode: null, source: "unknown", checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const unknownSourceState = document.getElementById("ops-update-state")?.textContent ?? "";
+      const unknownSourceStartDisabled = startBtn.disabled === true;
+      const unknownSourceNoLatest = !unknownSourceState.includes("已是最新");
+      const unknownSourceNotSuccess = !progressText().includes("升级成功");
+      fixture.installable = { ...fixture.installable, errorCode: null, source: "npm-registry", checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+
+      // 确认前零写：点开始只展开确认区，不 POST；取消后仍零写
+      startBtn.click(); await wait(20);
+      const confirmShown = confirmBox.hidden === false;
+      const confirmTitle = document.getElementById("ops-update-confirm-title")?.textContent ?? "";
+      const postsBeforeConfirm = syncCalls.post;
+      cancelBtn.click(); await wait(20);
+      const confirmCanceled = confirmBox.hidden === true;
+      const postsAfterCancel = syncCalls.post;
+
+      // 确认一次只写一次（body 冻结字段 + clientRequestId 预先生成）
+      startBtn.click(); await wait(20);
+      const confirmFocused = document.activeElement === confirmBtn && confirmBtn.tagName === "BUTTON" && confirmBtn.getAttribute("type") === "button";
+      confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1 && syncCalls.query.length >= 1, 2500);
+      await wait(120);
+      const postBody = lastPost ? JSON.parse(JSON.stringify(lastPost)) : null;
+      const postCountAfterConfirm = syncCalls.post;
+      const acceptedProgress = progressText();
+      const acceptedNotSuccess = !acceptedProgress.includes("升级成功");
+      const storedRaw = (() => { try { return localStorage.getItem("pihub.updatePending.v1") || ""; } catch { return ""; } })();
+      const storedHasSecret = /token|cookie|password|authorization|csrf/i.test(storedRaw);
+      const storedHasCid = Boolean(postBody && storedRaw.includes(postBody.clientRequestId));
+
+      // installed/busy（目标已装但未生效）不算成功
+      const installedProgress = progressText();
+      const installedNotSuccess = !installedProgress.includes("升级成功") && installedProgress.includes("终态 否");
+
+      // switching 且目标版本在 health/status 可见也不算成功
+      fixture.task.phase = "switching"; fixture.task.errorCode = null;
+      fixture.task.versions = { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" };
+      fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v1";
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const switchingProgress = progressText();
+      const switchingNotSuccess = !switchingProgress.includes("升级成功") && switchingProgress.includes("切换中");
+
+      // 终态 succeeded 但 Web 构建不符 → 不报成功
+      fixture.task.phase = "succeeded"; fixture.task.terminal = true;
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const mismatchProgress = progressText();
+      const mismatchNotSuccess = !mismatchProgress.includes("升级成功") && mismatchProgress.includes("核验未通过");
+
+      // Web 构建/运行/安装版本/无 skew/会话核对一致 → 才报成功；草稿与当前会话保留
+      fixture.webAssets = "web-v2"; fixture.versionSkew = false; fixture.webAssetsSkew = false;
+      await updatePanel.refreshUpdatePanel(); await waitFor(() => progressText().includes("升级成功"), 2500);
+      const successProgress = progressText();
+      const postCountAfterSuccess = syncCalls.post;
+      const draftPreserved = promptEl ? promptEl.value === "保留中的草稿" : false;
+      const sessionPreserved = stateMod.state.sessionId === "sess-update-case";
+      const branchPreserved = stateMod.state.items === itemsRef && stateMod.state.items.length === itemsLen;
+      const sessionDetailChecked = calls.some((c) => c.method === "GET" && c.url === "/v1/sessions/sess-update-case");
+      const clueClearedAfterSuccess = (() => { try { return !localStorage.getItem("pihub.updatePending.v1"); } catch { return true; } })();
+      const queryUsedSuccess = syncCalls.query.includes("upd-1");
+
+      // 英文文案切换（同一入口）
+      i18nMod.setLocale("en", { persist: false });
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const enProgress = progressText();
+      const enHasKeys = enProgress.includes("opsUpdate.");
+      i18nMod.setLocale("zh-CN", { persist: false });
+
+      // 丢失 202：按 update.last.clientRequestId 精确恢复 updateId，不补发
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-B"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "lose_recover";
+      fixture.task = { id: "upd-2", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1, 1500);
+      await waitFor(() => syncCalls.query.includes("upd-2"), 2500);
+      await wait(60);
+      const lostPostBody = lastPost ? JSON.parse(JSON.stringify(lastPost)) : null;
+      const lostRecovered = syncCalls.query.includes("upd-2");
+      const lostPostCount = syncCalls.post;
+      const lostProgress = progressText();
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await wait(120);
+      const onlinePostCount = syncCalls.post;
+      const onlineNoResubmit = onlinePostCount === lostPostCount;
+      fixture.task.phase = "succeeded"; fixture.task.terminal = true; fixture.task.errorCode = null;
+      fixture.task.versions = { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" };
+      fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v2";
+      await updatePanel.refreshUpdatePanel(); await waitFor(() => progressText().includes("升级成功"), 2500);
+      const lostSuccess = progressText().includes("升级成功");
+
+      // 无法唯一对应：不借用最近一次他人成功，不重发，仅重查
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-C"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "lose_unconfirmed";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1, 1500);
+      await wait(150);
+      const unconfirmedProgress = progressText();
+      const unconfirmedNotSuccess = !unconfirmedProgress.includes("升级成功");
+      const unconfirmedNoBorrow = !syncCalls.query.includes("upd-other");
+      const unconfirmedStartDisabled = startBtn.disabled === true;
+      document.getElementById("btn-ops-update-refresh").click();
+      await wait(180);
+      const unconfirmedPostCount = syncCalls.post;
+      const unconfirmedRequeriesOnly = unconfirmedPostCount === 1 && !syncCalls.query.includes("upd-other");
+      const unconfirmedClueKept = (() => { try { return Boolean(localStorage.getItem("pihub.updatePending.v1")); } catch { return false; } })();
+
+      // 失败 + 回退（终态 failed / rolled_back）不报成功
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-D"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept_failed";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => progressText().includes("回退："), 2500);
+      const failedProgress = progressText();
+      const failedNotSuccess = !failedProgress.includes("升级成功") && failedProgress.includes("失败");
+
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-E"; fixture.updateLast = null; fixture.mode = "accept_rolled_back";
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(20); confirmBtn.click();
+      await waitFor(() => progressText().includes("已回退"), 2500);
+      const rolledProgress = progressText();
+      const rolledNotSuccess = !rolledProgress.includes("升级成功") && rolledProgress.includes("已回退");
+
+      // 冷启动重入：旧 sessionId 线索 + 服务端重新鉴权返回匹配 update.last ⇒ 接管并核验成功
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-F"; fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v2";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = { id: "upd-5", clientRequestId: "cid-cold" };
+      fixture.task = { id: "upd-5", phase: "succeeded", terminal: true, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      fixture.mode = "accept";
+      const updateModelMod = await import(modUrl("update-model.js"));
+      const seeded = updateModelMod.putPendingClue(updateModelMod.parsePendingStore(null), location.origin, "sid-old", { clientRequestId: "cid-cold", targetVersion: "0.93.23", updateId: null, at: Date.now() });
+      localStorage.setItem(updateModelMod.UPDATE_PENDING_STORAGE_KEY, updateModelMod.pendingStoreSerialize(seeded));
+      updatePanel.resetUpdateCenter();
+      await updatePanel.resumeUpdateCenter();
+      await waitFor(() => progressText().includes("升级成功"), 2500);
+      const coldSuccess = progressText().includes("升级成功") && progressText().includes("0.93.23");
+      const coldQueried = syncCalls.query.includes("upd-5");
+      const coldClueCleared = !localStorage.getItem(updateModelMod.UPDATE_PENDING_STORAGE_KEY);
+
+      // 提交时复核：身份/能力/目标已变、取消、失联均零写
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-P"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.versionSkew = false; fixture.webAssetsSkew = false;
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept"; fixture.delayPreflight = 0; fixture.mismatchQueryId = false; fixture.queryDelayMs = 0;
+      fixture.task = { id: "upd-1", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0; syncCalls.status = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      fixture.canOperate = false; fixture.canUpdate = false; fixture.updateDisabledReason = "changed-readonly";
+      confirmBtn.click(); await wait(40);
+      const postsAfterReadonlyChange = syncCalls.post;
+      const confirmClosedAfterReadonly = confirmBox.hidden === true;
+      fixture.canOperate = true; fixture.canUpdate = true; fixture.updateDisabledReason = null;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      fixture.installable = { ...fixture.installable, version: "0.93.24", checkedAt: new Date().toISOString() };
+      confirmBtn.click(); await wait(40);
+      const postsAfterTargetChange = syncCalls.post;
+      const confirmClosedAfterTarget = confirmBox.hidden === true;
+      fixture.installable = { ...fixture.installable, version: "0.93.23", checkedAt: new Date().toISOString() };
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      fixture.sessionId = "sid-P2";
+      confirmBtn.click(); await wait(60);
+      const postsAfterIdentityChange = syncCalls.post;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      fixture.delayPreflight = 140;
+      confirmBtn.click(); await wait(20);
+      cancelBtn.click(); await wait(220);
+      const postsAfterCancelPreflight = syncCalls.post;
+      const confirmClosedAfterCancelPreflight = confirmBox.hidden === true;
+      fixture.delayPreflight = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      fixture.delayPreflight = 100;
+      confirmBtn.click(); await wait(10);
+      window.dispatchEvent(new Event("offline"));
+      await wait(160);
+      const postsAfterOfflinePreflight = syncCalls.post;
+      window.dispatchEvent(new Event("online"));
+      fixture.delayPreflight = 0;
+      await wait(40);
+
+      // CSRF 错误不自动重发更新 POST；其他 GET 的 csrf 重试语义不变
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-CSRF"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "csrf_error"; fixture.delayPreflight = 0;
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10);
+      confirmBtn.click(); await wait(180);
+      const csrfErrorPostCount = syncCalls.post;
+      const csrfErrorProgress = progressText();
+      const csrfErrorNotSuccess = !csrfErrorProgress.includes("升级成功");
+      const netMod = await import(modUrl("net.js"));
+      const prevFetch2 = window.fetch;
+      let csrfGetCalls = 0;
+      window.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        if (u === "/v1/test-get-csrf-retry") {
+          csrfGetCalls += 1;
+          if (csrfGetCalls === 1) return jsonResponse(403, { error: { code: "csrf", message: "csrf stale" } });
+          return jsonResponse(200, { ok: true, retried: true });
+        }
+        return prevFetch2(url, opts);
+      };
+      let csrfGetRetried = false;
+      try { const got = await netMod.api("/v1/test-get-csrf-retry"); csrfGetRetried = got?.retried === true && csrfGetCalls === 2; }
+      catch { csrfGetRetried = false; }
+      window.fetch = prevFetch2;
+
+      // 查单响应 id 必须匹配
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-ID"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept"; fixture.mismatchQueryId = true; fixture.queryDelayMs = 0;
+      fixture.task = { id: "upd-id", phase: "succeeded", terminal: true, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0;
+      const mismatchModel = await import(modUrl("update-model.js"));
+      const seededId = mismatchModel.putPendingClue(mismatchModel.parsePendingStore(null), location.origin, "sid-ID", { clientRequestId: "cid-id", targetVersion: "0.93.23", updateId: "upd-id", at: Date.now() });
+      localStorage.setItem(mismatchModel.UPDATE_PENDING_STORAGE_KEY, mismatchModel.pendingStoreSerialize(seededId));
+      await updatePanel.loadUpdateCenter(); await wait(80);
+      const mismatchIdProgress = progressText();
+      const mismatchIdNotSuccess = !mismatchIdProgress.includes("升级成功");
+      const mismatchIdQueried = syncCalls.query.includes("upd-id");
+      const mismatchIdUnconfirmed = mismatchIdProgress.includes("无法唯一确认") || mismatchIdProgress.includes("未确认");
+      fixture.mismatchQueryId = false;
+
+      // 登出/身份更换：清内存定时器与陈旧异步响应；不丢本地同源线索
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-LOG"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept"; fixture.mismatchQueryId = false; fixture.queryDelayMs = 0;
+      fixture.task = { id: "upd-1", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0; syncCalls.status = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1 && syncCalls.query.length >= 1, 2000);
+      fixture.task = { ...fixture.task, phase: "switching", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" } };
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const logQueryBefore = syncCalls.query.length;
+      const logStatusBefore = syncCalls.status;
+      document.getElementById("btn-logout")?.click();
+      await wait(60);
+      const logoutLoginVisible = document.getElementById("login")?.hidden === false;
+      await wait(1200);
+      const logoutStoppedPoll = syncCalls.query.length === logQueryBefore && syncCalls.status === logStatusBefore;
+      await appMod.start(); await wait(80);
+      // 迟到响应：查单在途时登出，响应回来不得写内存/触发成功
+      fixture.updateLast = { id: "upd-slow", clientRequestId: "cid-slow" };
+      fixture.task = { id: "upd-slow", phase: "switching", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      const lateModel = await import(modUrl("update-model.js"));
+      const seededLate = lateModel.putPendingClue(lateModel.parsePendingStore(null), location.origin, "sid-LOG", { clientRequestId: "cid-slow", targetVersion: "0.93.23", updateId: "upd-slow", at: Date.now() });
+      localStorage.setItem(lateModel.UPDATE_PENDING_STORAGE_KEY, lateModel.pendingStoreSerialize(seededLate));
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      fixture.task = { ...fixture.task, phase: "succeeded", terminal: true };
+      fixture.queryDelayMs = 220;
+      const lateRefresh = updatePanel.refreshUpdatePanel();
+      await wait(40);
+      document.getElementById("btn-logout")?.click();
+      await wait(60);
+      await lateRefresh; await wait(80);
+      const lateProgress = progressText();
+      const lateNotSuccess = !lateProgress.includes("升级成功");
+      const lateClueKept = (() => { try { return Boolean(localStorage.getItem(lateModel.UPDATE_PENDING_STORAGE_KEY)); } catch { return false; } })();
+      fixture.queryDelayMs = 0;
+      await appMod.start(); await wait(80);
+
+      // 身份更换（不登出）同样清内存定时器与陈旧响应
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-I1"; fixture.updateLast = null; fixture.mode = "accept";
+      fixture.task = { id: "upd-1", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      syncCalls.post = 0; syncCalls.query.length = 0; syncCalls.status = 0;
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      startBtn.click(); await wait(10); confirmBtn.click();
+      await waitFor(() => syncCalls.post === 1 && syncCalls.query.length >= 1, 2000);
+      fixture.task = { ...fixture.task, phase: "switching", terminal: false };
+      fixture.updateLast = null;
+      await updatePanel.refreshUpdatePanel(); await wait(60);
+      const idChangeQueryBefore = syncCalls.query.length;
+      const idChangeStatusBefore = syncCalls.status;
+      fixture.sessionId = "sid-I2";
+      await updatePanel.loadUpdateCenter(); await wait(20);
+      const idChangeProgress = progressText();
+      const idChangeCleared = !idChangeProgress.includes("切换中");
+      const idChangeQueryAfterLoad = syncCalls.query.length;
+      const idChangeStatusAfterLoad = syncCalls.status;
+      await wait(1000);
+      const idChangeStoppedPoll = syncCalls.query.length === idChangeQueryAfterLoad && syncCalls.status === idChangeStatusAfterLoad;
+
+      // 隐藏/回前台：停轮询；回前台只重查不重发
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      fixture.sessionId = "sid-H"; fixture.running = "0.93.22"; fixture.installed = "0.93.22"; fixture.webAssets = "web-v1";
+      fixture.installable = { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null };
+      fixture.updateLast = null; fixture.mode = "accept"; fixture.mismatchQueryId = false; fixture.queryDelayMs = 0;
+      fixture.task = { id: "upd-H", phase: "switching", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+      const hiddenModel = await import(modUrl("update-model.js"));
+      const seededHidden = hiddenModel.putPendingClue(hiddenModel.parsePendingStore(null), location.origin, "sid-H", { clientRequestId: "cid-H", targetVersion: "0.93.23", updateId: "upd-H", at: Date.now() });
+      localStorage.setItem(hiddenModel.UPDATE_PENDING_STORAGE_KEY, hiddenModel.pendingStoreSerialize(seededHidden));
+      syncCalls.post = 0; syncCalls.query.length = 0; syncCalls.status = 0;
+      await updatePanel.loadUpdateCenter(); await wait(80);
+      let vis = "hidden";
+      try { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis }); } catch {}
+      document.dispatchEvent(new Event("visibilitychange"));
+      const hiddenQueryBefore = syncCalls.query.length;
+      const hiddenStatusBefore = syncCalls.status;
+      await wait(1000);
+      const hiddenPollStopped = syncCalls.query.length === hiddenQueryBefore && syncCalls.status === hiddenStatusBefore;
+      vis = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => syncCalls.query.length > hiddenQueryBefore, 1500);
+      const visibleRequeries = syncCalls.query.length > hiddenQueryBefore && syncCalls.post === 0;
+      try { delete document.visibilityState; } catch {}
+      const hiddenProgress = progressText();
+      const hiddenNotSuccess = !hiddenProgress.includes("升级成功");
+
+      document.getElementById("btn-ops-close")?.click();
+      await wait(20);
+      document.getElementById("settings-close")?.click();
+      return {
+        __upd: "center", loaded: Boolean(loaded), versionsText0, stateText0, impactText,
+        readonlyReason, readonlyStartDisabled, postsReadonly,
+        disabledReason, disabledStartDisabled,
+        failStateText, failStartDisabled, failNoLatest,
+        unknownSourceState, unknownSourceStartDisabled, unknownSourceNoLatest, unknownSourceNotSuccess,
+        confirmShown, confirmTitle, postsBeforeConfirm, confirmCanceled, postsAfterCancel, confirmFocused,
+        postBody, postCountAfterConfirm, acceptedProgress, acceptedNotSuccess,
+        storedHasSecret, storedHasCid,
+        installedProgress, installedNotSuccess,
+        switchingProgress, switchingNotSuccess,
+        mismatchProgress, mismatchNotSuccess,
+        successProgress, postCountAfterSuccess, draftPreserved, sessionPreserved, branchPreserved, sessionDetailChecked,
+        clueClearedAfterSuccess, queryUsedSuccess, enProgress, enHasKeys,
+        lostPostBody, lostRecovered, lostPostCount, lostProgress, onlineNoResubmit, lostSuccess,
+        unconfirmedProgress, unconfirmedNotSuccess, unconfirmedNoBorrow, unconfirmedStartDisabled,
+        unconfirmedPostCount, unconfirmedRequeriesOnly, unconfirmedClueKept,
+        failedProgress, failedNotSuccess, rolledProgress, rolledNotSuccess,
+        coldSuccess, coldQueried, coldClueCleared,
+        postsAfterReadonlyChange, confirmClosedAfterReadonly, postsAfterTargetChange, confirmClosedAfterTarget,
+        postsAfterIdentityChange, postsAfterCancelPreflight, confirmClosedAfterCancelPreflight, postsAfterOfflinePreflight,
+        csrfErrorPostCount, csrfErrorProgress, csrfErrorNotSuccess, csrfGetRetried,
+        mismatchIdProgress, mismatchIdNotSuccess, mismatchIdQueried, mismatchIdUnconfirmed,
+        logoutLoginVisible, logoutStoppedPoll, lateProgress, lateNotSuccess, lateClueKept,
+        idChangeProgress, idChangeCleared, idChangeStoppedPoll,
+        hiddenPollStopped, visibleRequeries, hiddenProgress, hiddenNotSuccess,
+      };
+    } finally {
+      window.fetch = prevFetch;
+      updatePanel.resetUpdateCenter({ clearAllStorage: true });
+      try {
+        if (prevStorage === null) localStorage.removeItem("pihub.updatePending.v1");
+        else localStorage.setItem("pihub.updatePending.v1", prevStorage);
+      } catch {}
+      stateMod.state.sessionId = prevSessionId;
+      stateMod.state.draftKey = prevDraftKey;
+      if (promptEl) promptEl.value = prevPrompt;
+    }
+  } catch (e) { return { __upd: "center", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+/** 场景 UPDATE 判据（HU-3）：确认前零写、一次确认只写一次、终态核验严格、丢单恢复与隔离。 */
+function updateCenterChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const u = (obs.steps ?? []).find((step) => step && step.__upd === "center") ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 UPDATE（HU-3）：面板显示运行/已安装/可安装版本 + 受影响任务清单",
+    u?.loaded === true && u.versionsText0.includes("0.93.22") && u.versionsText0.includes("0.93.23") && u.versionsText0.includes("npm") && u.impactText.includes("任务甲"),
+    err(u) || JSON.stringify({ versions: u?.versionsText0, impact: u?.impactText, loaded: u?.loaded }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：只读/主机禁用/检查失败给准确原因、不显示已最新、不提交",
+    u?.readonlyReason && /只读|operator/.test(u.readonlyReason) && u.readonlyStartDisabled === true && u.postsReadonly === 0 &&
+      u.disabledReason.includes("host-disabled-fixture") && u.disabledStartDisabled === true &&
+      u.failStateText && !u.failStateText.includes("已是最新") && /失败/.test(u.failStateText) && u.failStartDisabled === true && u.failNoLatest === true,
+    err(u) || JSON.stringify({ ro: u?.readonlyReason, dis: u?.disabledReason, fail: u?.failStateText, posts: u?.postsReadonly }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：确认前只展开确认区不 POST；取消零写；确认后 clientRequestId/targetVersion/restart 冻结字段只写一次",
+    u?.confirmShown === true && u.confirmTitle.includes("0.93.23") && u.postsBeforeConfirm === 0 && u.confirmCanceled === true && u.postsAfterCancel === 0 &&
+      u.postCountAfterConfirm === 1 && u.postBody && u.postBody.confirm === "update" && u.postBody.restart === true &&
+      u.postBody.targetVersion === "0.93.23" && typeof u.postBody.clientRequestId === "string" &&
+      u.postBody.clientRequestId.length >= 1 && u.postBody.clientRequestId.length <= 128 &&
+      Object.keys(u.postBody).sort().join(",") === "clientRequestId,confirm,restart,targetVersion" && u.confirmFocused === true,
+    err(u) || JSON.stringify({ post: u?.postBody, posts: u?.postCountAfterConfirm, shown: u?.confirmShown }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：线索只存非秘密标识（无 token/cookie/csrf）且含原 clientRequestId",
+    u?.storedHasSecret === false && u.storedHasCid === true,
+    err(u) || `secret=${u?.storedHasSecret} cid=${u?.storedHasCid}`,
+  );
+  add(
+    "场景 UPDATE（HU-3）：202/installed-busy/switching（目标版本可见）/终态成功但 Web 构建不符 均不算成功",
+    u?.acceptedNotSuccess === true && u.installedNotSuccess === true && u.switchingNotSuccess === true && u.mismatchNotSuccess === true &&
+      !String(u.successProgress ?? "").includes("核验未通过"),
+    err(u) || JSON.stringify({ accepted: u?.acceptedProgress, installed: u?.installedProgress, switching: u?.switchingProgress, mismatch: u?.mismatchProgress }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：仅当终态 succeeded + 原地址健康/目标运行与安装版本/Web 构建一致 + 无 skew + 会话核对一致才报成功；草稿与当前会话保留、线索清除",
+    u?.successProgress.includes("升级成功") && u.successProgress.includes("0.93.23") && u.successProgress.includes("web-v2") &&
+      u.postCountAfterSuccess === 1 && u.draftPreserved === true && u.sessionPreserved === true && u.branchPreserved === true &&
+      u.sessionDetailChecked === true && u.clueClearedAfterSuccess === true && u.queryUsedSuccess === true,
+    err(u) || JSON.stringify({ progress: u?.successProgress, draft: u?.draftPreserved, sess: u?.sessionPreserved, clue: u?.clueClearedAfterSuccess }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：英文文案走键表（不泄漏 opsUpdate.* 键名）",
+    u?.enHasKeys === false && /succeeded/i.test(String(u.enProgress ?? "")),
+    err(u) || `en=${u?.enProgress}`,
+  );
+  add(
+    "场景 UPDATE（HU-3）：丢失 202 按 update.last.clientRequestId 精确恢复 upd-2，不补发；离线/回线不重复 POST；恢复后可核验成功",
+    u?.lostRecovered === true && u.lostPostCount === 1 && u.onlineNoResubmit === true && u.lostSuccess === true,
+    err(u) || JSON.stringify({ recovered: u?.lostRecovered, posts: u?.lostPostCount, online: u?.onlineNoResubmit, success: u?.lostSuccess, progress: u?.lostProgress }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：无法唯一对应时保持未确认、不借用最近一次他人成功、不重发、仅重查、线索保留",
+    u?.unconfirmedNotSuccess === true && u.unconfirmedNoBorrow === true && u.unconfirmedStartDisabled === true &&
+      u.unconfirmedRequeriesOnly === true && u.unconfirmedClueKept === true,
+    err(u) || JSON.stringify({ progress: u?.unconfirmedProgress, borrow: u?.unconfirmedNoBorrow, posts: u?.unconfirmedPostCount }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：冷启动重入（新 sessionId 重新鉴权）凭服务端 update.last 匹配旧线索接管原单并核验成功，线索清除",
+    u?.coldSuccess === true && u.coldQueried === true && u.coldClueCleared === true,
+    err(u) || JSON.stringify({ success: u?.coldSuccess, queried: u?.coldQueried, cleared: u?.coldClueCleared }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：失败/回退终态展示原因与回退信息且不报成功",
+    u?.failedNotSuccess === true && u.failedProgress.includes("回退失败") && u.failedProgress.includes("0.93.22") &&
+      u.rolledNotSuccess === true && u.rolledProgress.includes("切换失败") && u.rolledProgress.includes("0.93.22"),
+    err(u) || JSON.stringify({ failed: u?.failedProgress, rolled: u?.rolledProgress }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：来源 unknown 不显示已最新、不可提交、不报成功",
+    u?.unknownSourceNoLatest === true && u.unknownSourceStartDisabled === true && u.unknownSourceNotSuccess === true &&
+      /来源未知|尚未核实/.test(String(u.unknownSourceState ?? "")),
+    err(u) || JSON.stringify({ state: u?.unknownSourceState, disabled: u?.unknownSourceStartDisabled }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：提交时复核当前身份/能力/目标（已变/取消/失联）均零写",
+    u?.postsAfterReadonlyChange === 0 && u.confirmClosedAfterReadonly === true &&
+      u.postsAfterTargetChange === 0 && u.confirmClosedAfterTarget === true &&
+      u.postsAfterIdentityChange === 0 &&
+      u.postsAfterCancelPreflight === 0 && u.confirmClosedAfterCancelPreflight === true &&
+      u.postsAfterOfflinePreflight === 0,
+    err(u) || JSON.stringify({ ro: u?.postsAfterReadonlyChange, target: u?.postsAfterTargetChange, identity: u?.postsAfterIdentityChange, cancel: u?.postsAfterCancelPreflight, offline: u?.postsAfterOfflinePreflight }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：CSRF 错误不自动重发更新 POST（只 POST 一次）；其他 GET 仍保留 csrf 重试语义",
+    u?.csrfErrorPostCount === 1 && u.csrfErrorNotSuccess === true && u.csrfGetRetried === true,
+    err(u) || JSON.stringify({ posts: u?.csrfErrorPostCount, progress: u?.csrfErrorProgress, getRetried: u?.csrfGetRetried }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：查单响应 id 不匹配时不当作目标任务、不报成功、仅未确认",
+    u?.mismatchIdQueried === true && u.mismatchIdNotSuccess === true && u.mismatchIdUnconfirmed === true,
+    err(u) || JSON.stringify({ progress: u?.mismatchIdProgress, queried: u?.mismatchIdQueried }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：登出/身份更换清内存定时器与迟到响应（不误报成功、保留本地线索）",
+    u?.logoutLoginVisible === true && u.logoutStoppedPoll === true && u.lateNotSuccess === true && u.lateClueKept === true &&
+      u.idChangeCleared === true && u.idChangeStoppedPoll === true,
+    err(u) || JSON.stringify({ logout: u?.logoutStoppedPoll, late: u?.lateProgress, clue: u?.lateClueKept, idCleared: u?.idChangeCleared, idPoll: u?.idChangeStoppedPoll }),
+  );
+  add(
+    "场景 UPDATE（HU-3）：页面隐藏停轮询；回前台只重查不重发、不误报成功",
+    u?.hiddenPollStopped === true && u.visibleRequeries === true && u.hiddenNotSuccess === true,
+    err(u) || JSON.stringify({ stopped: u?.hiddenPollStopped, requery: u?.visibleRequeries, progress: u?.hiddenProgress }),
+  );
+  return results;
+}
+
+/** 场景 UPDATE-KEYBOARD（HU-3）：390×844 窄视口下真实键盘 Tab/Enter 完成确认与提交（非 .click/.focus 冒充键盘）。 */
+const UPDATE_KEYBOARD_FIXTURE = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const updatePanel = await import(modUrl("update-panel.js"));
+    const stateMod = await import(modUrl("state.js"));
+    const jsonResponse = (status, payload) => ({
+      ok: status >= 200 && status < 300, status, headers: { get: () => null }, text: async () => JSON.stringify(payload),
+    });
+    const kb = window.__updateKb = { post: 0, query: [], status: 0, postBody: null, mode: "accepted" };
+    const fixture = window.__updateKbFixture = {
+      running: "0.93.22", installed: "0.93.22", webAssets: "web-v1", sessionId: "sid-KB",
+      canOperate: true, canUpdate: true, updateDisabledReason: null,
+      installable: { version: "0.93.23", source: "npm-registry", checkedAt: new Date().toISOString(), errorCode: null },
+      updateLast: null,
+      task: { id: "upd-kb", phase: "accepted", terminal: false, errorCode: null,
+        versions: { target: "0.93.23", installed: "0.93.22", running: "0.93.22", webAssetsVersion: "web-v2" },
+        rollback: { attempted: false, restoredVersion: null, reasonCode: null } },
+    };
+    const prevFetch = window.fetch;
+    window.__updateKbPrevFetch = prevFetch;
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = String(opts.method || "GET").toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      if (u === "/v1/admin/update" && method === "POST") {
+        kb.post += 1; kb.postBody = body;
+        fixture.updateLast = { id: "upd-kb", clientRequestId: body.clientRequestId };
+        fixture.running = "0.93.23"; fixture.installed = "0.93.23"; fixture.webAssets = "web-v2";
+        fixture.task = { id: "upd-kb", phase: "succeeded", terminal: true, errorCode: null,
+          versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+          rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+        return jsonResponse(202, { ok: true, updateId: "upd-kb", etaMs: 1000, restart: true, deduped: false });
+      }
+      if (u.indexOf("/v1/admin/update/") === 0 && method === "GET") {
+        const id = decodeURIComponent(u.slice("/v1/admin/update/".length));
+        kb.query.push(id);
+        if (fixture.task && fixture.task.id === id) return jsonResponse(200, fixture.task);
+        return jsonResponse(404, { error: { code: "unknown_update_id", message: "unknown" } });
+      }
+      if (u === "/v1/admin/status") {
+        kb.status += 1;
+        return jsonResponse(200, { ok: true, version: fixture.running, service: { mode: "reexec", installedVersion: fixture.installed },
+          canOperate: fixture.canOperate, canUpdate: fixture.canUpdate, updateDisabledReason: fixture.updateDisabledReason,
+          counts: { live: 1, working: 1, parked: 0 }, liveSessions: [{ id: "s-live", title: "任务甲", work: "working", cwd: "/work/a" }],
+          update: { inProgress: Boolean(fixture.updateLast), last: fixture.updateLast } });
+      }
+      if (u === "/v1/update") return jsonResponse(200, { server: { current: fixture.running, latest: fixture.running, installable: fixture.installable } });
+      if (u === "/v1/health") return jsonResponse(200, { ok: true, version: fixture.running, installedVersion: fixture.installed,
+        webAssetsVersion: fixture.webAssets, versionSkew: false, webAssetsSkew: false, liveSessions: 1 });
+      if (u === "/v1/web/session") return jsonResponse(200, { ok: true, sessionId: fixture.sessionId });
+      if (u === "/v1/web/csrf") return jsonResponse(200, { csrf: "csrf-kb" });
+      if (u === "/v1/sessions/sess-kb") return jsonResponse(200, { session: { id: "sess-kb" }, index: { id: "sess-kb" }, live: true });
+      return prevFetch(url, opts);
+    };
+    stateMod.state.sessionId = "sess-kb";
+    stateMod.state.draftKey = "sess-kb";
+    const promptEl = document.getElementById("prompt");
+    if (promptEl) promptEl.value = "键盘流程草稿";
+    window.__kbItemsRef = stateMod.state.items;
+    const itemsLen = stateMod.state.items.length;
+    updatePanel.resetUpdateCenter({ clearAllStorage: true });
+    document.getElementById("btn-settings")?.click();
+    await wait(30);
+    document.getElementById("btn-ops-panel")?.click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 2000) {
+      const st = document.getElementById("ops-update-state")?.textContent ?? "";
+      const btn = document.getElementById("btn-ops-update-start");
+      if (st.includes("可更新到") && btn && btn.disabled === false) break;
+      await wait(20);
+    }
+    return { __kb: "fixture", ok: true, itemsLen };
+  } catch (e) { return { __kb: "fixture", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_UPDATE_KEYBOARD_MID = `(async () => {
+  try {
+    const confirm = document.getElementById("ops-update-confirm");
+    const confirmBtn = document.getElementById("btn-ops-update-confirm");
+    const r = confirmBtn ? confirmBtn.getBoundingClientRect() : null;
+    return { __kb: "mid", confirmShown: confirm?.hidden === false, active: document.activeElement?.id ?? "",
+      postCount: window.__updateKb?.post ?? -1,
+      confirmRect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null };
+  } catch (e) { return { __kb: "mid", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_UPDATE_KEYBOARD_CHECK = `(async () => {
+  try {
+    ${MODULE_URL_HELPER}
+    const kb = window.__updateKb || {};
+    const fixture = window.__updateKbFixture || {};
+    const progress = document.getElementById("ops-update-progress")?.textContent ?? "";
+    const stateMod = await import(modUrl("state.js"));
+    const prevFetch = window.__updateKbPrevFetch;
+    if (prevFetch) window.fetch = prevFetch;
+    const clueRaw = (() => { try { return localStorage.getItem("pihub.updatePending.v1"); } catch { return null; } })();
+    return { __kb: "check", postCount: kb.post ?? -1, query: kb.query ?? [], postBody: kb.postBody ?? null,
+      progress, clueCleared: !clueRaw, draftPreserved: document.getElementById("prompt")?.value === "键盘流程草稿",
+      sessionPreserved: stateMod.state.sessionId === "sess-kb",
+      branchPreserved: stateMod.state.items === window.__kbItemsRef,
+      itemsLen: stateMod.state.items.length,
+      viewport: { w: window.innerWidth, h: window.innerHeight } };
+  } catch (e) { return { __kb: "check", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+function updateKeyboardChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const steps = obs?.steps ?? [];
+  const fixture = steps.find((st) => st && st.__kb === "fixture") ?? null;
+  const tabs = steps.find((st) => st && st.tabUntil === "btn-ops-update-start") ?? null;
+  const mid = steps.find((st) => st && st.__kb === "mid") ?? null;
+  const check = steps.find((st) => st && st.__kb === "check") ?? null;
+  const presses = steps.filter((st) => st && st.pressKey === "Enter");
+  const rect = mid?.confirmRect;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 UPDATE-KEYBOARD（HU-3）：390×844 窄视口真实 Tab 聚焦开始按钮 + 真实 Enter 展开确认（零 POST）",
+    fixture?.ok === true && tabs?.reached === true && mid?.confirmShown === true &&
+      mid?.active === "btn-ops-update-confirm" && mid?.postCount === 0 &&
+      presses.length >= 1 && rect && rect.left >= 0 && rect.right <= 390 && rect.top >= 0 && rect.bottom <= 844 && rect.width > 0 && rect.height > 0,
+    err(mid) || JSON.stringify({ tabs, mid, fixtureOk: fixture?.ok }),
+  );
+  add(
+    "场景 UPDATE-KEYBOARD（HU-3）：真实 Enter 只提交一次（冻结字段）、查单并严格核验成功；草稿/会话/分支保留",
+    check?.postCount === 1 && Array.isArray(check.query) && check.query.includes("upd-kb") &&
+      String(check.progress ?? "").includes("升级成功") && check.clueCleared === true &&
+      check.draftPreserved === true && check.sessionPreserved === true && check.branchPreserved === true &&
+      check.postBody && check.postBody.confirm === "update" && check.postBody.restart === true &&
+      check.postBody.targetVersion === "0.93.23" && typeof check.postBody.clientRequestId === "string",
+    err(check) || JSON.stringify({ check, presses }),
+  );
+  add(
+    "场景 UPDATE-KEYBOARD（HU-3）：键盘流程页面零脚本错误",
+    Array.isArray(obs?.errors) && obs.errors.length === 0,
+    obs?.errors?.[0] ?? "",
+  );
+  return results;
+}
+
+/** 场景 UPDATE-RELOAD（HU-3）：真实页面 reload 后按原会话线索恢复查单并核验（不重发 POST）。 */
+const UPDATE_RELOAD_PRELOAD = `() => {
+  const KEY = "pihub.test.updateFixture.v1";
+  const readFixture = () => { try { const raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+  const writeFixture = (v) => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch {} };
+  try {
+    const h = location.hash || "";
+    const i = h.indexOf("updateFixture=");
+    if (i >= 0 && !localStorage.getItem(KEY)) {
+      const cfg = JSON.parse(decodeURIComponent(h.slice(i + "updateFixture=".length)));
+      if (cfg.rememberedSession) localStorage.setItem("pihub.session", cfg.rememberedSession);
+      if (cfg.installable && cfg.installable.checkedAt === "now") cfg.installable.checkedAt = new Date().toISOString();
+      cfg.counts = { fetch: 0, post: 0, query: [], events: [] };
+      writeFixture(cfg);
+    }
+  } catch {}
+  const json = (status, payload) => ({ ok: status >= 200 && status < 300, status, headers: { get: () => null }, text: async () => JSON.stringify(payload), json: async () => payload });
+  const orig = window.fetch.bind(window);
+  window.fetch = async (url, opts = {}) => {
+    const f = readFixture();
+    if (!f || !f.enabled) return orig(url, opts);
+    const u = String(url);
+    const method = String(opts.method || "GET").toUpperCase();
+    f.counts = f.counts || { fetch: 0, post: 0, query: [], events: [] };
+    f.counts.fetch += 1;
+    if (f.counts.events.length < 300) f.counts.events.push(method + " " + u);
+    if (u === "/v1/admin/update" && method === "POST") f.counts.post += 1;
+    if (u.indexOf("/v1/admin/update/") === 0 && method === "GET") f.counts.query.push(decodeURIComponent(u.slice("/v1/admin/update/".length)));
+    if (u === "/v1/web/session") { writeFixture(f); return json(200, { ok: true, sessionId: f.sessionId }); }
+    if (u === "/v1/update") { writeFixture(f); return json(200, { server: { current: f.running, latest: f.running, installable: f.installable } }); }
+    if (u === "/v1/health") { writeFixture(f); return json(200, { ok: true, version: f.running, installedVersion: f.installed, webAssetsVersion: f.webAssets, versionSkew: false, webAssetsSkew: false, liveSessions: 1 }); }
+    if (u === "/v1/admin/status") { writeFixture(f); return json(200, { ok: true, version: f.running, service: { mode: "reexec", installedVersion: f.installed }, canOperate: true, canUpdate: true, updateDisabledReason: null, counts: { live: 1, working: 1, parked: 0 }, liveSessions: [{ id: "s-live", title: "任务甲", work: "working", cwd: "/work/a" }], update: { inProgress: Boolean(f.updateLast), last: f.updateLast || null } }); }
+    if (u === "/v1/web/csrf") { writeFixture(f); return json(200, { csrf: "csrf-reload" }); }
+    if (u.indexOf("/v1/admin/update/") === 0 && method === "GET") {
+      const id = decodeURIComponent(u.slice("/v1/admin/update/".length));
+      writeFixture(f);
+      if (f.task && f.task.id === id) return json(200, f.task);
+      return json(404, { error: { code: "unknown_update_id", message: "unknown" } });
+    }
+    if (u === "/v1/admin/update" && method === "POST") { writeFixture(f); return json(409, { error: { code: "update_conflict", message: "unexpected post on reload" } }); }
+    if (u === "/v1/sessions" || u.indexOf("/v1/sessions?") === 0) {
+      writeFixture(f);
+      return json(200, { sessions: [{ id: "sess-orig", title: "原聊天", cwd: "/work/a", updatedAt: new Date().toISOString(), model: "m" }], total: 1, truncated: false });
+    }
+    if (u === "/v1/sessions/sess-orig") { writeFixture(f); return json(200, { session: { id: "sess-orig", live: false }, index: { id: "sess-orig" }, id: "sess-orig", live: false }); }
+    if (u.indexOf("/v1/sessions/sess-orig/history") === 0) {
+      writeFixture(f);
+      return json(200, { messages: [{ role: "user", entryId: "u1", text: "恢复的聊天", ts: 1 }, { role: "assistant", entryId: "a1", text: "原回答", ts: 2 }], total: 2, nextBefore: null });
+    }
+    if (u.indexOf("/v1/sessions/sess-orig/state") === 0 || u.indexOf("/v1/sessions/sess-orig/stats") === 0 || u.indexOf("/v1/sessions/sess-orig/marks") === 0) {
+      writeFixture(f);
+      return json(200, {});
+    }
+    return orig(url, opts);
+  };
+}`;
+
+const SCENARIO_UPDATE_RELOAD_SEED = `(async () => {
+  try {
+    const KEY = "pihub.test.updateFixture.v1";
+    const f = JSON.parse(localStorage.getItem(KEY));
+    f.sessionId = "sid-new";
+    f.running = "0.93.23"; f.installed = "0.93.23"; f.webAssets = "web-v2";
+    f.updateLast = { id: "upd-reload", clientRequestId: "cid-reload" };
+    f.task = { id: "upd-reload", phase: "succeeded", terminal: true, errorCode: null,
+      versions: { target: "0.93.23", installed: "0.93.23", running: "0.93.23", webAssetsVersion: "web-v2" },
+      rollback: { attempted: false, restoredVersion: null, reasonCode: null } };
+    f.counts.reloadAt = f.counts.events.length;
+    localStorage.setItem(KEY, JSON.stringify(f));
+    const origin = location.origin;
+    const store = { version: 1, hosts: { [origin]: { sessions: { "sid-old": { clientRequestId: "cid-reload", targetVersion: "0.93.23", updateId: null, at: Date.now() } } } } };
+    localStorage.setItem("pihub.updatePending.v1", JSON.stringify(store));
+    return { __reload: "seed", ok: true, remembered: localStorage.getItem("pihub.session") };
+  } catch (e) { return { __reload: "seed", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_UPDATE_RELOAD_CHECK = `(async () => {
+  try {
+    const KEY = "pihub.test.updateFixture.v1";
+    const f = JSON.parse(localStorage.getItem(KEY));
+    const events = f.counts.events.slice(f.counts.reloadAt || 0);
+    const histIdx = events.findIndex((e) => e.indexOf("/v1/sessions/sess-orig/history") >= 0);
+    const queryIdx = events.findIndex((e) => e === "GET /v1/admin/update/upd-reload");
+    const detailIdx = events.findIndex((e, i) => i > histIdx && e === "GET /v1/sessions/sess-orig" && i > queryIdx);
+    const progress = document.getElementById("ops-update-progress")?.textContent ?? "";
+    const messages = document.getElementById("messages")?.textContent ?? "";
+    const clueRaw = (() => { try { return localStorage.getItem("pihub.updatePending.v1"); } catch { return null; } })();
+    return { __reload: "check", postCount: f.counts.post, query: f.counts.query, eventsCount: events.length,
+      events: events.slice(0, 30),
+      histIdx, queryIdx, detailIdx, progress, messages, clueCleared: !clueRaw,
+      remembered: localStorage.getItem("pihub.session") };
+  } catch (e) { return { __reload: "check", thrown: String((e && e.stack) || e) }; }
+})()`;
+
+function updateReloadChecks(obs) {
+  const results = [];
+  const add = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail: String(detail ?? "") });
+  const steps = obs?.steps ?? [];
+  const seed = steps.find((st) => st && st.__reload === "seed") ?? null;
+  const check = steps.find((st) => st && st.__reload === "check") ?? null;
+  const reloaded = steps.find((st) => st && st.reloaded === true) ?? null;
+  const err = (v) => (v?.thrown ? `${v.thrown}` : v?.__error ? `页面求值异常：${v.__error}` : "");
+  add(
+    "场景 UPDATE-RELOAD（HU-3）：真实浏览上下文 reload 后恢复原聊天、按旧线索查单并严格核验成功（零重发 POST）",
+    seed?.ok === true && reloaded?.reloaded === true &&
+      check?.postCount === 0 && Array.isArray(check.query) && check.query.includes("upd-reload") &&
+      String(check.progress ?? "").includes("升级成功") && String(check.progress ?? "").includes("web-v2") &&
+      String(check.messages ?? "").includes("恢复的聊天") && check.clueCleared === true &&
+      check.remembered === "sess-orig",
+    err(check) || JSON.stringify({ seed, check, reloaded }),
+  );
+  add(
+    "场景 UPDATE-RELOAD（HU-3）：启动顺序先恢复原会话历史，再查更新单并核验会话",
+    check?.histIdx >= 0 && check.queryIdx > check.histIdx && check.detailIdx > check.queryIdx && check.detailIdx >= 0,
+    err(check) || JSON.stringify({ histIdx: check?.histIdx, queryIdx: check?.queryIdx, detailIdx: check?.detailIdx, events: check?.eventsCount }),
+  );
+  add(
+    "场景 UPDATE-RELOAD（HU-3）：真实 reload 后页面零脚本错误",
+    Array.isArray(obs?.errors) && obs.errors.length === 0,
+    obs?.errors?.[0] ?? "",
+  );
+  return results;
+}
+
 /** 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置弹层入口 → 概览/计数/会话/诊断 → 关闭）。 */
 const SCENARIO_OPS_PANEL = `(async () => {
   try {
@@ -7319,6 +8310,10 @@ const RUNTIME_STEPS = [
   SCENARIO_ALL_READ,
   // 场景 OPS（session-ops-panel-r1 Phase 1）：只读运维面板（设置入口 → 概览/计数/会话/诊断 → 关闭）
   SCENARIO_OPS_PANEL,
+  // 场景 UPDATE（HU-3）：更新入口/确认提交/查单恢复/严格成功核验（真 DOM + 合成 HTTP 夹具）
+  { viewport: { width: 390, height: 844 } },
+  SCENARIO_UPDATE_CENTER,
+  { viewport: { width: 1400, height: 900 } },
   // 场景 P（web-scroll-top-jitter-r1 T1–T5）：上翻加载更早的回拉/级联/整屏重建/触发闸/保锚回归
   ...P_STEPS,
   // 场景 N5（user-todo-20261220-r2）：每轮 5 键 icon + 用户气泡 icon（真 DOM）
@@ -8969,7 +9964,7 @@ async function renderWith(root, options) {
   const saved = process.env.PI_HUB_WEB_ROOT;
   if (root) process.env.PI_HUB_WEB_ROOT = root;
   try {
-    return { obs: await render(base, options), error: "" };
+    return { obs: await render(options?.url || base, options), error: "" };
   } catch (err) {
     return { obs: null, error: err.message };
   } finally {
@@ -9841,6 +10836,7 @@ if (ORCHESTRATE) {
       reportResults(qrRenderChecks(obs));
       reportResults(allReadRenderChecks(obs));
       reportResults(opsPanelRenderChecks(obs));
+      reportResults(updateCenterChecks(obs));
       reportResults(prependRenderChecks(obs));
       reportResults(n5RenderChecks(obs));
       const trees = obs.steps.filter((st) => st?.__rw === "tree");
@@ -9855,6 +10851,37 @@ if (ORCHESTRATE) {
       reportResults(termRenderChecks(obs));
       reportResults(r9RenderChecks(obs));
     }
+  }
+  if (needMainRender) {
+    let kbRun = { obs: null, error: "" };
+    try {
+      kbRun = await renderWith(null, { waitMs: 4000, newWindow: true, steps: [
+        { viewport: { width: 390, height: 844 } },
+        UPDATE_KEYBOARD_FIXTURE,
+        { tabUntil: "#btn-ops-update-start", max: 80 },
+        { pressKey: "Enter" },
+        { wait: 60 },
+        SCENARIO_UPDATE_KEYBOARD_MID,
+        { pressKey: "Enter" },
+        { wait: 450 },
+        SCENARIO_UPDATE_KEYBOARD_CHECK,
+      ] });
+    } catch (err) { kbRun.error = err.message; }
+    if (!kbRun.obs) skip("web-render update 键盘场景（Firefox 起不来/驱动失败）", kbRun.error);
+    else reportResults(updateKeyboardChecks(kbRun.obs));
+
+    let reloadRun = { obs: null, error: "" };
+    try {
+      const reloadConfig = { enabled: true, sessionId: "sid-old", rememberedSession: "sess-orig", running: "0.93.22", installed: "0.93.22", webAssets: "web-v1", updateLast: null, task: null, installable: { version: "0.93.23", source: "npm-registry", checkedAt: "now", errorCode: null } };
+      const reloadUrl = base + "#updateFixture=" + encodeURIComponent(JSON.stringify(reloadConfig));
+      reloadRun = await renderWith(null, { waitMs: 1500, url: reloadUrl, preloadScript: UPDATE_RELOAD_PRELOAD, steps: [
+        SCENARIO_UPDATE_RELOAD_SEED,
+        { reload: true, reloadMs: 1800 },
+        SCENARIO_UPDATE_RELOAD_CHECK,
+      ] });
+    } catch (err) { reloadRun.error = err.message; }
+    if (!reloadRun.obs) skip("web-render update 真实重载场景（Firefox 起不来/驱动失败）", reloadRun.error);
+    else reportResults(updateReloadChecks(reloadRun.obs));
   }
   // 场景 LOCALE（dispatch-r15 W-I18N）：单独一次渲染（profile 写 intl.accept_languages=en-US）
   if (needLocaleRender && (selectedScenarioIds || mainObs)) {

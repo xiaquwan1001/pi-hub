@@ -9,6 +9,7 @@ import { endpointPath } from "./protocol-path.js";
 import { t, tError } from "./i18n.js";
 import { formatUptime, liveLivenessOf } from "./model.js";
 import { closeModal, openModal, registerModalCloser } from "./modal-focus.js";
+import { loadUpdateCenter } from "./update-panel.js";
 
 // Q7/P1-2 UI 降级：探测当前网页会话是否具备 operator 写能力（结果只用于置灰/引导，服务端仍每次强制 operator 门）。
 // 探针 = GET /v1/admin/diagnostics：operator → 200 且 operator:true；未授权/只读 cookie → 403；
@@ -220,6 +221,7 @@ export async function loadOpsPanel() {
   renderOpsCounts(status);
   renderOpsSessions(status);
   renderOpsDiagnostics(diag);
+  loadUpdateCenter().catch(() => {});
 }
 
 export async function openOpsPanel() {
