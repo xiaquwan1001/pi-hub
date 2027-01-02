@@ -913,6 +913,11 @@ function persistentAccepted(record, id) {
       ["missing web evidence", { phase: "succeeded", terminal: true, errorCode: null, versions: { ...facts, webAssetsVersion: null }, rollback: { attempted: false } }, false],
       ["rollback contradiction", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: true, restoredVersion: "0.93.22", reasonCode: "switch_failed" } }, false],
       ["id mismatch", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, wrongId: true }, false],
+      ["bluegreen drain complete", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, mode: "bluegreen", drain: { drained: true, deferred: false } }, true],
+      ["bluegreen drain deferred", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, mode: "bluegreen", drain: { drained: false, deferred: true } }, false],
+      ["bluegreen not drained", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: { attempted: false }, mode: "bluegreen", drain: { drained: false, deferred: false } }, false],
+      ["rollback missing attempted", { phase: "succeeded", terminal: true, errorCode: null, versions: facts, rollback: {} }, false],
+      ["unknown error code", { phase: "succeeded", terminal: true, errorCode: "other_failure", versions: facts, rollback: { attempted: false } }, false],
     ];
     for (const [name, j, expectSuccess] of cases) {
       const dir = fs.mkdtempSync(path.join(tmp, "journal-case-"));
@@ -945,6 +950,46 @@ function persistentAccepted(record, id) {
     }
     const soloStatus = await solo.control.status({ principalKey: "primary" });
     check("无发起者证明的 journal-only 不得开放详情/线索（404 + last=null）", soloErr?.status === 404 && soloStatus.update.last === null, JSON.stringify({ status: soloErr?.status, last: soloStatus.update.last }));
+  }
+  // 旧版 0.93.22 update.json（无 phase/terminal）：ok/failed 是已完成终态，running/未决/未知不得误放。
+  for (const [state, expectedFree] of [["ok", true], ["failed", true], ["running", false], ["mystery", false]]) {
+    const dir = fs.mkdtempSync(path.join(tmp, "legacy-update-"));
+    let calls = 0;
+    const legacy = { id: `legacy-${state}`, state, at: "2026-12-07T00:00:00.000Z", restart: true };
+    if (state === "ok" || state === "failed") Object.assign(legacy, { finishedAt: "2026-12-07T00:01:00.000Z", exitCode: state === "ok" ? 0 : 1 });
+    fs.writeFileSync(path.join(dir, STATE_FILES.update), JSON.stringify(legacy));
+    const a = makeAdmin({ dir, env: {}, runHotUpdateImpl: async (opts) => { calls += 1; return successResult(opts.updateId); } });
+    const beforeStatus = await a.control.status({ principalKey: "primary" });
+    let statusCode = 202;
+    let accepted = null;
+    try {
+      accepted = await a.control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: `legacy-${state}-req`, initiatorKey: "primary" });
+    } catch (e) {
+      statusCode = e?.status ?? 0;
+    }
+    for (let i = 0; i < 80 && a.control.updateInProgress; i += 1) await new Promise((r) => setTimeout(r, 5));
+    if (expectedFree) {
+      check(`旧终态 update.json ${state} ⇒ 状态空闲且新单可受理`, beforeStatus.update.inProgress === false && statusCode === 202 && accepted?.deduped === false && calls === 1, JSON.stringify({ inProgress: beforeStatus.update.inProgress, statusCode, calls }));
+    } else {
+      check(`旧未决/未知 update.json ${state} ⇒ 状态忙且新单 409`, beforeStatus.update.inProgress === true && statusCode === 409 && calls === 0, JSON.stringify({ inProgress: beforeStatus.update.inProgress, statusCode, calls }));
+    }
+  }
+  // runner 返回同一路径：自称成功但矛盾/缺证 ⇒ 落盘与后续查询都降级 unconfirmed。
+  for (const [name, patch] of [
+    ["bluegreen drain deferred", { mode: "bluegreen", drain: { drained: false, deferred: true } }],
+    ["rollback missing attempted", { rollback: {} }],
+    ["unknown errorCode", { errorCode: "other_failure" }],
+  ]) {
+    const dir = fs.mkdtempSync(path.join(tmp, "runner-evidence-"));
+    const key = `runner-${name.replace(/[^a-z]+/g, "-")}`;
+    const a = makeAdmin({ dir, env: {}, runHotUpdateImpl: async (opts) => ({ ...successResult(opts.updateId), ...patch }) });
+    const res = await a.control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: key, initiatorKey: "primary" });
+    for (let i = 0; i < 80 && a.control.updateInProgress; i += 1) await new Promise((r) => setTimeout(r, 5));
+    const detail = a.control.updateState(res.updateId, { principalKey: "primary" });
+    const last = (await a.control.status({ principalKey: "primary" })).update.last;
+    const replay = await a.control.scheduleUpdate({ confirm: "update", restart: true, targetVersion: "0.94.0", clientRequestId: key, initiatorKey: "primary" });
+    const isSuccess = (x) => x?.phase === "succeeded" && x?.terminal === true;
+    check(`runner 返回 ${name} ⇒ detail/last/replay 均不报成功`, detail.phase === "unconfirmed" && detail.terminal === false && !isSuccess(detail) && !isSuccess(last) && !isSuccess({ phase: replay.phase, terminal: replay.terminal }), JSON.stringify({ detail: detail.phase, last: last?.phase, replay: replay.phase }));
   }
 }
 

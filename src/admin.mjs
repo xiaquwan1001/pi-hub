@@ -199,6 +199,8 @@ function normalizeFactsDetail(detail = {}) {
   if (PHASES.includes(detail.phase)) out.phase = detail.phase;
   if (typeof detail.terminal === "boolean") out.terminal = detail.terminal;
   if (detail.errorCode === null || ERROR_CODES.includes(detail.errorCode)) out.errorCode = detail.errorCode;
+  // 未知非空错误不得被归一化清空成 null（那会把矛盾误当成功证据）；保守记为 unconfirmed。
+  else if (detail.errorCode !== undefined) out.errorCode = "unconfirmed";
   if (detail.versions && typeof detail.versions === "object") {
     out.versions = {
       target: detail.versions.target ?? null,
@@ -209,7 +211,8 @@ function normalizeFactsDetail(detail = {}) {
   }
   if (detail.rollback && typeof detail.rollback === "object") {
     out.rollback = {
-      attempted: detail.rollback.attempted === true,
+      // 缺 attempted 不得归一化成 false；留 null 让成功证据校验拒绝缺证。
+      attempted: typeof detail.rollback.attempted === "boolean" ? detail.rollback.attempted : null,
       restoredVersion: detail.rollback.restoredVersion ?? null,
       reasonCode: detail.rollback.reasonCode ?? null,
     };
@@ -217,17 +220,20 @@ function normalizeFactsDetail(detail = {}) {
   if (typeof detail.restartId === "string" && SAFE_TASK_ID.test(detail.restartId)) out.restartId = detail.restartId;
   if (detail.mode === "reexec" || detail.mode === "bluegreen") out.mode = detail.mode;
   if (detail.drain && typeof detail.drain === "object") {
-    out.drain = { drained: detail.drain.drained === true, deferred: detail.drain.deferred === true };
+    out.drain = {
+      drained: typeof detail.drain.drained === "boolean" ? detail.drain.drained : null,
+      deferred: typeof detail.drain.deferred === "boolean" ? detail.drain.deferred : null,
+    };
   }
   return out;
 }
 
-/** 成功证据必须完整且与确认的 ID/目标/Web 构建/回退事实一致；矛盾或缺证一律不得报成功。 */
+/** 成功证据必须完整且与确认的 ID/目标/Web 构建/回退/排空事实一致；矛盾或缺证一律不得报成功。 */
 function successFactsConsistent(record, facts) {
   const target = typeof record?.targetVersion === "string" ? record.targetVersion : null;
   if (!target) return false;
   if (!facts || facts.phase !== "succeeded" || facts.terminal !== true) return false;
-  if (facts.errorCode !== null && facts.errorCode !== undefined) return false;
+  if (facts.errorCode !== null) return false;
   if (facts.id !== undefined && facts.id !== null && facts.id !== record.id) return false;
   const v = facts.versions;
   if (!v || typeof v !== "object") return false;
@@ -235,9 +241,15 @@ function successFactsConsistent(record, facts) {
   if (typeof v.webAssetsVersion !== "string" || !v.webAssetsVersion.trim()) return false;
   const rb = facts.rollback;
   if (!rb || typeof rb !== "object") return false;
-  if (rb.attempted === true) return false;
+  if (rb.attempted !== false) return false;
   if (rb.restoredVersion !== null && rb.restoredVersion !== undefined) return false;
   if (rb.reasonCode !== null && rb.reasonCode !== undefined) return false;
+  if (facts.drain !== undefined && facts.drain !== null) {
+    if (typeof facts.drain !== "object" || facts.drain.drained !== true || facts.drain.deferred !== false) return false;
+  } else if (facts.mode === "bluegreen") {
+    // 蓝绿成功必须带完整排空事实；deferred/未排空/缺证都不得报成功。
+    return false;
+  }
   return true;
 }
 
@@ -262,10 +274,19 @@ function factsForCheck(record) {
     id: record?.id ?? null,
     phase: record?.phase ?? null,
     terminal: record?.terminal === true,
-    errorCode: record?.errorCode ?? null,
+    errorCode: record?.errorCode,
     versions: record?.versions ?? null,
     rollback: record?.rollback ?? null,
+    mode: record?.mode ?? null,
+    drain: record?.drain ?? null,
   };
+}
+
+/** 旧版（0.93.22，无 phase/terminal）update.json 的已完成终态只有 ok/failed。 */
+function isLegacyTerminalUpdate(record) {
+  if (!record || typeof record !== "object") return false;
+  if ("phase" in record || "terminal" in record) return false;
+  return record.state === "ok" || record.state === "failed";
 }
 
 /** CONFIG_DIR 下的状态文件（全部 0600）。 */
@@ -1097,7 +1118,7 @@ export class AdminControl {
     const hasInitiator = Boolean(latest && typeof latest.initiatorKey === "string" && latest.initiatorKey.length > 0);
     const sameInitiator = Boolean(latest) && hasInitiator && (principalKey === null || latest.initiatorKey === principalKey);
     const last = latest && includeClues === true && sameInitiator ? sanitizeUpdateRecord(latest, { includeClue: true }) : null;
-    const legacyTerminal = Boolean(latest && !("phase" in latest) && ["ok", "failed", "ready"].includes(latest.state));
+    const legacyTerminal = isLegacyTerminalUpdate(latest);
     const inProgress = this.updateInProgress || Boolean(latest && latest.terminal !== true && !legacyTerminal);
     let updateDisabledReason = null;
     if (!canUpdate) {
@@ -1308,6 +1329,7 @@ export class AdminControl {
   #reconcileRecord(record) {
     if (!record?.id) return record;
     let merged = { ...record };
+    let journalSuccessValid = false;
     const journal = readHotUpdateJournal(this.configDir, record.id);
     if (
       journal &&
@@ -1333,14 +1355,17 @@ export class AdminControl {
           id: journal.updateId,
           phase: facts.phase,
           terminal: facts.terminal === true,
-          errorCode: "errorCode" in facts ? facts.errorCode : null,
+          errorCode: "errorCode" in facts ? facts.errorCode : undefined,
           versions: facts.versions ?? null,
           rollback: facts.rollback ?? null,
+          mode: facts.mode ?? null,
+          drain: "drain" in facts ? facts.drain : null,
         };
-        if (!successFactsConsistent(record, journalFacts)) merged = downgradeSuccess(merged);
+        journalSuccessValid = successFactsConsistent(record, journalFacts);
+        if (!journalSuccessValid) merged = downgradeSuccess(merged);
       }
     }
-    if (claimsSuccess(merged) && !successFactsConsistent(record, factsForCheck(merged))) {
+    if (!journalSuccessValid && claimsSuccess(merged) && !successFactsConsistent(record, factsForCheck(merged))) {
       merged = downgradeSuccess(merged);
     }
     return merged;
@@ -1353,7 +1378,20 @@ export class AdminControl {
     let merged = { ...existing, ...facts };
     if (merged.phase) merged.state = merged.phase;
     if (!("terminal" in facts) && ["succeeded", "failed", "rolled_back"].includes(merged.phase)) merged.terminal = true;
-    if (claimsSuccess(merged) && !successFactsConsistent(existing, factsForCheck(merged))) merged = downgradeSuccess(merged);
+    if (claimsSuccess(merged)) {
+      // 只用本次传入的事实判成功：不继承旧记录里的 rollback/errorCode/drain 补缺证。
+      const evidence = {
+        id: existing.id,
+        phase: facts.phase ?? merged.phase ?? null,
+        terminal: "terminal" in facts ? facts.terminal : merged.terminal === true,
+        errorCode: "errorCode" in facts ? facts.errorCode : undefined,
+        versions: facts.versions ?? null,
+        rollback: facts.rollback ?? null,
+        mode: "mode" in facts ? facts.mode : (existing.mode ?? null),
+        drain: "drain" in facts ? facts.drain : null,
+      };
+      if (!successFactsConsistent(existing, evidence)) merged = downgradeSuccess(merged);
+    }
     merged.updatedAt = new Date(this.now()).toISOString();
     this.#writeTaskRecord(merged);
     return merged;
@@ -1413,7 +1451,8 @@ export class AdminControl {
       if (!rec?.id || seen.has(rec.id)) continue;
       seen.add(rec.id);
       const reconciled = this.#reconcileRecord(rec);
-      if (reconciled.terminal !== true) return reconciled;
+      if (reconciled.terminal === true || isLegacyTerminalUpdate(reconciled)) continue;
+      return reconciled;
     }
     return null;
   }
