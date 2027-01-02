@@ -11,6 +11,7 @@ CFG_DIR="${PI_HUB_CONFIG_DIR:-$HOME/.config/pi-hub}"
 BG_DIR="${PI_HUB_BG_DIR:-$HOME/.pi-hub/bluegreen}"
 ACTIVE="$BG_DIR/ACTIVE"
 UNIT_PREFIX="${PI_HUB_UNIT_PREFIX:-pi-hub@}"
+SYSTEMCTL="${PI_HUB_SYSTEMCTL:-systemctl}"
 FRONT_UNIT="${PI_HUB_FRONT_UNIT:-pi-hub-front}"
 FRONT_PORT="${PI_HUB_FRONT_PORT:-6768}"
 DEFAULT_BLUE_PORT="${PI_HUB_BLUE_PORT:-6770}"
@@ -29,7 +30,7 @@ port_of() {
 	printf '%s' "${value// /}"
 }
 current() { [ -f "$ACTIVE" ] && tr -d '[:space:]' <"$ACTIVE" || true; }
-unit_state() { systemctl --user is-active "${UNIT_PREFIX}$1" 2>/dev/null || true; }
+unit_state() { "$SYSTEMCTL" --user is-active "${UNIT_PREFIX}$1" 2>/dev/null || true; }
 
 # 一次探测拿两样：HTTP code + 响应体里的 version（分两次请求会出现「这次 200 那次 500」的歧义）。
 # -m 显式给 curl：端口有人监听但后端卡死时，没有 -m 会挂住。
@@ -49,11 +50,67 @@ health_code() { printf '%s' "${1%% *}"; }
 health_version() { printf '%s' "${1#* }"; }
 # established 连接数 = 「这个色还有多少条没答完的在途流」。口径与 litellm 的 conns() 一致。
 conns() {
-	local port n
-	port=$(port_of "$1"); [ -n "$port" ] || { echo 0; return; }
-	n=$(ss -Htn state established "( sport = :$port )" 2>/dev/null | wc -l)
+	local port out n
+	port=$(port_of "$1"); [ -n "$port" ] || { echo unknown; return; }
+	command -v ss >/dev/null 2>&1 || { echo unknown; return; }
+	out=$(ss -Htn state established "( sport = :$port )" 2>/dev/null) || { echo unknown; return; }
+	n=$(printf '%s' "$out" | sed '/^[[:space:]]*$/d' | wc -l | tr -d '[:space:]')
+	[[ "$n" =~ ^[0-9]+$ ]] || { echo unknown; return; }
 	echo "$n"
 }
+# 该色健康接口报告的 liveSessions；探活失败/非 200/字段缺失一律 unknown（不得当 0）。
+live_sessions() {
+	local port body code v
+	port=$(port_of "$1"); [ -n "$port" ] || { echo unknown; return; }
+	command -v curl >/dev/null 2>&1 || { echo unknown; return; }
+	body=$(mktemp)
+	code=$(curl -s --noproxy '*' -m "${HEALTH_TIMEOUT:-4}" -o "$body" -w '%{http_code}' \
+		-H "authorization: Bearer ${TOKEN:-none}" "http://127.0.0.1:$port/v1/health" 2>/dev/null) || { rm -f "$body"; echo unknown; return; }
+	if [ "${code:-000}" != "200" ]; then rm -f "$body"; echo unknown; return; fi
+	v=$(sed -n 's/.*"liveSessions"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$body" | head -1)
+	rm -f "$body"
+	if [[ "${v:-}" =~ ^[0-9]+$ ]]; then echo "$v"; else echo unknown; fi
+}
+# 从锁文件取 pid（纯数字锁或 update.lock JSON 的 pid 字段）。
+pid_in_lock() {
+	local file="$1" raw pid
+	[ -f "$file" ] || return 0
+	raw=$(head -c 4096 "$file" 2>/dev/null | tr -d '\0')
+	if [[ "$raw" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; return; fi
+	pid=$(printf '%s' "$raw" | sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+	printf '%s' "${pid:-}"
+}
+lock_pid_alive() {
+	local p; p=$(pid_in_lock "$1")
+	[ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+# 共享 config 里是否有未完成的重启/更新恢复态（有则不得起候选触发恢复/代管）。
+pending_recovery_state() {
+	local f
+	[ -f "$CFG_DIR/restart-intent.json" ] && return 0
+	for f in restart.json update.json; do
+		[ -f "$CFG_DIR/$f" ] || continue
+		grep -Eq '"state"[[:space:]]*:[[:space:]]*"(scheduled|starting|running)"' "$CFG_DIR/$f" && return 0
+	done
+	if [ -f "$CFG_DIR/interrupted.json" ]; then
+		if grep -Eq '"intent"[[:space:]]*:[[:space:]]*"restart"' "$CFG_DIR/interrupted.json"; then
+			local mt now
+			mt=$(stat -c %Y "$CFG_DIR/interrupted.json" 2>/dev/null || echo 0)
+			now=$(date +%s)
+			[ $(( now - mt )) -le 600 ] && return 0
+		fi
+	fi
+	return 1
+}
+# 主机是否显式开启了开机自动更新（候选单元 ExecStartPre --auto-boot 会触发自动安装/代管）。
+auto_update_boot_enabled() {
+	case "${PI_HUB_AUTO_UPDATE_BOOT:-}" in
+		on|ON|1|true|TRUE) return 0 ;;
+		off|OFF|0|false|FALSE) return 1 ;;
+	esac
+	[ -f "$CFG_DIR/settings.json" ] && grep -Eq '"boot"[[:space:]]*:[[:space:]]*true' "$CFG_DIR/settings.json" && return 0
+	return 1
+}
 # 「谁在监听这个端口」/「systemd 认为谁是主进程」——判「端口被手工进程占着」用。
-listener_pid() { ss -ltnpH "sport = :$1" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1; }
-unit_main_pid() { systemctl --user show "$1" -p MainPID --value 2>/dev/null | head -1; }
+listener_pid() { command -v ss >/dev/null 2>&1 || return 0; ss -ltnpH "sport = :$1" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1; }
+unit_main_pid() { "$SYSTEMCTL" --user show "$1" -p MainPID --value 2>/dev/null | head -1; }

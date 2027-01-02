@@ -31,6 +31,7 @@
     "packages/web/dist",
     "packages/protocol",
     "systemd",
+    "scripts/hotupdate",
     "LICENSE",
     "docs",
     "CHANGELOG.md",

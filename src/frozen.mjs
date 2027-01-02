@@ -12,10 +12,14 @@ export const FROZEN_REASON = Object.freeze({
   systemdInstall: "systemd 用户单元安装/卸载与共享 user 服务操作已冻结（maintenance-slim-r2 T5）：改用手工 unit 模板；旧行为需显式设 PI_HUB_ENABLE_FROZEN_SYSTEMD_INSTALL=1",
 });
 
-/** 某类冻结能力是否被显式解冻（env=1/true/on）。未设 = 冻结。 */
+/** 某类冻结能力是否可用。
+ *  - hotupdate：D32 恢复主动热更新，默认启用；只有显式 0/false/off 才停用（旧部署逃生门）。
+ *  - systemdInstall：维持 T5 默认冻结（自动代管 systemd 是独立决定）；显式 1/true/on 才恢复。
+ */
 export function frozenEnabled(key, env = process.env) {
   const name = FROZEN_ENV[key];
   if (!name) return false;
   const raw = String(env?.[name] ?? "").trim().toLowerCase();
+  if (key === "hotupdate") return !(raw === "0" || raw === "false" || raw === "off");
   return raw === "1" || raw === "true" || raw === "on";
 }
