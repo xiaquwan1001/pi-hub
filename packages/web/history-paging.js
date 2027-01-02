@@ -4,7 +4,7 @@
 // 解析且不再用旧下标猜；P2 增量 prepend 走 scroll-prepend.js（整段替换仅留给 jumpToOldest / 回滚 / 重连 / 无游标降级）。
 "use strict";
 
-import { $, HISTORY_CACHE_MAX, HISTORY_PAGE_SIZE, state, store, unstore } from "./state.js";
+import { $, HISTORY_CACHE_MAX, HISTORY_PAGE_SIZE, historyCacheKeys, state, store, unstore } from "./state.js";
 import { SETTINGS_STORE_KEYS, historyCachePolicy } from "./model-settings.js";
 import { api, showError, toast } from "./net.js";
 import { t } from "./i18n.js";
@@ -14,7 +14,6 @@ import { renderMessages } from "./messages.js";
 import { prependHistoryItems } from "./scroll-prepend.js";
 import { AUTO_LOAD_COOLDOWN_MS } from "./model-view.js";
 import {
-  HISTORY_CACHE_PREFIX,
   historyCacheExpired,
   historyCacheKey,
   historyPageQuery,
@@ -83,12 +82,7 @@ export function saveHistoryCache(id, messages) {
 export function clearHistoryCaches() {
   let removed = 0;
   try {
-    const keys = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key);
-    }
-    for (const key of keys) {
+    for (const key of historyCacheKeys()) {
       localStorage.removeItem(key);
       removed += 1;
     }
@@ -107,13 +101,8 @@ export function pruneHistoryCaches() {
   if (!policy.enabled) return clearHistoryCaches();
   let removed = 0;
   try {
-    const keys = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key);
-    }
     const now = Date.now();
-    for (const key of keys) {
+    for (const key of historyCacheKeys()) {
       let expired = false;
       try {
         const parsed = JSON.parse(localStorage.getItem(key) || "");

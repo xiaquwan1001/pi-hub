@@ -1,12 +1,13 @@
 // pi hub 网页端的底座：跨模块共享的常量 / 可变状态 / localStorage 封装。
 // 这一层不 import 兄弟业务模块（其余模块都 import 它，反过来会成环）；
 // 例外叶子：只读生成物常量 `protocol.generated.js`/`protocol-path.js`、只依赖两张纯数据键表的 `i18n.js`、
-// 纯函数叶子 `echo.js` 与 L3 视口适配 `platform-viewport.js`（断点/形态判断的唯一出口）。
+// 纯函数叶子 `echo.js`/`model-settings.js`（设置键表）与 L3 视口适配 `platform-viewport.js`（断点/形态判断的唯一出口）。
 
 import { endpointPath } from "./protocol-path.js";
 import { SHARED } from "./protocol.generated.js";
 import { t } from "./i18n.js";
 import { AUTO_LOAD_TOP_PX, HISTORY_CACHE_PREFIX } from "./model-view.js";
+import { SETTINGS_STORE_KEYS } from "./model-settings.js";
 import { queuedEchoIndex } from "./echo.js";
 // B-4（platform-intent-r1）：队列帧/行/附件尾注/取回计划是纯函数，已抽到模型层叶子 model-queue.js；
 // 这里 import 供本模块调用，并 re-export 兼容既有调用方与单测。queue-reorder-r1 Stage 2 的改序/切 kind/
@@ -340,28 +341,43 @@ export const state = {
   turnSelectionSessionId: null,
 };
 
+/** 历史缓存键枚举（单一前缀口径：配额腾挪/清理/设置统计共用）。 */
+export function historyCacheKeys() {
+  const keys = [];
+  try { for (let i = 0; i < localStorage.length; i += 1) { const key = localStorage.key(i); if (key && key.startsWith(HISTORY_CACHE_PREFIX)) keys.push(key); } } catch { /* 隐私模式 */ }
+  return keys;
+}
+
+/** 配额不足时可按需腾出可重建历史缓存的偏好键（不动草稿与其它偏好）。 */
+const QUOTA_RECLAIM_KEYS = new Set([STORE_KEYS.workspaceGroups, STORE_KEYS.activeWorkspaceGroupTab,
+  SETTINGS_STORE_KEYS.cacheEnabled, SETTINGS_STORE_KEYS.cacheRetentionDays]);
+
 export function store(key, value) {
   try {
     if (value === undefined) return localStorage.getItem(key);
-    let caches;
+  } catch {
+    return null;
+  }
+  let caches;
+  let saved = false;
+  try {
     for (;;) {
       try {
         localStorage.setItem(key, value);
+        saved = true;
         break;
       } catch (err) {
-        // 历史缓存占满配额时，分组偏好只在内存里生效，F5 就丢。按需腾出可重建的缓存再写。
-        if (err?.name !== "QuotaExceededError" ||
-            ![STORE_KEYS.workspaceGroups, STORE_KEYS.activeWorkspaceGroupTab].includes(key)) break;
-        caches ??= Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
-          .filter((k) => k?.startsWith(HISTORY_CACHE_PREFIX));
+        // 历史缓存占满配额时，分组偏好/缓存设置只在内存里生效，F5 就丢。按需腾出可重建的缓存再写。
+        if (err?.name !== "QuotaExceededError" || !QUOTA_RECLAIM_KEYS.has(key)) break;
+        caches ??= historyCacheKeys();
         if (!caches.length) break;
         localStorage.removeItem(caches.pop());
       }
     }
   } catch {
-    // 隐私模式下 localStorage 可能不可写：会话记忆丢失不算错误
+    // 隐私模式下 localStorage 可能不可写：会话记忆丢失不算错误（写调用方按返回值自检）
   }
-  return null;
+  return saved;
 }
 
 export function unstore(key) {

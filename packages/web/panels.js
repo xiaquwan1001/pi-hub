@@ -1,6 +1,6 @@
 // 面板与外围：设置面、存活上限、更新提示、首次运行向导、子代理面板、主题与字号。
 
-import { $, state, store, STORE_KEYS } from "./state.js";
+import { $, historyCacheKeys, state, store, STORE_KEYS } from "./state.js";
 import { api, syncConnPanel, toast } from "./net.js";
 import { endpointPath } from "./protocol-path.js";
 import { closeOpsPanel, loadOpsPanel, markOpsOperatorDenied, openOpsPanel, opsIsOperatorKnown, probeOpsOperator } from "./ops-panel.js";
@@ -38,7 +38,6 @@ import {
   FONT_SCALE_CHOICES,
   fontScaleZoom,
   formatUptime,
-  HISTORY_CACHE_PREFIX,
   liveLivenessOf,
   normalizeFontScale,
   normalizeOrigin,
@@ -104,19 +103,14 @@ function rerenderLocaleSurfaces() {
 }
 
 function historyCacheStats() {
-  let count = 0;
+  const keys = historyCacheKeys();
   let bytes = 0;
   try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      if (!key || !key.startsWith(HISTORY_CACHE_PREFIX)) continue;
-      count += 1;
-      bytes += (localStorage.getItem(key) || "").length;
-    }
+    for (const key of keys) bytes += (localStorage.getItem(key) || "").length;
   } catch {
     // 隐私模式
   }
-  return { count, bytes };
+  return { count: keys.length, bytes };
 }
 
 function buildChips(container, choices, current, onPick, name = "") {
@@ -168,7 +162,8 @@ function renderSettingsExtras() {
     const current = row.normalize(store(row.storeKey));
     const choices = row.labelKeys ? localizedChoices(row.choices.map((v) => [v]), row.labelKeys) : row.choices.map((v) => [v, v]);
     buildChips(chips, choices, current, (value) => {
-      const next = row.normalize(value); store(row.storeKey, next);
+      const next = row.normalize(value);
+      if (!store(row.storeKey, next)) { toast(t("settings.maxLiveSaveFailed", { message: "localStorage" })); renderSettings(); return; }
       if (row.id === "previewHours" || row.id === "previewLimit") {
         state.expandedGroups = new Map();
         renderDrawer();

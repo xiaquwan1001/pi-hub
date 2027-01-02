@@ -6,6 +6,8 @@
  *   - 设置面关掉缓存并清理后，下一次 openSession/翻页/重连/迟到响应仍会写回 pihub.history.*；
  *   - “缓存保留天数”选 30 天，第 8 天仍被固定 7 天 TTL 清掉；
  *   - “不保留”（0 天）没有按界面语义执行，存储层仍可写可读。
+ *   - 配额写满（历史缓存占满、缓存偏好键缺省，写新键抛 QuotaExceededError）时设置静默丢失，
+ *     历史缓存不清且迟到响应继续回填；永久拒写时也不能假报已存/已清理。
  *
  * 本门用真 server（随机回环端口）+ 无头 Firefox + 真 DOM/localStorage 驱动：
  *   1. 打开真实设置弹层，点 cacheEnabled / cacheRetentionDays 的 radio（panels.js#renderSettingsExtras）；
@@ -88,6 +90,36 @@ const PAGE_HELPERS = `
     }
   };
   const seedCache = (id, at, messages) => localStorage.setItem(cachePrefix + id, JSON.stringify({ at, messages }));
+  // 配额模拟：真实 localStorage 数据 + 可注入的 QuotaExceededError（仅测试页内生效）。
+  const storageProto = Storage.prototype;
+  const rawStorageSet = storageProto.setItem;
+  const rawStorageGet = storageProto.getItem;
+  const quotaSim = { limit: Infinity, rejectAll: false };
+  const storageUsed = () => {
+    let n = 0;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k !== null) n += k.length + (rawStorageGet.call(localStorage, k) || "").length;
+    }
+    return n;
+  };
+  storageProto.setItem = function (key, value) {
+    if (this === localStorage) {
+      if (quotaSim.rejectAll) throw new DOMException("simulated quota", "QuotaExceededError");
+      if (Number.isFinite(quotaSim.limit)) {
+        const old = rawStorageGet.call(this, key);
+        const freed = old === null ? 0 : String(key).length + old.length;
+        const add = String(key).length + String(value).length;
+        if (storageUsed() >= quotaSim.limit || storageUsed() - freed + add > quotaSim.limit) {
+          throw new DOMException("simulated quota", "QuotaExceededError");
+        }
+      }
+    }
+    return rawStorageSet.call(this, key, value);
+  };
+  const setQuotaFull = () => { quotaSim.rejectAll = false; quotaSim.limit = storageUsed(); };
+  const setQuotaPermanent = () => { quotaSim.limit = Infinity; quotaSim.rejectAll = true; };
+  const clearQuota = () => { quotaSim.limit = Infinity; quotaSim.rejectAll = false; };
   const closeFirstRun = () => {
     const el = document.getElementById("first-run");
     if (el && !el.hidden) document.getElementById("first-run-close")?.click();
@@ -356,6 +388,103 @@ const PAGE_MAIN = `(async () => {
   const statsAfter = document.getElementById("settings-cache")?.textContent ?? "";
   check("清理后缓存统计刷新", statsBefore !== statsAfter || statsAfter.length > 0);
 
+  // ---------- F) 配额写满（历史缓存占满、缓存偏好键缺省）：设置必须按需腾位落盘 ----------
+  const resetCacheScenario = () => {
+    document.getElementById("settings-close")?.click();
+    clearQuota();
+    localStorage.removeItem("pihub.cacheEnabled");
+    localStorage.removeItem("pihub.cacheRetentionDays");
+    for (const k of cacheKeys()) localStorage.removeItem(k);
+    localStorage.setItem("pihub.draft.s:QUOTA", "配额满也要保留的草稿");
+    localStorage.setItem("pihub.theme", "dark");
+    localStorage.setItem("pihub.fontScale", "large");
+  };
+  const keepCheck = () =>
+    localStorage.getItem("pihub.draft.s:QUOTA") === "配额满也要保留的草稿" &&
+    localStorage.getItem("pihub.theme") === "dark" &&
+    localStorage.getItem("pihub.fontScale") === "large";
+
+  // F1) 开关缺省=开 → 配额满时关闭必须落盘、清光历史、阻止迟到回填
+  resetCacheScenario();
+  seedCache("s:QOFF1", Date.now(), [msg("qo1", "quota-off-1")]);
+  seedCache("s:QOFF2", Date.now(), [msg("qo2", "quota-off-2")]);
+  setQuotaFull();
+  pickSetting("cacheEnabled", "0");
+  check("配额满：缺省开关写 0 落盘", localStorage.getItem("pihub.cacheEnabled") === "0", String(localStorage.getItem("pihub.cacheEnabled")));
+  check("配额满：关闭设置 UI 显示 0", settingChecked("cacheEnabled", "0"));
+  check("配额满：关闭后历史缓存全部清除", cacheKeys().length === 0, cacheKeys().join(","));
+  check("配额满：关闭后草稿/偏好仍在", keepCheck());
+  clearQuota();
+  data["s:QLATEOFF"] = { latest: { messages: [msg("qlo1", "late-off-quota")], total: 1, nextBefore: null } };
+  const dQOff = delayHistory("s:QLATEOFF", "latest");
+  const pQOff = sess.openSession("s:QLATEOFF");
+  dQOff.resolve();
+  await pQOff;
+  await tick();
+  check("配额满关闭后：迟到首屏不回填持久缓存", localStorage.getItem("pihub.history.s:QLATEOFF") === null);
+
+  // F2) 保留期缺省=7 → 配额满时选 0 天必须落盘、清光历史、阻止迟到回填
+  resetCacheScenario();
+  seedCache("s:QZERO1", Date.now(), [msg("qz1", "quota-zero-1")]);
+  seedCache("s:QZERO2", Date.now(), [msg("qz2", "quota-zero-2")]);
+  setQuotaFull();
+  pickSetting("cacheRetentionDays", "0");
+  check("配额满：缺省保留期写 0 落盘", localStorage.getItem("pihub.cacheRetentionDays") === "0", String(localStorage.getItem("pihub.cacheRetentionDays")));
+  check("配额满：0 天设置 UI 显示 0", settingChecked("cacheRetentionDays", "0"));
+  check("配额满：0 天后历史缓存全部清除", cacheKeys().length === 0, cacheKeys().join(","));
+  check("配额满：0 天后草稿/偏好仍在", keepCheck());
+  clearQuota();
+  data["s:QLATEZERO"] = { latest: { messages: [msg("qlz1", "late-zero-quota")], total: 1, nextBefore: null } };
+  const dQZero = delayHistory("s:QLATEZERO", "latest");
+  const pQZero = sess.openSession("s:QLATEZERO");
+  dQZero.resolve();
+  await pQZero;
+  await tick();
+  check("配额满 0 天后：迟到首屏不回填持久缓存", localStorage.getItem("pihub.history.s:QLATEZERO") === null);
+
+  // F3) 30 天切 7 天：配额满只腾一条可重建缓存，不无条件清光有效历史
+  resetCacheScenario();
+  localStorage.setItem("pihub.cacheRetentionDays", "30");
+  seedCache("s:Q7KEEP", Date.now(), [msg("q7k", "quota-seven-keep")]);
+  seedCache("s:Q7SPARE", Date.now(), [msg("q7s", "quota-seven-spare")]);
+  setQuotaFull();
+  pickSetting("cacheRetentionDays", "7");
+  check("配额满：保留期改 7 落盘", localStorage.getItem("pihub.cacheRetentionDays") === "7", String(localStorage.getItem("pihub.cacheRetentionDays")));
+  check("配额满：改 7 后设置 UI 显示 7", settingChecked("cacheRetentionDays", "7"));
+  check("配额满：改 7 只腾必要缓存，未清光有效历史", cacheKeys().length === 1 && localStorage.getItem(cachePrefix + "s:Q7KEEP") !== null, cacheKeys().join(","));
+  check("配额满：改 7 后草稿/偏好仍在", keepCheck());
+  clearQuota();
+
+  // F4) 缺省 7 天 → 配额满时选 30 天必须落盘并保留第 8 天有效缓存
+  resetCacheScenario();
+  seedCache("s:Q30KEEP", Date.now() - 8 * DAY, [msg("q30k", "quota-thirty-keep")]);
+  seedCache("s:Q30SPARE", Date.now(), [msg("q30s", "quota-thirty-spare")]);
+  setQuotaFull();
+  pickSetting("cacheRetentionDays", "30");
+  check("配额满：缺省保留期写 30 落盘", localStorage.getItem("pihub.cacheRetentionDays") === "30", String(localStorage.getItem("pihub.cacheRetentionDays")));
+  check("配额满：设置 30 后 UI 显示 30", settingChecked("cacheRetentionDays", "30"));
+  check("配额满：30 天保留第 8 天有效缓存，只腾必要一条", cacheKeys().length === 1 && localStorage.getItem(cachePrefix + "s:Q30KEEP") !== null, cacheKeys().join(","));
+  check("配额满：设置 30 后草稿/偏好仍在", keepCheck());
+  clearQuota();
+
+  // F5) 永久拒写：不得假报已存/已清理，UI 回到真实存储值
+  resetCacheScenario();
+  seedCache("s:QPERM", Date.now(), [msg("qp1", "quota-perm")]);
+  const toastEl = document.getElementById("toast");
+  toastEl.textContent = "";
+  toastEl.hidden = true;
+  setQuotaPermanent();
+  pickSetting("cacheEnabled", "0");
+  const toastPerm = toastEl.textContent || "";
+  check(
+    "永久拒写：缓存开关未落盘时不显示为已关闭",
+    localStorage.getItem("pihub.cacheEnabled") === null && settingChecked("cacheEnabled", "1"),
+    "stored=" + localStorage.getItem("pihub.cacheEnabled") + " toast=" + toastPerm,
+  );
+  check("永久拒写：提示保存失败而非已存/已清理", /失败|failed/i.test(toastPerm) && !/已清理|cleared/i.test(toastPerm), toastPerm);
+  check("永久拒写：草稿/偏好仍在", keepCheck());
+  clearQuota();
+
   return JSON.stringify({ results, errors: window.__errs || [] });
 })()`;
 
@@ -388,6 +517,86 @@ const PAGE_RELOAD_AFTER = `(async () => {
   check("刷新后仍显示主机历史", box.textContent.includes("reload-host-fresh"));
   check("刷新后不回填持久缓存", localStorage.getItem("pihub.history.s:RELOAD") === null);
   check("刷新后草稿与主题偏好仍在", localStorage.getItem("pihub.draft.s:RELOAD") === "刷新也保留的草稿" && localStorage.getItem("pihub.theme") === "dark");
+  return JSON.stringify({ results, errors: window.__errs || [] });
+})()`;
+
+const PAGE_QUOTA_RELOAD_SETUP = `(async () => {
+  ${PAGE_HELPERS}
+  clearQuota();
+  localStorage.removeItem("pihub.cacheEnabled");
+  localStorage.removeItem("pihub.cacheRetentionDays");
+  for (const k of cacheKeys()) localStorage.removeItem(k);
+  localStorage.setItem("pihub.draft.s:QRELOAD", "配额满刷新也保留的草稿");
+  localStorage.setItem("pihub.theme", "dark");
+  seedCache("s:QRELOAD", Date.now(), [msg("qr0", "quota-reload-old")]);
+  seedCache("s:QRELOAD2", Date.now(), [msg("qr02", "quota-reload-old2")]);
+  setQuotaFull();
+  pickSetting("cacheEnabled", "0");
+  check("配额满刷新前：缓存关闭设置已落盘", localStorage.getItem("pihub.cacheEnabled") === "0", String(localStorage.getItem("pihub.cacheEnabled")));
+  check("配额满刷新前：历史缓存已清除", cacheKeys().length === 0, cacheKeys().join(","));
+  clearQuota();
+  seedCache("s:QRELOAD", Date.now(), [msg("qr-old", "stale-quota-cache")]);
+  check("配额满刷新前：人为留下残留缓存以验刷新后不读", localStorage.getItem("pihub.history.s:QRELOAD") !== null);
+  return JSON.stringify({ results, errors: window.__errs || [] });
+})()`;
+
+const PAGE_QUOTA_RELOAD_AFTER = `(async () => {
+  ${PAGE_HELPERS}
+  data["s:QRELOAD"] = { latest: { messages: [msg("qr1", "quota-reload-host-fresh")], total: 1, nextBefore: null } };
+  const box = document.getElementById("messages");
+  openSettingsUi();
+  check("配额满刷新后：设置 UI 仍是缓存关", settingChecked("cacheEnabled", "0"));
+  document.getElementById("settings-close")?.click();
+  const d = delayHistory("s:QRELOAD", "latest");
+  const p = (await import("/sessions.js")).openSession("s:QRELOAD");
+  check("配额满刷新后：关闭态不读取残留缓存", !box.textContent.includes("stale-quota-cache"));
+  check("配额满刷新后：关闭态清掉残留缓存", localStorage.getItem("pihub.history.s:QRELOAD") === null);
+  d.resolve();
+  await p;
+  await tick();
+  check("配额满刷新后：仍显示主机历史", box.textContent.includes("quota-reload-host-fresh"));
+  check("配额满刷新后：不回填持久缓存", localStorage.getItem("pihub.history.s:QRELOAD") === null);
+  check("配额满刷新后：草稿与主题偏好仍在", localStorage.getItem("pihub.draft.s:QRELOAD") === "配额满刷新也保留的草稿" && localStorage.getItem("pihub.theme") === "dark");
+  return JSON.stringify({ results, errors: window.__errs || [] });
+})()`;
+
+const PAGE_QUOTA_ZERO_SETUP = `(async () => {
+  ${PAGE_HELPERS}
+  clearQuota();
+  localStorage.removeItem("pihub.cacheEnabled");
+  localStorage.removeItem("pihub.cacheRetentionDays");
+  for (const k of cacheKeys()) localStorage.removeItem(k);
+  localStorage.setItem("pihub.draft.s:QZRELOAD", "0 天配额满刷新也保留的草稿");
+  localStorage.setItem("pihub.theme", "dark");
+  seedCache("s:QZRELOAD", Date.now(), [msg("qzr0", "quota-zero-reload-old")]);
+  seedCache("s:QZRELOAD2", Date.now(), [msg("qzr02", "quota-zero-reload-old2")]);
+  setQuotaFull();
+  pickSetting("cacheRetentionDays", "0");
+  check("配额满 0 天刷新前：保留期 0 已落盘", localStorage.getItem("pihub.cacheRetentionDays") === "0", String(localStorage.getItem("pihub.cacheRetentionDays")));
+  check("配额满 0 天刷新前：历史缓存已清除", cacheKeys().length === 0, cacheKeys().join(","));
+  clearQuota();
+  seedCache("s:QZRELOAD", Date.now(), [msg("qzr-old", "stale-zero-quota-cache")]);
+  check("配额满 0 天刷新前：人为留下残留缓存", localStorage.getItem("pihub.history.s:QZRELOAD") !== null);
+  return JSON.stringify({ results, errors: window.__errs || [] });
+})()`;
+
+const PAGE_QUOTA_ZERO_AFTER = `(async () => {
+  ${PAGE_HELPERS}
+  data["s:QZRELOAD"] = { latest: { messages: [msg("qzr1", "quota-zero-reload-host-fresh")], total: 1, nextBefore: null } };
+  const box = document.getElementById("messages");
+  openSettingsUi();
+  check("配额满 0 天刷新后：设置 UI 仍是保留期 0", settingChecked("cacheRetentionDays", "0"));
+  document.getElementById("settings-close")?.click();
+  const d = delayHistory("s:QZRELOAD", "latest");
+  const p = (await import("/sessions.js")).openSession("s:QZRELOAD");
+  check("配额满 0 天刷新后：不读取残留缓存", !box.textContent.includes("stale-zero-quota-cache"));
+  check("配额满 0 天刷新后：清掉残留缓存", localStorage.getItem("pihub.history.s:QZRELOAD") === null);
+  d.resolve();
+  await p;
+  await tick();
+  check("配额满 0 天刷新后：仍显示主机历史", box.textContent.includes("quota-zero-reload-host-fresh"));
+  check("配额满 0 天刷新后：不回填持久缓存", localStorage.getItem("pihub.history.s:QZRELOAD") === null);
+  check("配额满 0 天刷新后：草稿与主题偏好仍在", localStorage.getItem("pihub.draft.s:QZRELOAD") === "0 天配额满刷新也保留的草稿" && localStorage.getItem("pihub.theme") === "dark");
   return JSON.stringify({ results, errors: window.__errs || [] });
 })()`;
 
@@ -537,6 +746,8 @@ try {
   const groups = [
     { label: "", phases: [PAGE_MAIN] },
     { label: "跨刷新：", phases: [PAGE_RELOAD_SETUP, PAGE_RELOAD_AFTER] },
+    { label: "配额满跨刷新关闭：", phases: [PAGE_QUOTA_RELOAD_SETUP, PAGE_QUOTA_RELOAD_AFTER] },
+    { label: "配额满跨刷新 0 天：", phases: [PAGE_QUOTA_ZERO_SETUP, PAGE_QUOTA_ZERO_AFTER] },
   ];
   for (const group of groups) {
     let obsList = [];
