@@ -4,7 +4,7 @@ import { resolveMaxLive } from "./settings.mjs";
 import { LiveSession, unknownEventStats } from "./pi-session.mjs";
 import { contentUpdatedAtMs } from "./sessions-index.mjs";
 import { AttachedSession } from "./attached-session.mjs";
-import { readOwner, livePlan } from "./session-owner.mjs";
+import { readOwner, livePlan, ownerUnavailableMessage } from "./session-owner.mjs";
 import { HttpError } from "./plugin-boundary/http-error.mjs";
 export { HttpError };
 
@@ -259,7 +259,13 @@ export class Registry {
     const plan =
       opts.sessionFile && attachEnabled()
         ? livePlan(readOwner(opts.sessionFile))
-        : { kind: "spawn", owner: null, mode: null, reason: "attach-off" };
+        : { kind: "spawn", owner: null, mode: null, reason: "attach-off", ownerUnavailable: false };
+    // 已有会话的 owner 判据不可用（core 与 CLI 都不可用）≠ 确认无主人：不自动接管/不 spawn，
+    // 用现有 409 session_locked + 修复入口拒绝写路径（历史只读仍走文件，不走 registry.open）。
+    if (plan.ownerUnavailable) {
+      this.log("owner-unavailable", opts.id, plan.reason);
+      throw new HttpError(409, ownerUnavailableMessage(opts.id), "session_locked");
+    }
     if (plan.kind === "viewer") {
       if (opts.readOnly) throw new HttpError(404, `session ${opts.id} is not live`, "not_live");
       this.log("viewer", opts.id, `held open by live pi pid ${plan.owner.pid} (${plan.reason}) → spawn for write`);

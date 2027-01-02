@@ -160,8 +160,9 @@ function unknownModeLiteral(owner) {
  * 把一份 `readOwner()` 结论翻译成 hub 的动作（`registry.open` 与 `ownerConflict` 共用这一个口）。
  * @param {{owner:object|null, alive:boolean, reason:string}|null} info
  * @param {{selfPid?:number, childPid?:number|null}} [opts]
- * @returns {{kind:"spawn"|"attach"|"viewer", owner:object|null, mode:string|"owner"|"viewer"|null, reason:string}}
+ * @returns {{kind:"spawn"|"attach"|"viewer", owner:object|null, mode:string|"owner"|"viewer"|null, reason:string, ownerUnavailable:boolean}}
  *   `spawn`  = 照旧起 pi（无指针 / 死指针 / 指针就是本进程 / 本会话的子进程；也是 viewer 的写路径接管）；
+ *             当 `ownerUnavailable:true` 时表示「无法判定 owner」而不是确认无主人，调用方不得自动接管；
  *   `attach` = 活主人且 `mode=owner` ⇒ 只读跟随，不 spawn；
  *   `viewer` = 活主人且 `mode=viewer` ⇒ 有人只是打开着：只读路径不 spawn（`404 not_live`），
  *              写路径照旧 spawn 抢指针（= auto-upgrade）。
@@ -169,10 +170,24 @@ function unknownModeLiteral(owner) {
 export function livePlan(info, { selfPid = process.pid, childPid = null } = {}) {
   const owner = info?.alive && info.owner ? info.owner : null;
   const reason = info?.reason ?? "no-pointer";
-  if (!owner) return { kind: "spawn", owner: null, mode: info?.mode ?? null, reason };
+  // 判据不可用（core 与 CLI 都不可用）≠ 确认无主人：readOwner 会标记 ownerUnavailable，
+  // 这里保留 kind:"spawn" 以兼容只读消费方（peekHolder / attach-eligibility 不会把不可判定
+  // 当成 viewer 或 attach），但把标记带出去，registry / ownerConflict 必须据此阻止自动接管。
+  const ownerUnavailable = !owner && (info?.ownerUnavailable === true || reasonSaysNoOwnerOracle(reason));
+  if (!owner) return { kind: "spawn", owner: null, mode: info?.mode ?? null, reason, ownerUnavailable };
   const mode = ownerMode(owner);
-  if (owner.pid === selfPid || (childPid && owner.pid === childPid)) return { kind: "spawn", owner, mode, reason };
-  return { kind: mode === "viewer" ? "viewer" : "attach", owner, mode, reason };
+  if (owner.pid === selfPid || (childPid && owner.pid === childPid)) return { kind: "spawn", owner, mode, reason, ownerUnavailable: false };
+  return { kind: mode === "viewer" ? "viewer" : "attach", owner, mode, reason, ownerUnavailable: false };
+}
+
+/** `readOwner` 的退化 reason 前缀（core 与 CLI 均不可用）——给 livePlan 兜底识别裸 info。 */
+export function reasonSaysNoOwnerOracle(reason) {
+  return typeof reason === "string" && reason.startsWith("no-core(");
+}
+
+/** 已有会话 owner 判据不可用时的统一修复提示（不宣称主人已停，不臆测插件未安装）。 */
+export function ownerUnavailableMessage(sessionId) {
+  return `无法判定会话 ${sessionId ?? "?"} 的 owner：写保护判据不可用（pi-session-integrity core 与 CLI 均不可用），已阻止自动接管以免启动第二个写者；历史仍可只读查看。修复：在 Pi 个人目录安装/升级 pi-session-integrity 插件，或让 pi-session-integrity CLI 在 PATH 可用，然后运行 pi-hub status --doctor 复核。`;
 }
 
 /**
@@ -211,10 +226,10 @@ function readOwnerViaCli(file, agentDir) {
  *
  * @param {string} file 会话 `.jsonl`
  * @param {{selfPid?:number, agentDir?:string}} [opts]
- * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string}}
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string, ownerUnavailable:boolean}}
  *   `reason`：`no-pointer` / `bad-json` / `bad-pointer` / `self` / `pid-gone` /
  *   `starttime-mismatch` / `stale-heartbeat` / `alive`（core 判活）；`cli` / `cli-stale`（CLI 兜底）；
- *   `no-core(<原因>)`（两条退化路径都走不通 ⇒ fail-open 到 spawn）。
+ *   `no-core(<原因>)`（两条退化路径都走不通 ⇒ `ownerUnavailable:true`：判据不可用，不是确认无主人）。
  *   `stalePointer` = 文件在但主人已死（可接管）。
  */
 export function readOwner(file, opts = {}) {
@@ -227,6 +242,7 @@ export function readOwner(file, opts = {}) {
         alive: false,
         stalePointer: false,
         reason: `no-core(${CORE_STATUS})`,
+        ownerUnavailable: true,
       },
     );
   }
@@ -266,9 +282,9 @@ export function readOwner(file, opts = {}) {
 
 /**
  * 给一份判定补上 `mode`（单点：所有 `readOwner` 出口都过这里，别在别处再算一遍 mode）。
- * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string}}
+ * @returns {{owner:object|null, alive:boolean, stalePointer:boolean, mode:"owner"|"viewer", reason:string, ownerUnavailable:boolean}}
  */
-function verdict({ owner, alive, stalePointer, reason }) {
+function verdict({ owner, alive, stalePointer, reason, ownerUnavailable = false }) {
   const bad = unknownModeLiteral(owner);
   return {
     owner,
@@ -276,7 +292,22 @@ function verdict({ owner, alive, stalePointer, reason }) {
     stalePointer,
     mode: ownerMode(owner),
     reason: bad === null ? reason : `${reason}+bad-mode(${bad})`,
+    ownerUnavailable: ownerUnavailable === true,
   };
+}
+
+/**
+ * PATH 上是否有可用的 `pi-session-integrity` CLI（core 缺失时的同口径兜底）。
+ * 仅给 `doctor` 诊断用：不解析私有指针格式，也不写任何状态。
+ * @returns {boolean}
+ */
+export function ownerCliAvailable({ agentDir = AGENT_DIR, env = process.env } = {}) {
+  const run = spawnSync("pi-session-integrity", ["claims"], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: { ...env, PI_CODING_AGENT_DIR: agentDir },
+  });
+  return !run.error && run.status === 0;
 }
 
 /**

@@ -719,7 +719,7 @@ export const ZH_CN = {
   "selection.selectedTurnsZero": "已选 0 轮",
   "selection.selectedSessionsZero": "已选 0",
   // ---------- error.<code>（键尾 = 契约 ERROR_CODES 原文；客户端按 code 本地化） ----------
-  "error.session_locked": "会话被其它进程占用，先关闭它再删除",
+  "error.session_locked": "会话正被其它进程占用，或无法判定会话 owner（写保护判据不可用）；历史仍可只读查看，请在主机运行 `pi-hub status --doctor` 检查/修复 pi-session-integrity 插件后再试",
   "error.bad_totp": "需要验证器 6 位码（TOTP）",
   "error.unknown_entry": "该检查点已不存在，正在刷新刻度",
   "error.invalid_boot_content": "开机名单 / 开机指令内容不合法（字段缺失或含只读字段）",

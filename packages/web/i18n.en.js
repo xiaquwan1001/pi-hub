@@ -719,7 +719,7 @@ export const EN = {
   "selection.selectedTurnsZero": "0 turns selected",
   "selection.selectedSessionsZero": "0 selected",
   // ---------- error.<code> ----------
-  "error.session_locked": "Session is locked by another process; close it before deleting",
+  "error.session_locked": "Session is held by another process, or its owner cannot be determined (write-guard probe unavailable); history stays read-only, and you can run `pi-hub status --doctor` on the host to check/repair the pi-session-integrity plugin before retrying",
   "error.bad_totp": "Authenticator 6-digit code (TOTP) required",
   "error.unknown_entry": "That checkpoint no longer exists; refreshing marks",
   "error.invalid_boot_content": "Invalid boot list / boot inbox content (missing field or read-only field)",

@@ -100,6 +100,15 @@ function writePointer(file, { mode, pid = LIVE_PID, startTime = LIVE_START } = {
   const takeover = plan({ owner: { pid: 3, mode: "viewer" }, alive: true, reason: "alive" });
   check("livePlan：viewer 的判定带上持有者 pid（调用方要现读，不许缓存）", takeover.owner.pid === 3 && takeover.mode === "viewer");
   check("livePlan：reason 原样透出（诊断用）", takeover.reason === "alive" && plan({ owner: null, alive: false, reason: "no-core(x)" }).reason === "no-core(x)");
+  check(
+    "livePlan：owner 判据不可用（core+CLI 均不可用）⇒ 标记 ownerUnavailable，不当作确认无主人",
+    (() => {
+      const p1 = plan({ owner: null, alive: false, reason: "no-core(MODULE_NOT_FOUND (resolve))" });
+      const p2 = plan({ owner: null, alive: false, reason: "other", ownerUnavailable: true });
+      const confirmed = plan({ owner: null, alive: false, reason: "no-pointer" });
+      return p1.ownerUnavailable === true && p1.kind === "spawn" && p2.ownerUnavailable === true && confirmed.ownerUnavailable === false;
+    })(),
+  );
 }
 
 // ---------- 3) readOwner：mode 透出 + 向后兼容 ----------
