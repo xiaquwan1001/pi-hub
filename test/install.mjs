@@ -746,12 +746,17 @@ const read = (file) => fs.readFileSync(file, "utf8");
   // 3) --restart 冻结：跳过、不发信号/不 systemctl
   const withRestart = await runCli(["install", "--restart"], box.env);
   check("T5 冻结：install --restart 跳过并明说（不调 systemctl）", withRestart.code === 0 && /--restart 已跳过/.test(withRestart.out) && box.calls() === "", withRestart.all.trim().split("\n").slice(-2).join(" | "));
-  // 4) --front 冻结：exit 2 + 明确信息；不写盘、不调 systemctl
-  const front = await runCli(["install", "--front"], box.env);
-  check("T5 冻结：install --front 默认拒绝（exit 2 + 冻结原因 + 手工文档）", front.code === 2 && /热更新已冻结/.test(front.all) && /PI_HUB_ENABLE_FROZEN_HOTUPDATE=1/.test(front.all) && /docs\/DEPLOYMENT\.md/.test(front.all), front.all.trim());
-  check("T5 冻结：--front 拒绝时零落盘/零 systemctl", !fs.existsSync(path.join(box.home, ".pi-hub")) && box.calls() === "");
-  const frontDry = await runCli(["install", "--front", "--dry-run"], box.env);
-  check("T5 冻结：--front --dry-run 同样拒绝（不动手）", frontDry.code === 2 && /热更新已冻结/.test(frontDry.all));
+  // 4) D32：--front 默认可用（热更新恢复）；显式停用开关才拒绝
+  const frontBox = makeEnv("front-default", { legacy: false });
+  const frontDry = await runCli(["install", "--front", "--dry-run"], frontBox.env);
+  check("D32：install --front --dry-run 默认放行（exit 0 + 前门/两色/看门狗）", frontDry.code === 0 && ["pi-hub-front.service", "pi-hub@.service", "pi-hub-watchdog.service", "pi-hub-watchdog.timer"].every((n) => frontDry.out.includes(n)), frontDry.all.trim().split("\n").slice(-2).join(" | "));
+  check("D32：--front --dry-run 零落盘/零 systemctl", frontBox.calls() === "" && !fs.existsSync(path.join(frontBox.unitDir, "pi-hub-front.service")));
+  const disabledBox = makeEnv("front-disabled", { legacy: false });
+  disabledBox.env.PI_HUB_ENABLE_FROZEN_HOTUPDATE = "0";
+  const frontOff = await runCli(["install", "--front"], disabledBox.env);
+  check("D32：显式停用（PI_HUB_ENABLE_FROZEN_HOTUPDATE=0）时 --front 拒绝（exit 2）", frontOff.code === 2 && /热更新/.test(frontOff.all) && /PI_HUB_ENABLE_FROZEN_HOTUPDATE/.test(frontOff.all), frontOff.all.trim());
+  check("D32：显式停用时零落盘/零 systemctl", !fs.existsSync(path.join(disabledBox.home, ".pi-hub")) && disabledBox.calls() === "");
+  void frontBox; void disabledBox;
 }
 {
   // 5) uninstall 冻结：不删 unit、不调 systemctl；--purge 只删 own config
@@ -771,7 +776,7 @@ const read = (file) => fs.readFileSync(file, "utf8");
   const purge = await runCli(["uninstall", "--purge"], box.env);
   check("T5 冻结：uninstall --purge 只删 hub.env/update-cache，不删 unit/凭据", purge.code === 0 && !fs.existsSync(box.hubEnv) && !fs.existsSync(path.join(box.cfg, "update-cache.json")) && fs.existsSync(unitFile) && fs.existsSync(path.join(box.cfg, "token")) && fs.existsSync(path.join(box.cfg, "devices.json")));
   const front = await runCli(["uninstall", "--front"], box.env);
-  check("T5 冻结：uninstall --front 默认拒绝（exit 2）", front.code === 2 && /热更新已冻结/.test(front.all), front.all.trim());
+  check("D32：uninstall --front 默认允许（不再冻结拒绝）", front.code === 0 && !/热更新已冻结/.test(front.all), front.all.trim());
 }
 {
   // 6) 冻结默认下 TOTP/TLS 配置仍可用（安全能力不降级）：只写 hub.env 0600

@@ -15,6 +15,19 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 
 import { nonInteractiveUpdateEnv, updateCommandOf, UPDATE_TIMEOUT_MS, updateTimeoutMs } from "./admin.mjs";
+import { runHotUpdateCore } from "./hotupdate.mjs";
+
+export {
+  acquireUpdateLock,
+  releaseUpdateLock,
+  readUpdateLock,
+  releaseSwitchLock,
+  acquireSwitchLock,
+  readHotUpdateJournal,
+  hotupdatePaths,
+  journalPath,
+  systemctlRunner,
+} from "./hotupdate.mjs";
 
 /** 装包默认硬超时（与 admin 共用一份默认值：2 min；npm 卡住不能把 CLI 也无期限地挂着）。 */
 export const UPDATE_INSTALL_TIMEOUT_MS = UPDATE_TIMEOUT_MS;
@@ -41,6 +54,22 @@ function killProcessGroup(child, signal) {
   return group;
 }
 
+const SAFE_TARGET_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
+
+/**
+ * 把默认 npm 命令从可变的 `@latest` 收窄到已受理的精确目标版本；自定义命令原样保留
+ * （主机自定义命令自行读取 `PI_HUB_TARGET_VERSION`，装完仍按磁盘版本核对）。
+ * 仍然是 admin.updateCommandOf 的唯一命令出口，只在参数上钉死版本。
+ */
+export function pinnedUpdateCommand(command, targetVersion) {
+  if (!targetVersion || !SAFE_TARGET_VERSION.test(String(targetVersion))) return command;
+  if (command?.kind !== "npm") return command;
+  const spec = `pi-hub-server@${String(targetVersion)}`;
+  const args = (command.args ?? []).map((arg) => (arg === "pi-hub-server@latest" ? spec : arg));
+  if (!args.includes(spec)) return command;
+  return { ...command, args, label: `${command.command} ${args.join(" ")}` };
+}
+
 /** 失败诊断保留的输出尾巴长度。 */
 export const UPDATE_OUTPUT_TAIL_CHARS = 2000;
 
@@ -59,18 +88,20 @@ export function runUpdateCommand({
   timeoutMs = updateTimeoutMs(env),
   killGraceMs = UPDATE_INSTALL_KILL_GRACE_MS,
   forceKillWaitMs = 300,
-  command = updateCommandOf(env),
+  command = null,
+  targetVersion = null,
   writeOut = (chunk) => process.stdout.write(chunk),
   writeErr = (chunk) => process.stderr.write(chunk),
   outputTailChars = UPDATE_OUTPUT_TAIL_CHARS,
   signalTarget = process,
 } = {}) {
   const runEnv = nonInteractiveUpdateEnv(env);
+  const resolvedCommand = pinnedUpdateCommand(command ?? updateCommandOf(env), targetVersion);
   const startedAt = Date.now();
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(command.command, command.args, { stdio, env: runEnv, detached: process.platform !== "win32" });
+      child = spawnImpl(resolvedCommand.command, resolvedCommand.args, { stdio, env: runEnv, detached: process.platform !== "win32" });
     } catch (err) {
       resolve({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err), durationMs: Date.now() - startedAt, outputTail: "" });
       return;
@@ -162,6 +193,50 @@ export function runUpdateCommand({
 /** entry = `<prefix>/bin/pi-hub.mjs` 时对应的安装前缀（`<entry>/../..`）。 */
 export function installPrefixOf(entry) {
   return path.resolve(path.dirname(entry), "..");
+}
+
+/**
+ * HU-0/HU-2 冻结对接点：可调用热更新编排（安装 → 候选验证 → 切新连接 → 回退/排空）。
+ *   runHotUpdate({ updateId, targetVersion, configDir, onPhase, canSwitch, ... }, hooks)
+ * - 依赖只在主机内注入/解析，不接受 HTTP 传入的命令、路径或回调；
+ * - 先持更新锁 + 切换锁（.switch.lock），再取主机写入栅栏 `acquireWriteFence`（HU-1 提供：
+ *   `async ({updateId,mode,targetVersion,configDir}) => ({ok,reasonCode?,release:async()=>void})`），
+ *   再作最后 `canSwitch()` 判定；缺失/异常/false/generation 变化/无栅栏一律非终态 busy 延后
+ *   （旧服务保留 + journal 与返回一致）；决议后到同步翻 ACTIVE/发信号之间无 await；
+ * - `canSwitch()` 异步返回 `{ok, reasonCode, generation?}`，首次变更前与提交切换前各查一次；
+ *   两次采样不排除新请求，提交竞态由写入栅栏与排空判据（未知探活/连接数不当空闲）负责；
+ * - `onPhase(phase, detail)` 与返回值只含事实（versions/rollback/errorCode/mode/drain/restartId），
+ *   同时写入 `configDir/hotupdate/journal-<updateId>.json`；
+ * - 显式 `PI_HUB_ENABLE_FROZEN_HOTUPDATE=0/false/off` 在安装前拒绝（errorCode=disabled）；
+ * - 服务模式只认显式 `serviceMode:"systemd"` + 注入 `systemctlImpl`（不凭 INVOCATION_ID）；
+ *   默认安装走唯一命令口径 `admin.updateCommandOf`（custom 命令可读 `PI_HUB_TARGET_VERSION`），
+ *   装后必核对磁盘版本 == targetVersion 且存在 web 构建证，否则 version_mismatch 并恢复上一版本。
+ */
+export async function runHotUpdate(options = {}, hooks = {}) {
+  const env = options.env ?? process.env;
+  const configDir = options.configDir ?? env.PI_HUB_CONFIG_DIR ?? path.join(env.HOME || "", ".config", "pi-hub");
+  const entry = options.entry ?? hooks.entry ?? (process.argv[1] ? path.resolve(process.argv[1]) : null);
+  const installDir = options.installDir ?? hooks.installDir ?? (entry ? installPrefixOf(entry) : null);
+  const mergedHooks = {
+    ...hooks,
+    entry,
+    installDir,
+    async runInstall({ targetVersion, configDir: cfg, env: runBaseEnv, timeoutMs }) {
+      if (typeof hooks.runInstall === "function") return hooks.runInstall({ targetVersion, configDir: cfg, env: runBaseEnv, entry, timeoutMs });
+      let command = pinnedUpdateCommand(updateCommandOf(runBaseEnv, cfg), targetVersion);
+      let runEnv = { ...runBaseEnv, PI_HUB_TARGET_VERSION: targetVersion };
+      if (command.kind === "npm" && entry) {
+        const prefix = npmPrefixOfEntry(entry);
+        const prefixNpm = npmAtPrefix(prefix);
+        if (prefixNpm) {
+          command = { ...command, command: prefixNpm, label: `${prefixNpm} ${command.args.join(" ")}` };
+          runEnv = npmEnvFor(prefix, runEnv);
+        }
+      }
+      return runUpdateCommand({ env: runEnv, command, timeoutMs: timeoutMs ?? updateTimeoutMs(runEnv) });
+    },
+  };
+  return runHotUpdateCore({ ...options, configDir, entry, env }, mergedHooks);
 }
 
 /** `<prefix>/package.json` 的 `version`；读不到/坏 JSON → null（调用方只说「不知道」，不猜）。 */

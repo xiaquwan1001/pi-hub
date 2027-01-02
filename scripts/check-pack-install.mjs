@@ -170,6 +170,9 @@ export function tarballProblems(entries) {
     "package/packages/remote-approval/package.json",
     "package/packages/remote-approval/index.ts",
     "package/packages/remote-approval/README.md",
+    "package/scripts/hotupdate/lib.sh",
+    "package/scripts/hotupdate/switch.sh",
+    "package/scripts/hotupdate/watchdog.sh",
   ]) {
     if (!entries.includes(need)) problems.push(`tarball 缺 ${need}`);
   }
@@ -431,6 +434,11 @@ function selftest({ setupResult, tmp, dist, rows }) {
     "R1 坏样本：tarball 去掉 packages/web/dist → 判定翻红",
     tarballProblems(setupResult.entries.filter((e) => !e.startsWith("package/packages/web/dist/")))
       .some((p) => p.includes("package/packages/web/dist/")),
+  );
+  ok(
+    "R1 坏样本：tarball 缺 scripts/hotupdate/* → 判定翻红（HU-2 安装缺件）",
+    tarballProblems(setupResult.entries.filter((e) => !e.startsWith("package/scripts/hotupdate/")))
+      .some((p) => p.includes("package/scripts/hotupdate/")),
   );
 
   // 坏样本 ②：把解包后的 /v1/health 路由改坏 ⇒ R2 判定必须翻红（且恢复后回绿）
