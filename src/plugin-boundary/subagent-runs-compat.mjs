@@ -290,22 +290,3 @@ export function agentPanelFields(status, state) {
     failureReason: failureReasonOf(status, state),
   };
 }
-
-/** 重启后复核单条：`verdict` 闭合四值 `still_alive|terminal|interrupted|unknown`。 */
-export function recheckVerdict(status, boot) {
-  if (!status) return { state: "unknown", verdict: "unknown" };
-  const raw = typeof status.state === "string" && status.state ? status.state : null;
-  if (!raw) return { state: "unknown", verdict: "unknown" };
-  const lower = raw.toLowerCase();
-  if (!isVersioned(status)) {
-    if (!KNOWN_STATES.has(lower)) return { state: "unknown", verdict: "unknown" };
-    if (TERMINAL_STATES.has(lower)) return { state: raw, verdict: "terminal" };
-    return { state: raw, verdict: "unknown" };
-  }
-  if (!KNOWN_STATES.has(lower) && !TERMINAL_STATES.has(lower)) return { state: "unknown", verdict: "unknown" };
-  if (TERMINAL_STATES.has(lower)) return { state: raw, verdict: "terminal" };
-  if (pidAlive(status.pid, boot) === true && bootMatches(status, boot)) {
-    return { state: raw, verdict: "still_alive" };
-  }
-  return { state: raw, verdict: "interrupted" };
-}

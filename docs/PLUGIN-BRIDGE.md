@@ -87,7 +87,7 @@ src/plugin-boundary/
 
 读侧还依赖插件的 run 根布局、`.active-runs` 标记、状态文件版本、`pid` / `bootId`、`sessionId` 和 workflow 容器引用；这些解码也在 `subagent-runs-compat.mjs`，不是公开协议。
 
-**S3 未接线的重启采集与复核单列**：`captureSubagentHandoff` / `recheckSubagentHandoff` 仍保留，未接入 `admin.mjs`。`handoffHasSessionFile` 读取 `cwd`；`isWorkflowDerived` / `handoffModeOf` 读取步骤、工作流父 ID 与模式；`captureHandoffEntry` 读取首步、标签、代理、时间及输出/产物路径。门只在对应函数体内保留这些既有读取（`HANDOFF_READS`），没有为整个 `subagent-runs.mjs` 或整个重启段放行；共用的在线收集仍受检。不得据此恢复重启交接。
+重启续接只向重建成功的父会话发送提示，不扫描插件运行目录。旧快照中的子代理信息仍由运维接口展示。
 
 S4 是针对当前源码结构的静态回归门：去注释后按函数和子代理路由检查调用点、原始字段访问和拼参特征，区分已解码的 `fields` 与原始 `status`。不全仓禁用 `status`、`steps`、`--child`；原 wire 字面量仍连注释一起扫，白名单仍为空。`server.mjs`、`subagent-runs.mjs`、边界 `index.mjs` 和上述两个编解码模块缺失或为零字节时直接报错。改名、拆分调用点时同步调整锚点和副本用例。静态门不验证实参语义、动态生成的属性或跨函数数据流，仍须代码审查和行为测试。
 
@@ -149,7 +149,7 @@ S4 是针对当前源码结构的静态回归门：去注释后按函数和子�
 | CLI 兜底命令字面量 `pi-session-integrity owner --json` | `src/session-owner.mjs` | 仅在 core 模块解析不到时用外部 CLI 拿同一份判定；不是模块加载，不绕过 `contracts.mjs` |
 | `attach-relay-config.mjs` import `../config-dir.mjs` | `src/plugin-boundary/attach-relay-config.mjs` | 唯一允许的相对外部依赖：纯配置目录解析（无业务规则/无平台分支） |
 | `http-error.mjs` 由核心 `registry.mjs` re-export | `src/registry.mjs` | core→boundary 单向纯类型依赖（无环），保持 `new HttpError` 的 `instanceof` 身份与既有导出名；边界不反向 import 业务核心 |
-| 子代理在线读写仍需私有适配 | `src/plugin-boundary/subagent-runs-compat.mjs`、`subagent-steer-compat.mjs` | 宿主尚无等价运行清单与动作来源。核心保留文件读取、路径越界拒绝、归属/血缘、缓存 TTL、limit、排序、完整子会话索引和响应形状。未接线的重启采集仍有私有字段读取，不作为线上状态来源。回归：`test/subagents.mjs`、`test/subagents-child.mjs`、`test/subagent-steer.mjs` 及引导阴控。 |
+| 子代理在线读写仍需私有适配 | `src/plugin-boundary/subagent-runs-compat.mjs`、`subagent-steer-compat.mjs` | 宿主尚无等价运行清单与动作来源。核心保留文件读取、路径越界拒绝、归属/血缘、缓存 TTL、limit、排序、完整子会话索引和响应形状。回归：`test/subagents.mjs`、`test/subagents-child.mjs`、`test/subagent-steer.mjs` 及引导阴控。 |
 | `rewind-pin` 编解码集中在边界 + 扩展同包相对 import | `src/plugin-boundary/rewind-pin.mjs`；`packages/live-relay/src/rewind.mjs` | 批次 B（D27 第 5 条）：核心 `attached-session.mjs` 经 barrel 复用，owner 侧扩展用同仓相对路径 `../../../src/plugin-boundary/rewind-pin.mjs` 复用同一真源（发布包 `files` 同时含 `src/` 与 `packages/live-relay/`，不形成双写）；缺 pin/非法 pin 保持上一 leaf 语义不变 |
 | wire 字面量白名单为空 | `scripts/check-plugin-boundary.mjs` | 当前核心零命中；确需豁免时必须在脚本白名单条目写原因并在本节登记 |
 
@@ -162,7 +162,7 @@ S4 是针对当前源码结构的静态回归门：去注释后按函数和子�
 | 命令 | 判据 |
 |---|---|
 | `node scripts/check-plugin-boundary.mjs` | 核心零直连 + 子代理在线编解码 + 边界厚度/预算 + 旧薄壳；违例列 `文件:行` |
-| `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本分别注入原四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 / 边界 import 核心）和接缝文件缺失、回执判断、面板/路径回读（含括号别名和空对象兜底）、重启例外扩张、路由拼参、移除边界调用；必须 rc=1 且命中对应文件和原因。合法同名用法与恢复后 rc=0。 |
+| `node scripts/check-plugin-boundary.mjs --selftest` | 临时副本分别注入原四类坏样本（核心直连插件包 / wire 字面量泄漏 / 子代理私有字面量泄漏 / 边界 import 核心）和接缝文件缺失、回执判断、面板/路径回读（含括号别名和空对象兜底）、在线收集器直读产物目录、路由拼参、移除边界调用；必须 rc=1 且命中对应文件和原因。合法同名用法与恢复后 rc=0。 |
 | `node test/plugin-boundary.mjs` | 契约归一/降级、env 卫生/注入、attach-relay socket 入口 create/close、HTTP 只读 manifest/health、子代理编解码、barrel 与旧导出名 identity；不 spawn 真 pi |
 | `node test/plugin-core-api.mjs` / `owner-attach.mjs` / `ui-confirm-timeout.mjs` | 插件契约与 UI 请求行为真集成（测试需本仓 devDependencies 已安装；缺依赖按原口径 77/SKIP 不算绿）；判活/等待旧测试已随插件保活退役移除 |
 | `node scripts/check-platform-boundary.mjs --side server --root ..` | 平台 API 白名单（含 `approval.mjs` 的 Linux 对端身份检查） |

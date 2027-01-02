@@ -138,7 +138,7 @@ check("legacy admin.json false 仍生效", resumeEnabled({ settings: { resumeAft
 check("env PI_HUB_RESUME_AFTER_RESTART 优先于设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } }) === true);
 check("env =0 也能把设置里的 true 压下去", resumeEnabled({ settings: { resumeAfterRestart: true }, env: { PI_HUB_RESUME_AFTER_RESTART: "0" } }) === false);
 check("本次重启请求里的 resume 优先于持久化设置", resumeEnabled({ settings: { resumeAfterRestart: false }, env: {}, pendingRestart: { resume: true } }) === true);
-check("本次重启请求里的 resume:false 优先于默认开", resumeEnabled({ settings: {}, env: {}, pendingRestart: { resume: false } }) === false);
+check("本次重启请求里的 resume:false 优先于已开启的恢复设置", resumeEnabled({ settings: { resumeAfterRestart: true }, env: {}, pendingRestart: { resume: false } }) === false);
 
 {
   const rows = [
@@ -182,7 +182,7 @@ check("本次重启请求里的 resume:false 优先于默认开", resumeEnabled(
     },
   };
   const applied = await applyResume({ candidates: plan.candidates, registry });
-  check("applyResume：投的是自定义继续提示（不是内置冻结文案）", applied.continued.join(",") === "keep" && prompts[0]?.payload?.message === "自定义继续", JSON.stringify(prompts));
+  check("applyResume：投的是自定义继续提示", applied.continued.join(",") === "keep" && prompts[0]?.payload?.message === "自定义继续", JSON.stringify(prompts));
   check(
     "resumeEligibility：可重建/缺文件/空会话/inactive 四类原因",
     resumeEligibility({ id: "x", cwd: "/t", sessionFile: "/t/x.jsonl", name: "n", wasStreaming: false }) === null &&
@@ -763,29 +763,34 @@ function makeAdmin({
   };
   const { control } = makeAdmin({ registry, env: { PI_HUB_RESUME_AFTER_RESTART: "1" } });
   await control.scheduleRestart({ confirm: "restart", resume: true });
+  const snapshot = control.read(STATE_FILES.interrupted);
+  const [fresh] = control.interruptedRows();
+  check("新快照的运维视图保留空子代理字段", fresh.interruptedSubagents.length === 0 && fresh.interruptedSubagentsTotal === 0 &&
+    fresh.interruptedSubagentsTruncated === false && fresh.interruptedSubagentsCapHit === false && fresh.subagentHandoff === null);
+  // 旧快照里有未交付的清单。父会话收到继续提示，并不代表这份清单被送达。
+  Object.assign(snapshot.sessions[0], {
+    interruptedSubagents: [{ runId: "old-run" }], interruptedSubagentsTotal: 1,
+    subagentHandoff: { phase: "captured" },
+  });
+  control.write(STATE_FILES.interrupted, snapshot);
   const ready = await control.markReady({});
   check("markReady 重建 1 个会话并投 1 条继续提示", ready.resumed === 1 && ready.continued === 1 && prompts.length === 1 && prompts[0].id === "s-live-1", JSON.stringify({ ready, prompts: prompts.map((p) => p.id) }));
   check(
-    "继续提示文案冻结（【pi:restart:resume】+ 继续）",
-    prompts[0].type === "prompt" && prompts[0].payload.message.includes("【pi:restart:resume】") && prompts[0].payload.message.includes("继续"),
+    "父会话只收到默认继续提示，旧清单不参与重建",
+    prompts[0].type === "prompt" && prompts[0].payload.message === RESTART_RESUME_PROMPT &&
+      !("interruptedSubagents" in registry.opens[0]) && !("subagentHandoff" in registry.opens[0]),
     JSON.stringify(prompts[0]),
   );
   const rows = control.interruptedRows();
+  check("旧清单仍可查看，父会话续接不改子代理交接结果", rows[0].interruptedSubagents[0]?.runId === "old-run" &&
+    rows[0].interruptedSubagentsTotal === 1 && rows[0].subagentHandoff?.phase === "captured", JSON.stringify(rows[0]));
   check("interrupted.json 标 continueNotified（resumed=true / skipped=false）", rows[0].continueNotified === true && rows[1].continueNotified === false, JSON.stringify(rows));
   await control.markReady({});
   check("同一快照重复 markReady 不重投继续提示（幂等）", prompts.length === 1, String(prompts.length));
   check(
-    "继续提示文案告知子代理被中断、未完成的重新派发 + 继续（无插件命令名）",
-    prompts[0].payload.message.includes("子代理") &&
-      prompts[0].payload.message.includes("重新派发") &&
-      prompts[0].payload.message.includes("继续") &&
-      !/auto_switch/i.test(prompts[0].payload.message),
-    JSON.stringify(prompts[0].payload),
-  );
-  check(
     "RESTART_RESUME_PROMPT 文案（前缀 + 子代理重派 + 继续，且不含插件命令名 auto_switch）",
     RESTART_RESUME_PROMPT.startsWith("【pi:restart:resume】") &&
-      RESTART_RESUME_PROMPT.includes("子代理") &&
+      RESTART_RESUME_PROMPT.includes("子代理") && RESTART_RESUME_PROMPT.includes("中断") &&
       RESTART_RESUME_PROMPT.includes("重新派发") &&
       RESTART_RESUME_PROMPT.includes("继续") &&
       !/auto_switch/i.test(RESTART_RESUME_PROMPT),

@@ -212,7 +212,9 @@ try {
       "workflowChildRunIds",
       "stepSessionFileCandidates",
       "failureReasonOf",
-      "recheckVerdict",
+      "agentPanelFields",
+      "stepSessionFileBase",
+      "receiptRunIdCandidates",
     ]) {
       assert.equal(typeof compatMod[name], "function", name);
     }

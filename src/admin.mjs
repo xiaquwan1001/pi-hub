@@ -475,8 +475,7 @@ export function resumeEligibility(row, { inactiveIds = new Set() } = {}) {
 }
 
 /**
- * 本次重启/更新是否恢复会话（dispatch-r17）：请求里的 `resume` > `settings.json` >
- * `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json` > 默认 `true`。显式 false 仍生效。
+ * 续接优先级：本次请求 > settings.json > 环境变量 > 旧 admin.json > DEFAULT_RESUME_AFTER_RESTART。
  */
 function resolveResumeFlag(resume, { settings, env, configDir }) {
   if (typeof resume === "boolean") return resume;
@@ -486,14 +485,8 @@ function resolveResumeFlag(resume, { settings, env, configDir }) {
   return DEFAULT_RESUME_AFTER_RESTART;
 }
 
-/**
- * 重启后要不要恢复：`settings.json` > `PI_HUB_RESUME_AFTER_RESTART` > legacy `admin.json`，
- * 另外显式请求里的 `resume`（`pendingRestart.resume`）最优先。三源都未给值默认 `true`
- * （dispatch-r17）；显式 false 仍不恢复。
- */
 export function resumeEnabled({ settings = {}, env = process.env, pendingRestart = null, configDir = null } = {}) {
-  if (pendingRestart && typeof pendingRestart.resume === "boolean") return pendingRestart.resume;
-  return resolveResumeFlag(undefined, { settings, env, configDir: configDir ?? defaultConfigDir() });
+  return resolveResumeFlag(pendingRestart?.resume, { settings, env, configDir: configDir ?? defaultConfigDir() });
 }
 
 /**
@@ -542,10 +535,6 @@ export function planResume({ interrupted = [], enabled = false, configDir = null
     }
     const candidate = { id: row.sessionId, cwd: row.cwd, name: row.title ?? null, sessionFile: row.sessionFile };
     if (typeof row.prompt === "string" && row.prompt.trim()) candidate.continuePrompt = row.prompt.trim();
-    // 子代理交接透传（additive）：采集清单与状态机随候选行进 applyResume。
-    if (Array.isArray(row.interruptedSubagents)) candidate.interruptedSubagents = row.interruptedSubagents;
-    if (typeof row.interruptedSubagentsCapturedAt === "string") candidate.interruptedSubagentsCapturedAt = row.interruptedSubagentsCapturedAt;
-    if (row.subagentHandoff && typeof row.subagentHandoff === "object") candidate.subagentHandoff = { ...row.subagentHandoff };
     candidates.push(candidate);
   }
   if (!enabled) return { enabled: false, candidates: [], skipped };
@@ -563,9 +552,9 @@ export function resumeSkipReason(err) {
   return "open_failed";
 }
 
-/** 重启重建后投给会话的「继续」系统提示（文案冻结，带 notifyTag 供 web/android 收成系统条）。 */
+/** 默认续接提示。客户端根据前缀识别系统通知。 */
 export const RESTART_RESUME_PROMPT =
-  "【pi:restart:resume】hub 重启/更新打断了上一轮执行，正在运行的子代理也被中断；会话已重建，请检查盘上最新进度/未提交改动并继续未完成的工作，未完成的子代理请重新派发，已收口的简述结论即可。";
+  "【pi:restart:resume】Hub 重启或更新后已重建会话。请根据最新进度继续未完成的工作，重新派发因中断而未完成的子代理任务。";
 /** 「继续」提示单条投递上限：慢会话不能把其余会话的重建拖住。 */
 export const CONTINUE_PROMPT_TIMEOUT_MS = 5000;
 function withTimeout(promise, ms) {
@@ -625,7 +614,6 @@ export async function applyResume({
     }
     try {
       const custom = typeof item.continuePrompt === "string" && item.continuePrompt.trim() ? item.continuePrompt.trim() : null;
-      // 去插件化后不再采集/拼接子代理清单：自定义 prompt 逐字不动，默认文案直接用冻结基文案。
       const message = custom ?? RESTART_RESUME_PROMPT;
       await withTimeout(
         Promise.resolve(session.command("prompt", { message }, { timeoutMs: continueTimeoutMs })),
@@ -882,7 +870,7 @@ export class AdminControl {
     return resolveUpdateCommand({ env: this.env, configDir: this.configDir }).source;
   }
 
-  /** 自更新开关（settings.allowSelfUpdate > `PI_HUB_ALLOW_SELF_UPDATE` > 默认 true）。 */
+  /** 自更新开关由设置模块统一解析。 */
   selfUpdateEnabled() {
     return resolveAllowSelfUpdate({ env: this.env, configDir: this.configDir }).value;
   }
@@ -914,7 +902,7 @@ export class AdminControl {
       resumeSelected: row?.resumeSelected !== false,
       prompt: typeof row?.prompt === "string" && row.prompt.trim() ? row.prompt.trim() : null,
       reason: row?.reason ?? null,
-      // 只增透传（P4 客户端可见的前置，不新开端点）：采集到的子代理清单与状态机。
+      // 旧快照的子代理信息只供查看。新快照无此数据，按 admin-status 契约返回空值。
       interruptedSubagents: Array.isArray(row?.interruptedSubagents) ? row.interruptedSubagents : [],
       interruptedSubagentsTotal: Number.isInteger(row?.interruptedSubagentsTotal) ? row.interruptedSubagentsTotal : 0,
       interruptedSubagentsTruncated: row?.interruptedSubagentsTruncated === true,
@@ -985,10 +973,6 @@ export class AdminControl {
   }
 
   /**
-   * 把当前 live 会话写进 `interrupted.json`（重启请求与 SIGTERM 都走这里）。
-   * 恢复开关关着时快照**照样要写**：客户端靠它说「上次重启中断了 N 个会话」。
-   */
-  /**
    * 把当前 live 会话写进 `interrupted.json`（重启意图与 SIGTERM 都走这里）。
    * `intent` 区分「重启」与「普通停止」：只有重启意图 + ≤10 min 的快照才会被新进程恢复。
    * 开关关着时快照**照样要写**：UI 靠它说「上次中断了 N 个会话」。
@@ -1004,15 +988,6 @@ export class AdminControl {
       // 重启控制台显式勾选：不给白名单 = 全选（旧行为逐字段不变）。
       resumeSelected: selection ? selection.has(row.sessionId) : true,
       ...(prompts[row.sessionId] ? { prompt: prompts[row.sessionId] } : {}),
-      // 去插件化后不再采集子代理清单：字段保留为空默认值以维持 admin-status 契约形状。
-      // 不恢复重启子代理交接（D27 第 3 条）：依赖插件私有 status.json，captureSubagentHandoff/
-      // recheckSubagentHandoff 保持不接线，也不再宣称「已恢复重启交接」。
-      interruptedSubagents: [],
-      interruptedSubagentsTotal: 0,
-      interruptedSubagentsTruncated: false,
-      interruptedSubagentsCapHit: false,
-      interruptedSubagentsCapturedAt: at,
-      subagentHandoff: null,
       resumed: false,
       reason: null,
     }));
@@ -1047,7 +1022,6 @@ export class AdminControl {
     // 归属探测在快照之前：探测失败也只是回退 reexec，不该白写一张中断快照。
     const mode = await this.restartMode();
     const at = new Date(this.now()).toISOString();
-    // 请求里没给 resume 就按持久化开关走（settings.json > env > legacy > 默认 true）。
     const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
     // 意图必须先落盘：captureInterrupted 靠它把快照标成 restart（普通 stop 不恢复）。
     writeRestartIntent(this.configDir, { source: "admin", resume: resumeFlag, resumeSessions: selection, resumePrompts: prompts, now: this.now() });
@@ -1113,7 +1087,6 @@ export class AdminControl {
     const id = randomUUID();
     const at = new Date(this.now()).toISOString();
     const restartAfter = restart === true;
-    // 请求显式 resume boolean 优先；否则同 scheduleRestart 跟随开关（三源都未给值默认 true）。
     const resumeFlag = resolveResumeFlag(resume, { settings: this.settings, env: this.env, configDir: this.configDir });
     const record = {
       id,
@@ -1176,39 +1149,25 @@ export class AdminControl {
     if (isRestart || intent) clearRestartIntent(this.configDir);
     const plan = planResume({ interrupted: rows, enabled, configDir: this.configDir });
     const alreadyNotified = new Set(rows.filter((row) => row?.continueNotified === true && row?.sessionId).map((row) => row.sessionId));
-    let candidates = plan.candidates;
     const applied = plan.enabled
-      ? await applyResume({ candidates, registry: this.registry, log: this.log, alreadyNotified })
+      ? await applyResume({ candidates: plan.candidates, registry: this.registry, log: this.log, alreadyNotified })
       : { resumed: [], skipped: [], continued: [], continueSkipped: [] };
     const skipped = [...plan.skipped, ...applied.skipped];
     if (rows.length) {
       const reasonById = new Map(skipped.map((row) => [row.sessionId, row.reason]));
       const resumedIds = new Set(applied.resumed);
       const continuedIds = new Set(applied.continued);
-      const appliedSkipIds = new Set(applied.skipped.map((row) => row.sessionId));
-      const continueFailReasons = new Map(applied.continueSkipped.map((row) => [row.sessionId, row.reason]));
       this.write(STATE_FILES.interrupted, {
         at: snapshot?.at ?? startedAt,
         reason: snapshot?.reason ?? "restart",
         intent: snapshot?.intent ?? (matched ? "restart" : "stop"),
         resume: enabled,
-        sessions: rows.map((row) => {
-          const updated = {
-            ...row,
-            resumed: resumedIds.has(row.sessionId),
-            continueNotified: continuedIds.has(row.sessionId) || row?.continueNotified === true,
-            reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
-          };
-          if (row?.subagentHandoff && typeof row.subagentHandoff === "object") {
-            // 最小状态机：captured → verified → delivered / failed。
-            let phase = typeof row.subagentHandoff.phase === "string" ? row.subagentHandoff.phase : "captured";
-            const skipReasonForContinue = continueFailReasons.get(row.sessionId);
-            if (continuedIds.has(row.sessionId) || row?.continueNotified === true) phase = "delivered";
-            else if (["prompt_failed", "prompt_timeout", "no_command"].includes(skipReasonForContinue) || appliedSkipIds.has(row.sessionId)) phase = "failed";
-            updated.subagentHandoff = { ...row.subagentHandoff, phase };
-          }
-          return updated;
-        }),
+        sessions: rows.map((row) => ({
+          ...row,
+          resumed: resumedIds.has(row.sessionId),
+          continueNotified: continuedIds.has(row.sessionId) || row.continueNotified === true,
+          reason: resumedIds.has(row.sessionId) ? null : (reasonById.get(row.sessionId) ?? skipReason),
+        })),
       });
     }
     if (matched) {

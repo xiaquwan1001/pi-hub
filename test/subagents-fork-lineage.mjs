@@ -342,7 +342,7 @@ async function runAssertions({ server, runs }) {
 const MUTANTS = [
   {
     name: "归属改回 exact id（不再认祖先链）",
-    edits: [{ file: "subagent-runs.mjs", find: "const owns = (owner) => owner === null || ancestry.ids.has(owner);", replace: "const owns = (owner) => owner === null || owner === session;" }],
+    edits: [{ file: "subagent-runs.mjs", find: "const owns = (owner) => owner === null || ancestry.ids.has(owner);", replace: "const owns = (owner) => owner === null || owner === parentSessionIdOf(sessionFile);" }],
   },
   {
     name: "childSessionOf 路径限制改回只认当前 sessionRoot",

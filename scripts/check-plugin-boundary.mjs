@@ -164,13 +164,6 @@ function codeBlock(code, head) {
   return null;
 }
 
-// 只登记未接线采集还在读取的 S1 字段（S3）。不按文件或「重启段」整体放行。
-const HANDOFF_READS = new Map([
-  ["handoffHasSessionFile", ["cwd"]],
-  ["isWorkflowDerived", ["mode", "steps", "parentWorkflowRunId"]],
-  ["handoffModeOf", ["mode"]],
-  ["captureHandoffEntry", ["firstStep", "steps", "label", "title", "agent", "startedAt", "lastUpdate", "lastActivityAt", "outputFile", "artifactsDir"]],
-]);
 // walkMjs 跳过缺席的输入；没有被检查的调用点不能报「已走边界」。
 const SEAM_FILES = [
   "server.mjs", "subagent-runs.mjs", "plugin-boundary/index.mjs",
@@ -188,14 +181,14 @@ const STATUS_KEYS = new Set([
 ]);
 
 /** 区分插件状态和解码后的 fields / 会话头 head / 公开响应 agent。只追本函数内的直接别名。 */
-function checkStatusReads({ body, start }, allowed, report) {
+function checkStatusReads({ body, start }, report) {
   // 只在表达式起点展开 (status) / (status ?? {})；保持偏移，不把解码调用 fn(status).label 当成原始字段。
   body = body.replace(/(^|[=(:,?;!&|{]|\breturn\b)\s*\(\s*(?:status|step)\s*(?:(?:\?\?|\|\|)\s*\{\s*\})?\s*\)/gm,
     (match, prefix) => prefix + match.slice(prefix.length).replace(/[(){}?|]/g, " "));
   const raw = new Set(["status", "step"]);
   for (const m of body.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:readStatus\s*\(|status\s*(?=;|\?\?|\|\||$))/gm)) raw.add(m[1]);
   const check = (at, key) => {
-    if (STATUS_KEYS.has(key) && !allowed.includes(key)) {
+    if (STATUS_KEYS.has(key)) {
       report(start + at, `子代理私有字段回读 ${key}，请用 agentPanelFields / stepSessionFileBase`);
     }
   };
@@ -227,12 +220,10 @@ function checkSubagentReads(code, report) {
   const decoded = scan?.body.match(/\bUUID_ANY\b|["'`](?:subagent|toolResult)["'`]/);
   if (decoded) report(scan.start + decoded.index, "子代理回执解码必须走 receiptRunIdCandidates");
 
-  // 只在状态消费者中限制通用字段名。采集和在线共用的 collectSessionRuns 没有例外。
-  const consumers = ["childSessionOf", "agentEntry", "buildSummary", "collectSessionRuns", "sessionIdFromStatus",
-    "captureSubagentHandoff", "recheckSubagentHandoff", ...HANDOFF_READS.keys()];
+  const consumers = ["childSessionOf", "agentEntry", "buildSummary", "collectSessionRuns", "sessionIdFromStatus"];
   for (const name of consumers) {
     const block = fn(name);
-    if (block) checkStatusReads(block, HANDOFF_READS.get(name) ?? [], report);
+    if (block) checkStatusReads(block, report);
   }
 }
 
@@ -368,8 +359,9 @@ if (SELFTEST) {
       `const { lastUpdate: ts } = status ?? {};\n${panel}`, "子代理私有字段回读 lastUpdate", panel);
     probe("subagent-child-base", runs,
       `const cwd = status?.cwd;\n${baseDir}`, "子代理私有字段回读 cwd", baseDir);
-    probe("subagent-handoff-narrow", runs,
-      "const step = firstStep(status);\n  const n = status.turnCount;", "子代理私有字段回读 turnCount", "const step = firstStep(status);");
+    const markerOwner = "if (owner === null || !owns(owner)) continue;";
+    probe("subagent-collector", runs,
+      `const dir = status?.artifactsDir;\n    ${markerOwner}`, "子代理私有字段回读 artifactsDir", markerOwner);
     probe("subagent-steer-child", "server.mjs",
       `const childArg = childId ? ["--child",\n childId] : [];\n${steer}`, "子代理引导拼参 --child", steer);
     probe("subagent-steer-message", "server.mjs",

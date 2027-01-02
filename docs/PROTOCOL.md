@@ -288,11 +288,9 @@
 | GET | `/v1/admin/update/:id` | primary | android | stable | 安装日志尾巴与退出码 |
 | GET | `/v1/admin/diagnostics` | primary | web | stable | 运维诊断只读（session-ops-panel-r1 Phase 1）：`{ok,at,operator,redacted?,config:[{key,value,source,file?}],paths:{configDir,sessionsDir,agentDir,logFile},logTail:{file,bytes,text},doctor?,systemd,systemdAt,autoStatus,unknownEvents}`；`?logBytes=8192`（上限 64KB）；永不含主令牌/设备令牌/设备哈希（日志尾巴脱敏 Bearer/长十六进制）。**Q6**：默认 cookie → `403 admin_requires_token`；主机侧只读开关开启后 cookie GET 只读可读但 `redacted:true`（无 `logTail/paths/配置文件路径`；doctor 缓存剥离 `sessionsDir.path`/`pi.sessionFile` 且错误串脱敏，复核 P2-1）；完整诊断恒限 operator。重跑诊断走 `POST /v1/doctor`（operator + 5 次/分），本端点只回缓存结果 |
 
-> **重启重建会话（`interrupted.json` / `resumeAfterRestart`）**：默认开启（三源都未给值即 `true`，显式 `false` 仍生效）；
-> 重启后按开关只 `registry.open()` 重建 idle 会话；
-> 重建成功（`resumed`）的会话会收到一条系统提示 `【pi:restart:resume】…继续…`（明确告知重启中断了正在运行的子代理、
-> 未完成的子代理请重新派发；同一 sessionId 一次，5s 超时，
-> 失败记 `continueSkipped` 不拖垮其它会话；skipped/`resume:false` 不投）。更新命令走非交互 env 与短超时。
+> **重启续接**：[默认关闭](OPS-PROTOCOL.md)，请求中的 `resume` 优先于持久化设置。启用后由 `registry.open()` 重建 idle 会话。
+> 每个重建成功的会话最多投递一条提示（5s 超时，失败记 `continueSkipped`）。默认提示以 `【pi:restart:resume】` 开头，提醒继续工作、重新派发因中断未完成的子代理任务。
+> `resumePrompts` 可按会话替换默认提示。旧快照的子代理清单只供查看，投递给父会话的结果不代表子代理交接结果。
 
 > **自动标题**：显式名称优先；`preview` / `firstUserText` 按顺序取第一条非空 `role=user` 文本，截到 160 字，不按正文或通知标签选消息。`custom_message` 不是 user。空会话判定与正文搜索仍独立排除系统通知。
 
