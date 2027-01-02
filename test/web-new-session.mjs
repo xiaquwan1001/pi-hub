@@ -28,9 +28,8 @@
  * 极性：
  *   - 默认 / `--expect-fixed`：树里是**修好版**，全部判据必须绿（`--expect-fixed` 是给
  *     `scripts/gate.sh` 接线用的显式模式，行为与默认一致）。
- *   - `--selftest`（阴性控制）：把四处修复改回旧形状（去掉在飞态 / 去掉按住顺延 / 遮罩恢复 inset:0 +
- *     抽屉恢复 86vw / newSessionIn 改回「点 ＋ 就 POST /v1/sessions」）再跑**同一套**判据 ⇒
- *     H1/H2/H3/L 四组必须各自翻红，否则断言恒绿、不算判据。
+ *   - `--selftest`（阴性控制）：在副本注入回归后跑同一套判据；在飞态、按住顺延、遮罩让位、
+ *     同步切换、惰性新建和薄壳交互各组都必须检出对应错误。
  *
  * 夹具：临时 `PI_HUB_CONFIG_DIR` + 随机端口（`createHubServer`，不碰生产 6768、用完即关）；
  * 现造 4 份会话 jsonl（2 个 cwd）当抽屉分组与「建出来的会话」；`GET /v1/workspace`、`POST /v1/sessions`
@@ -226,13 +225,9 @@ function sourceChecks({ actions, sessions, dirBrowser, composer, sessionModelMet
   check("H3 宽屏（≥900px）不画遮罩（display:none）", /@media \(min-width: 900px\) \{[\s\S]*?\.scrim \{\n    display: none !important;/.test(css));
   check("H3 顶栏 ＋ 在 #app 内（.screen 无 z-index），所以只能靠遮罩让位解决", /id="btn-new"/.test(html) && /\.screen \{\n  position: fixed;\n  inset: 0;\n\}/.test(css));
 
-  // H4 openSession 在入口同步写 state.sessionId；只有 peek 那一段有「切走了就不落」的守卫
+  // H4：切走后拒绝过期回包；入口同步性由 probeShellDraft 在 await 之前读取。
   const openSessionSrc = sessions.slice(sessions.indexOf("export async function openSession("));
   const openBody = openSessionSrc.slice(0, openSessionSrc.indexOf("\n}\n"));
-  check(
-    "H4 openSession 入口同步写 state.sessionId（没有异步等待，谈不上被世代守卫丢）",
-    /^export async function openSession\(id(?:, draftKey = draftKeyOf\(id, null\))?\) \{\n  closeSessionTree\(\);\n  state\.sessionId = id;/.test(openBody),
-  );
   check(
     "H4 history 段与 peek 段都有 `state.sessionId === id` 守卫（切走后过期回包不落）",
     openBody.includes("if (state.sessionId === id && state.claimedFor !== id) applyPeek(peek);") &&
@@ -282,7 +277,7 @@ function writeSession(n, { cwd, name }) {
   return id;
 }
 const SID_A1 = writeSession(1, { cwd: WS_A, name: "a1" });
-writeSession(2, { cwd: WS_A, name: "a2" });
+const SID_A2 = writeSession(2, { cwd: WS_A, name: "a2" });
 writeSession(3, { cwd: WS_B, name: "b1" });
 /** 「新建」的返回值：一个真实存在的会话 id（客户端回声后的 openSession 会真去拉历史/状态），
  *  这样 POST 可以被桩住（本探针不 spawn pi），而后续读路径全是真的。 */
@@ -300,10 +295,16 @@ delete process.env.PI_HUB_TLS_CERT;
 delete process.env.PI_HUB_TLS_KEY;
 
 /**
- * 阴性控制的「旧形状」补丁：每条都是 H1/H2/H3 的修法回退。
+ * 阴性控制：模拟旧实现或在同步切换前插入一次异步等待。
  * 只改 web/ 的副本（`--selftest` 专用），替换没命中源码也算失败（不假绿）。
  */
 const SELFTEST_PATCHES = [
+  {
+    file: "sessions.js",
+    from: "  state.sessionId = id;",
+    to: "  await Promise.resolve(); state.sessionId = id;",
+    why: "H4 切换会话推迟到下一微任务",
+  },
   {
     file: "app.js",
     from: "    panels.refreshLiveSettings();",
@@ -636,6 +637,9 @@ const pageOpenDrawer = async () => {
       break;
     }
   }
+  // 列表可先于薄壳入场动画重建；等抽屉停稳再取按钮中心做真实命中测试。
+  const drawer = document.getElementById("drawer");
+  await Promise.all(drawer.getAnimations().map((animation) => animation.finished));
   return JSON.stringify({
     replaced,
     elapsedMs: Math.round(performance.now() - t0),
@@ -877,7 +881,7 @@ async function probePage(width, shell = false) {
   const p = await openPage(base, { width, height: 800 }, shell);
   pages.push(p);
   await checkWelcomeSlot(p, shell);
-  const setup = await p.call(pageSetup, { cwd: WS_A, sessionId: SID_A1, createId: NEW_ID });
+  const setup = await p.call(pageSetup, { cwd: WS_A, sessionId: shell ? SID_A2 : SID_A1, createId: NEW_ID });
   const loaded = await p.run(
     'const st = (await import("/state.js")).state; return JSON.stringify({ drawerHidden: document.getElementById("drawer").hidden, sessionId: st.sessionId });',
   );
@@ -1368,7 +1372,17 @@ async function probeShellDraft(p) {
     await click("#cwd-picker-select");
     await wait('document.getElementById("cwd-picker-modal").hidden && !document.body.classList.contains("creating-session")');
   };
-  await p.run('document.documentElement.classList.add("pihub-shell"); await (await import("/sessions.js")).openSession(' + JSON.stringify(SID_A1) + ');');
+  const synchronous = await p.call(async (id) => {
+    document.documentElement.classList.add("pihub-shell");
+    const { state } = await import("/state.js");
+    const { openSession } = await import("/sessions.js");
+    const before = state.sessionId;
+    const opening = openSession(id);
+    const changed = before !== id && state.sessionId === id;
+    await opening;
+    return JSON.stringify(changed);
+  }, SID_A1);
+  check("H4 openSession 返回时已同步切换会话", synchronous);
   await prompt("session only");
   await p.call(pageOpenDrawer);
   await click("#btn-drawer-new-chat");
@@ -1439,6 +1453,7 @@ if (SELFTEST) {
     ["H1 在飞态", h1Red],
     ["H2 按住顺延", h2Red],
     ["H3 遮罩/抽屉让位", h3Red],
+    ["H4 同步切换会话", red(/^\[SHELL\] H4 openSession/)],
     ["L 惰性新建（点 ＋ 不 POST）", lazyRed],
     ["SHELL 欢迎抽屉计数", red(/^\[SHELL\] 欢迎抽屉首次显示活跃数/)],
     ["SHELL 活跃计数同步", red(/^\[SHELL\] 欢迎抽屉计数跟随增量/)],
@@ -1452,7 +1467,7 @@ if (SELFTEST) {
   console.log(
     missed
       ? `WEB-NEW-SESSION SELFTEST: GREEN ✗（${missed} 组注入旧形状后仍全绿）`
-      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/L/SHELL ${groups.length} 组各自翻红 ⇒ 断言不恒绿）`,
+      : `WEB-NEW-SESSION SELFTEST: RED ✓（H1/H2/H3/H4/L/SHELL ${groups.length} 组各自翻红 ⇒ 断言不恒绿）`,
   );
   process.exit(missed ? 1 : 0);
 }
