@@ -39,6 +39,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { treeSnapshot } from "./fixtures/session-tree.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.resolve(ROOT, "packages", "web");
@@ -125,6 +126,7 @@ function createEl(id = "") {
     select() {},
     click() {},
     scrollIntoView() {},
+    get lastElementChild() { return el.children.at(-1); },
     get nextElementSibling() {
       return null;
     },
@@ -1458,7 +1460,7 @@ function rewindEntryChecks(h) {
 
 // 会话树：同现有回退假 DOM / fetch，共用真实菜单接线、提交、历史刷新和草稿判据。
 async function treeChecks(h) {
-  const { buildSessionTree, sessionTreeRows, sessionTreeTarget } = await import(path.join(h.webRoot, "model-session-tree.js"));
+  const { buildSessionTree, sessionTreeRows, sessionTreeTarget, treeSegmentIndex } = await import(path.join(h.webRoot, "model-session-tree.js"));
   const { closeTopModal, isModalOpen } = await import(path.join(h.webRoot, "modal-focus.js"));
   const { t } = await import(path.join(h.webRoot, "i18n.js"));
   const msg = (id, parentId, role, content, fields) => ({ type: "message", id, parentId, message: { role, content, ...fields } });
@@ -1477,7 +1479,7 @@ async function treeChecks(h) {
   const find = (id) => rows.find((r) => r.id === id);
   const all = sessionTreeRows(tree, { mode: "all" });
   check("Tree 当前枝优先、旁枝按拓扑而非文件顺序，隐藏工具不丢子树", rows.map((r) => r.id).join() === "start,base,b,bb,a,aa,cc" &&
-    find("b").connector === "├─" && find("a").connector === "└─" && find("aa").depth === 2 && find("bb").current && !find("a").active);
+    find("b").lines.join() === "fork" && find("a").lines.join() === "end" && find("bb").lines.join() === "through" && find("aa").depth === 2 && find("bb").current && !find("a").active);
   check("Tree 只搜原文摘要、标签和 ID，搜索穿透默认过滤", sessionTreeRows(tree, { query: "book Plan" })[0]?.id === "aa" &&
     sessionTreeRows(tree, { query: "ar read" }).some((r) => r.id === "ar") && !sessionTreeRows(tree, { query: "not in preview" }).length &&
     sessionTreeTarget(tree, find("aa")).preview === "Plan A");
@@ -1497,11 +1499,37 @@ async function treeChecks(h) {
   const long = sessionTreeRows(buildSessionTree({ entries: deep, leafId: "14999" }));
   check("Tree 万级单链无递归溢出/逐条回溯，单子链不逐条缩进", long.length === deep.length && long.at(-1).depth === 0 && long.at(-1).current);
 
+  const snap = treeSnapshot(), split = buildSessionTree(snap);
+  const visible = (options) => sessionTreeRows(split, options);
+  const ids = (options) => visible(options).map((r) => r.id).join();
+  const folded = new Set(["east", "old"]);
+  check("Tree pi 两层岔路：折叠只隐藏后代，外层展开后保留内层折叠", ids({ folded }) === "root,base,now,leaf,old" &&
+    visible({ folded }).at(-1).descendants === 5 && folded.delete("old") && ids({ folded }) === "root,base,now,leaf,old,fork,east,west,last");
+  check("Tree pi 段首往返：父链向上、首子向下，枝末不横跳", treeSegmentIndex(visible(), 7, false) === 6 &&
+    treeSegmentIndex(visible(), 6, false) === 4 && treeSegmentIndex(visible(), 4, true) === 6 && treeSegmentIndex(visible(), 7, true) === 7);
+  const questions = visible({ mode: "user" });
+  check("Tree 仅看提问/标签投影：跳过中间项，真父链和分支号不变", questions.map((r) => r.id).join() === "root,now,old,east,west" &&
+    questions[3].branch.trail.join() === "2,1" && sessionTreeTarget(split, questions[3]).landingId === "fork" && ids({ mode: "label" }) === "answer");
+  const match = visible({ query: "beacon" });
+  check("Tree 单个搜索命中不留悬空连线，仍标明原枝和正文", match.length === 1 && match[0].lines.length === 0 &&
+    match[0].branch.trail.join() === "2,1" && match[0].branch.id === "east" && sessionTreeTarget(split, match[0]).preview === "East answer");
+  const nested = [msg("top", null, "user", "Root")];
+  for (let i = 1; i <= 1000; i++) {
+    const parent = i === 1 ? "top" : String(i - 1);
+    nested.push(msg(String(i), parent, "user", "Nested"), msg("side" + i, parent, "assistant", "Sibling"));
+  }
+  const nestedRows = sessionTreeRows(buildSessionTree({ entries: nested, leafId: "1000" }));
+  check("Tree 千层分叉限制轨道和路径宽度，折叠数覆盖整个子树", nestedRows[1].descendants === 1998 &&
+    nestedRows[1000].depth === 1000 && nestedRows.every((r) => r.lines.length <= 4 && (!r.branch || r.branch.trail.length <= 3)));
+
   const $ = h.node, list = $("tree-list"), panel = $("session-tree");
   const open = () => fire($("act-tree"), "click");
   const click = (target) => fire(panel, "click", { target: $(target) });
-  const row = (text) => list.children.find((btn) => btn.children[1].children[1].textContent === text);
-  const select = (text) => fire(panel, "click", { target: { closest: () => row(text) } });
+  const row = (text) => list.children.map((item) => item.children.at(-1)).find((btn) => btn.children[1].children[1].textContent === text);
+  const select = (text) => fire(panel, "click", { target: { closest: (css) => css === ".tree-row" ? row(text) : null } });
+  const fold = (text) => row(text).parentElement.children.find((btn) => btn.className === "tree-fold");
+  const toggle = (text) => fire(panel, "click", { target: { closest: (css) => css === ".tree-fold" ? fold(text) : null } });
+  const key = (text, key, mods) => fire(list, "keydown", { target: { closest: () => row(text) }, key, ...mods });
   const snapshot = () => ({ status: 200, body: { entries, leafId } });
   const serve = (url, opts) => {
     if (url.endsWith("/entries")) return snapshot();
@@ -1583,7 +1611,37 @@ async function treeChecks(h) {
   click("tree-refresh"); await flush();
   check("Tree 刷新后直接定位当前页，翻页仅在本地，DOM 有界", list.children.length === 12 && !$("tree-pages").hidden &&
     (click("tree-prev"), list.children.length === 100) && requests.length === 3);
+  key("x", "ArrowRight");
+  const end = list.children.at(-1).lastElementChild;
+  check("Tree 右键沿单链跨页至末端，左键上溯根，不重新取数", list.children.length === 12 && end.tabIndex === 0 &&
+    $("tree-detail").textContent.includes("211") && (fire(list, "keydown", { key: "ArrowLeft", target: { closest: () => end } }),
+    list.children.length === 100) && list.children[0].lastElementChild.tabIndex === 0 && requests.length === 3);
   closeTopModal();
+
+  seed(h); $("prompt").value = "Draft";
+  route = () => new Promise((resolve) => { finish = resolve; });
+  open(); await flush();
+  route = () => ({ status: 200, body: snap });
+  click("tree-refresh"); await flush(); finish(snapshot()); await flush();
+  check("Tree 刷新后旧请求迟到不盖新树", list.children.length === 10 && row("Live answer")?.getAttribute("aria-current") === "true");
+  key("Live answer", "ArrowDown");
+  check("Tree 从当前到旧枝只移动预览，当前标记不跟着跑", row("Live answer").getAttribute("aria-current") === "true" &&
+    row("Old path").getAttribute("aria-pressed") === "true" && !row("Old path").getAttribute("aria-current"));
+  key("Old path", "ArrowLeft", { ctrlKey: true });
+  check("Tree Ctrl+左收起并清掉提交目标，保留同一焦点", list.children.length === 5 && fold("Old path").getAttribute("aria-expanded") === "false" &&
+    row("Old path").tabIndex === 0 && $("tree-jump").hidden && !$("tree-detail").textContent);
+  key("Old path", "ArrowRight", { altKey: true }); key("Old path", "ArrowRight");
+  check("Tree Alt+右展开，右键跳下一段", fold("Old path").getAttribute("aria-expanded") === "true" && row("Try east").tabIndex === 0);
+  toggle("Try east"); toggle("Current path");
+  check("Tree 手指折叠两枝，当前节点隐藏时区分包含当前与真正当前", !row("Live answer") && !row("East answer") && !!row("West answer") &&
+    row("Current path").children.at(-1).textContent === t("tree.containsCurrent") && !row("Current path").getAttribute("aria-current"));
+  click("tree-current");
+  check("Tree 定位只展开活动路径，不动旁枝", row("Live answer").tabIndex === 0 && !row("East answer") && $("tree-jump").hidden);
+  $("tree-search").value = "Beacon"; fire($("tree-search"), "input"); fire($("tree-search"), "keydown", { key: "ArrowDown" });
+  check("Tree 搜索穿透折叠，按下预览保留分支号", list.children.length === 1 && row("East answer").tabIndex === 0 && $("tree-detail").textContent.includes("2›1"));
+  click("tree-current"); $("tree-mode").value = "label"; fire($("tree-mode"), "change");
+  check("Tree 仅标签后仍可一键回当前，关闭不改草稿和会话，无隐式提交", list.children.length === 1 && !!row("East answer") &&
+    (click("tree-current"), row("Live answer").tabIndex === 0) && closeTopModal() && $("prompt").value === "Draft" && h.state.sessionId === "s1" && requests.length === 2 && !commandRequests().length && !promptRequests().length);
 }
 
 // ---------- 主流程 ----------

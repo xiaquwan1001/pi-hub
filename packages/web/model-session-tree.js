@@ -27,7 +27,7 @@ export function buildSessionTree({ entries, leafId }) {
   }
   // leaf 不一定是末条，甚至可能有后代。active 同时给非法环提供停止条件。
   for (let n = byId.get(leafId); n && !n.active; n = byId.get(n.entry.parentId)) n.active = true;
-  const ordered = [], stack = [];
+  const ordered = [], stack = [], siblingIndex = new Map();
   function pushChildren(children) {
     // 当前分支优先，其余同级维持追加顺序。不递归：真实会话常有数千层单子链。
     let first;
@@ -46,48 +46,99 @@ export function buildSessionTree({ entries, leafId }) {
     const current = id === leafId;
     const chat = conversation.has(point?.kind) &&
       (point.kind !== K.ASSISTANT || point.textPreview || node.entry.message?.stopReason === "error");
-    ordered.push({ id, parentId, timestamp, point, label, current, active: node.active, basic: Boolean(chat || current || label) });
+    // 分支号只按实际兄弟关系分配，过滤、折叠、换页不重排。单子链共享，深树仅留末三段。
+    const parent = byId.get(parentId);
+    let branch = parent?.branch;
+    if ((parent?.children ?? roots).length > 1) {
+      const index = (siblingIndex.get(parentId) ?? 0) + 1;
+      siblingIndex.set(parentId, index);
+      branch = { id, trail: [...(branch?.trail.slice(-2) ?? []), index], level: (branch?.level ?? 0) + 1 };
+    }
+    node.branch = branch;
+    ordered.push({ id, parentId, timestamp, point, label, branch, current, active: node.active, basic: Boolean(chat || current || label) });
     pushChildren(node.children);
   }
   const located = leafId === null || ordered.some((row) => row.current);
   return { ordered, leafId, entries, byId, located, incomplete: !located || ordered.length !== entries.length };
 }
 
-/** 仅分叉时缩进。隐藏工具或设置时，其后代挂到最近可见祖先，不改真实的 parentId / landing。 */
-export function sessionTreeRows(tree, { mode = "chat", query = "" } = {}) {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const root = { depth: 0, count: 0, guides: "" }, ancestors = new Map(), rows = [];
-  for (const node of tree.ordered) {
+// 所有投影都从前序遍历出发，隐藏的中间节点让子孙挂到最近的可见祖先。
+// parent 仅参与布局，parentId 始终指向真实落点。
+function project(nodes, include) {
+  const root = { count: 0, descendants: 0, depth: 0, guides: [] };
+  const ancestors = new Map(), rows = [];
+  for (const node of nodes) {
     const parent = ancestors.get(node.parentId) ?? root;
-    const visible = node.current || (node.point && (node.basic || mode === "all" || tokens.length));
-    if (!visible) {
-      ancestors.set(node.id, parent);
-      continue;
+    let row = parent;
+    if (include(node)) {
+      row = { ...node, parent, index: ++parent.count, count: 0, descendants: 0 };
+      rows.push(row);
     }
-    const row = { ...node, parent, index: ++parent.count, count: 0 };
     ancestors.set(node.id, row);
-    rows.push(row);
   }
   for (const row of rows) {
     const { parent, index } = row;
     const split = parent.count > 1;
     row.depth = parent.depth + Number(split);
     row.branches = split ? parent.count : 0;
-    // 只保留最近四层的连接线，深树不挤掉正文，不为每行复制整条祖先链。
     const last = parent.count === index;
-    const prefix = split ? parent.guides.slice(-6) : parent.guides;
-    row.guides = split ? prefix + (last ? "  " : "│ ") : prefix;
-    row.connector = (row.depth > 4 ? "…" : "") + (split ? prefix + (last ? "└─" : "├─") : prefix);
-    delete row.parent;
+    // 仅保留最近四层；单子链复用轨道，浏览器将相邻行的线段连起来。
+    const prefix = split ? parent.guides.slice(-3) : parent.guides;
+    row.guides = split ? [...prefix, last ? "blank" : "through"] : prefix;
+    row.lines = split ? [...prefix, last ? "end" : "fork"] : prefix;
   }
-  return rows.filter((row) => {
-    if (tokens.length) {
-      // 标签挂在目标上搜索，不把写入标签的记账条目也当成同名书签。它仍可按自身 ID 查到。
-      const text = (row.point?.kind === K.LABEL ? row.id : [row.id, row.label, row.point?.textPreview, row.point?.toolName].join(" ")).toLowerCase();
-      return tokens.every((part) => text.includes(part));
-    }
-    return mode !== "branches" || row.current || row.branches || row.count !== 1 || row.label;
+  return rows;
+}
+
+function matches(row, tokens) {
+  // 标签挂在目标上搜索，不让记账条目也变成同名书签。
+  const text = row.point?.kind === K.LABEL ? row.id : [row.id, row.label, row.point?.textPreview, row.point?.toolName].join(" ");
+  const lower = text.toLowerCase();
+  return tokens.every((part) => lower.includes(part));
+}
+
+export function sessionTreeRows(tree, { mode = "chat", query = "", folded = new Set() } = {}) {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let rows = project(tree.ordered, (node) => {
+    if (!node.current && !node.point) return false;
+    if (tokens.length) return matches(node, tokens);
+    if (mode === "user") return node.point?.kind === K.USER;
+    if (mode === "label") return node.label;
+    return node.basic || mode === "all";
   });
+  if (!tokens.length && mode === "branches") {
+    const keep = new Set(rows.filter((r) => r.current || r.branches || r.count !== 1 || r.label).map((r) => r.id));
+    rows = project(tree.ordered, (node) => keep.has(node.id));
+  }
+
+  // 与 pi 一致，折叠的是根或分叉后的段首，不是任意单子链。计数不随内层折叠而变。
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    row.parent.descendants += row.descendants + 1;
+  }
+  const visible = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i], { parent } = row;
+    row.foldable = row.count > 0 && (!parent.id || parent.count > 1);
+    row.folded = row.foldable && folded.has(row.id);
+    if (row.folded) i += row.descendants;
+    row.up = parent.start ?? visible.length;
+    row.start = !parent.id || row.branches ? visible.length : row.up;
+    delete row.parent;
+    visible.push(row);
+  }
+  return visible;
+}
+
+/** 左：上一个段首。右：沿第一个可见孩子，直到下一个段首或末端（不越到兄弟枝）。 */
+export function treeSegmentIndex(rows, index, right) {
+  if (!right) return rows[index].up;
+  while (rows[index].count && !rows[index].folded) {
+    const split = rows[index].count > 1;
+    index++;
+    if (split) break;
+  }
+  return index;
 }
 
 /** 只在点选时计算实际落点的警告，不把兄弟枝的 toolResult 当成已配对。 */

@@ -34,6 +34,7 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { spawn } from "node:child_process";
+import { browseTree, treeSnapshot } from "./fixtures/session-tree.mjs";
 
 const FIREFOX = process.env.PI_FIREFOX_BIN || "/usr/bin/firefox";
 const SELFTEST = process.argv.includes("--selftest");
@@ -6435,6 +6436,7 @@ const SCENARIO_RW_SETUP = `(async () => {
       let body = null;
       if (init && init.body) { try { body = JSON.parse(String(init.body)); } catch { body = null; } }
       calls.push({ url, method, body });
+      if (url.endsWith("/v1/sessions/rw-s/entries")) return jsonRes(200, ${JSON.stringify(treeSnapshot())});
       if (url.indexOf("/v1/sessions/rw-s/abort") >= 0) {
         setTimeout(() => { state.streaming = false; window.__rw.actions?.notifyStreamSettled?.(); }, 0);
         return jsonRes(200, { ok: true });
@@ -6844,6 +6846,15 @@ const SCENARIO_MM = `(async () => {
       compact: { confirmOpen: compactConfirm.open, confirmText: compactConfirm.text, afterCancel, afterOk },
     };
   } catch (e) { return { __rw: "mm", __error: String((e && e.stack) || e) }; }
+})()`;
+
+const SCENARIO_TREE = `(async () => {
+  try {
+    const calls = window.__rw.calls, start = calls.length;
+    const layout = await (${browseTree})();
+    const writes = calls.slice(start).filter((c) => c.method === "POST").length;
+    return { __rw: "tree", layout, writes };
+  } catch (e) { return { __rw: "tree", __error: String(e) }; }
 })()`;
 
 const SCENARIO_RW_CLEANUP = `(async () => {
@@ -7277,6 +7288,9 @@ const RUNTIME_STEPS = [
   SCENARIO_N5,
   // 场景 RW（rewind-any-point-r1 N6）：选择器/直达/系统条/流式拦截/旧分支开关（真 DOM）
   SCENARIO_RW_SETUP,
+  { viewport: { width: 320, height: 640 } }, SCENARIO_TREE,
+  { viewport: { width: 1120, height: 820 } }, SCENARIO_TREE,
+  { viewport: { width: 420, height: 800 } },
   SCENARIO_RW1,
   SCENARIO_RW2,
   SCENARIO_RW3,
@@ -8000,7 +8014,7 @@ const SCENARIO_UNITS = [
   scenarioUnit("web-render/scenario-N4", /^场景 N4/),
   scenarioUnit("web-render/scenario-GROUP-ADD", /^场景 GA/),
   scenarioUnit("web-render/scenario-N5", /^场景 N5/),
-  scenarioUnit("web-render/scenario-RW", /^RW[1-7]：/),
+  scenarioUnit("web-render/scenario-RW", /^RW[0-9]：/),
   scenarioUnit("web-render/scenario-SIDEBAR", /^场景 SIDEBAR/),
   scenarioUnit("web-render/scenario-DROP", /^场景 DROP/),
   scenarioUnit("web-render/scenario-TERM", /^场景 TERM/),
@@ -9792,6 +9806,11 @@ if (ORCHESTRATE) {
       reportResults(opsPanelRenderChecks(obs));
       reportResults(prependRenderChecks(obs));
       reportResults(n5RenderChecks(obs));
+      const trees = obs.steps.filter((st) => st?.__rw === "tree");
+      reportResults([320, 1120].map((width) => ({
+        name: `RW9：${width}px 触屏折叠、键盘跨段、搜索定位及取消零写入`,
+        ok: trees.some((st) => st.layout?.viewport === width && st.writes === 0), detail: JSON.stringify(trees),
+      })));
       reportResults(rwRenderChecks(obs));
       reportResults(mmRenderChecks(obs));
       reportResults(sidebarCollapseChecks(obs));
