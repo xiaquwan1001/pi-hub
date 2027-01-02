@@ -455,8 +455,8 @@ export function noteCurrentRead() {
 export function applyPeek(peek) {
   state.peek = peek ?? null;
   const note = $("peek-note");
-  // 底部只保留「另一处打开 / 桌面 attach」的只读提示；「未运行」已改由顶栏副标题承载（不占这一行）。
-  const noteText = peek?.live === false && peek?.viewer?.alive === true ? (peek.note ?? "") : "";
+  // 底部只保留「另一处打开 / 桌面 attach / 归属未知」的提示；「未运行」已改由顶栏副标题承载（不占这一行）。
+  const noteText = peek?.live === false && (peek?.viewer?.alive === true || peek?.ownerUnavailable === true) ? (peek.note ?? "") : "";
   if (note) {
     note.textContent = noteText;
     note.hidden = !noteText;

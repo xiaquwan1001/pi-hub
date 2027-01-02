@@ -633,6 +633,7 @@ try {
       assert.equal(Object.keys(detail.body.relay).sort().join(","), "connected,ops", "顶层 relay 只允许 connected/ops（不透出 epoch）");
       assert.equal(detail.body.viewer?.alive, true);
       assert.equal(detail.body.viewer?.mode, "owner");
+      assert.equal(detail.body.ownerUnavailable, undefined, "活 owner + 判据可用时不得标 ownerUnavailable");
       assert.equal(hub.registry.get(HUB_SESSION_ID) ?? null, null, "冷读 GET detail 不得 open/spawn AttachedSession");
       // 客户端同口径确认（web model.js#peekState）：真实冷 hub detail 直接判 attachRewind=true；去掉顶层 relay 则判只读。
       const { peekState } = await import("../packages/web/model.js");

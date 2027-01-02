@@ -185,7 +185,7 @@ export function reasonSaysNoOwnerOracle(reason) {
   return typeof reason === "string" && reason.startsWith("no-core(");
 }
 
-/** 已有会话 owner 判据不可用时的统一修复提示（不宣称主人已停，不臆测插件未安装）。 */
+/** 已有会话 owner 判据不可用时的统一修复提示（不宣称主人已停，不臆测插件未安装；不回显主机路径）。 */
 export function ownerUnavailableMessage(sessionId) {
   return `无法判定会话 ${sessionId ?? "?"} 的 owner：写保护判据不可用（pi-session-integrity core 与 CLI 均不可用），已阻止自动接管以免启动第二个写者；历史仍可只读查看。修复：在 Pi 个人目录安装/升级 pi-session-integrity 插件，或让 pi-session-integrity CLI 在 PATH 可用，然后运行 pi-hub status --doctor 复核。`;
 }

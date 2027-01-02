@@ -61,6 +61,11 @@ if (SELFTEST) {
   );
   // ⑦ U4 阴控 ③：徽标文案不看 liveness（回到只看 streaming/parked 的旧形状）⇒ 徽标断言必红
   bad += run(
+    "owner-unavailable-as-not-running",
+    (t) => t.replace('  if (peek?.ownerUnavailable === true) return "ownerUnavailable";\n', ""),
+    "model-status.js",
+  );
+  bad += run(
     "badge-ignores-liveness",
     (t) =>
       t.replace(
@@ -210,7 +215,7 @@ const check = (name, ok, detail = "") => {
 const impl = await import(pathToFileURL(path.join(WEB_DIR, "live-status.js")).href);
 const { applyLiveEvent, applyLiveSnapshot, applyLocalSessionStatus, normalizeLiveRow } = impl;
 const statusMod = await import(pathToFileURL(path.join(WEB_DIR, "model-status.js")).href);
-const { liveLivenessOf, sessionBadgeText, rowIsBusy, allReadAt, newestUnreadIdsByWorkspace } = statusMod;
+const { liveLivenessOf, sessionBadgeText, rowIsBusy, allReadAt, newestUnreadIdsByWorkspace, sessionRuntimeStatus, sessionRuntimeView } = statusMod;
 const { groupHasActive, groupIndicator, groupHasUnread } = await import(pathToFileURL(path.join(WEB_DIR, "drawer.js")).href);
 
 const mkState = () => ({
@@ -227,6 +232,14 @@ const mkState = () => ({
   ],
   liveSessions: [{ id: "s1", cwd: "/w/a", live: true, status: "idle", lastStatus: "done", isStreaming: false, isCompacting: false }],
 });
+
+// Ⓐ LIVE-1R：归属未知（ownerUnavailable）顶栏状态不是未运行/空闲，文案走 i18n
+{
+  const peek = { live: false, ownerUnavailable: true };
+  const view = sessionRuntimeView({ peek });
+  check("LIVE-1R 顶栏：ownerUnavailable ⇒ 归属未知（不是 notRunning/idle，dot 仍可见）", sessionRuntimeStatus({ peek }) === "ownerUnavailable" && view.state === "ownerUnavailable" && view.text === "归属未知" && view.dotClass !== "dot idle" && view.dotClass !== "dot off");
+  check("LIVE-1R 顶栏：未标 ownerUnavailable 时仍按旧口径 notRunning/未运行", sessionRuntimeStatus({ peek: { live: false } }) === "notRunning" && sessionRuntimeView({ peek: { live: false } }).text === "未运行");
+}
 
 // ① delta：s2 开跑 → 行/live 集合/工作区 live 计数/组头绿点同时变
 let st = mkState();

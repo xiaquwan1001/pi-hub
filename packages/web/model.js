@@ -9,7 +9,7 @@ import { formatDuration, hasTurnUsage } from "./model-format.js";
 import { endpointPath } from "./protocol-path.js";
 import { normalizeWorkspacePath } from "./workspaces.js";
 import { t } from "./i18n.js";
-import { PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE, PEEK_NOTE_VIEWER } from "./model-status.js";
+import { PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE, PEEK_NOTE_OWNER_UNAVAILABLE, PEEK_NOTE_VIEWER } from "./model-status.js";
 
 /**
  * 「每轮回答末尾的快捷操作行」落点（对齐安卓 `TurnActions.kt#turnTails`）：
@@ -527,10 +527,11 @@ export function handoffToastVisible(evRow, observedCwd) {
  * `{connected:false, ops:[]}` 降级，不因全局 capabilities 误放行）。
  *
  * @param {any} detail
- * @returns {{live:boolean, follow:boolean, viewer:{pid:number|null, alive:boolean, mode:"owner"|"viewer"}|null, readOnly:boolean, attachReadOnly:boolean, attachRewind:boolean, attachRelay:{connected:boolean, ops:string[], rewind:boolean}, note:string}}
+ * @returns {{live:boolean, follow:boolean, viewer:{pid:number|null, alive:boolean, mode:"owner"|"viewer"}|null, ownerUnavailable:boolean, readOnly:boolean, attachReadOnly:boolean, attachRewind:boolean, attachRelay:{connected:boolean, ops:string[], rewind:boolean}, note:string}}
  */
 export function peekState(detail) {
   const live = detail?.live === true;
+  const ownerUnavailable = detail?.ownerUnavailable === true;
   const raw = detail?.viewer && typeof detail.viewer === "object" ? detail.viewer : null;
   const viewer = raw
     ? {
@@ -558,12 +559,22 @@ export function peekState(detail) {
   const relayRewind = relayConnected && relayOps.includes("rewind");
   const attachRewind = !live && desktopAttach && relayRewind;
   const attachReadOnly = !live && desktopAttach && !relayRewind;
-  // live 时不挂提示行（自己就是 owner，发送不是接管）；活指针分两档文案；否则「未运行」。
-  const note = live ? "" : viewer?.alive ? (desktopAttach ? PEEK_NOTE_DESKTOP : PEEK_NOTE_VIEWER) : PEEK_NOTE_IDLE;
+  // live 时不挂提示行（自己就是 owner，发送不是接管）；归属未知明确提示修复入口（不冒充未运行/发送即启动）；
+  // 活指针分两档文案；否则「未运行」。
+  const note = live
+    ? ""
+    : ownerUnavailable
+      ? PEEK_NOTE_OWNER_UNAVAILABLE
+      : viewer?.alive
+        ? desktopAttach
+          ? PEEK_NOTE_DESKTOP
+          : PEEK_NOTE_VIEWER
+        : PEEK_NOTE_IDLE;
   return {
     live,
     follow,
     viewer,
+    ownerUnavailable,
     readOnly,
     attachReadOnly,
     attachRewind,
@@ -755,7 +766,7 @@ export {
 export { LIVENESS_STATES, liveLivenessOf, rowIsBusy, rowIsActive, sessionBadgeText, sessionRuntimeStatus, sessionRuntimeView, shellSubtitleHidden, subagentStatusView, sessionIndicator, newestUnreadIdsByWorkspace,
   greenReportIds, createRecentActivityState, commitRecentActivity, sortGroupRows, orderInteractionGroupRows,
   reconcileWorkspaceIndex, refreshWorkspaceSortState,
-  PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE } from "./model-status.js";
+  PEEK_NOTE_VIEWER, PEEK_NOTE_DESKTOP, PEEK_NOTE_IDLE, PEEK_NOTE_OWNER_UNAVAILABLE } from "./model-status.js";
 // dispatch-r7 W1：`session_deleted` 帧的摘行口径（`model.js` 已顶 800 行门，实现搬进叶子模块）。
 export { SESSION_DELETED_NOTE, removeSessionRow } from "./model-delete.js";
 export {

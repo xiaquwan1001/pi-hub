@@ -22,7 +22,7 @@ import {
 import { HISTORY_PAGE_DEFAULT, PREVIEW_MAX, activeHistoryMessages, buildMarks, contentUpdatedAtMs, countersFromMessages, countThinkingBlocks, customMessageContentText, danglingToolCallWarnings, findSession, hasLiveContent, invalidateSessionScan, isMeaningfulLiveSession, listSessions, matchesSessionQuery, normalizeSessionQuery, piChildIds, piParentOf, projectMessageBlocks, readHistory, readHistoryWindowed, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, sliceHistoryAround, sliceHistoryPage, sortSessionRows, treeLandingOf, workspaceDirExists } from "./sessions-index.mjs";
 import { SESSION_SEARCH, decodeSearchCursor, normalizeSearchQuery, parseSearchScope, runSessionSearchSingleFlight, searchNeedsBody, searchSessions } from "./session-search.mjs";
 import { attachmentsOf, removeUploadFiles, tailAttachmentPaths } from "./attachments.mjs";
-import { findSessionFileById, livePlan, ownerLockHeld, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
+import { findSessionFileById, livePlan, ownerLockHeld, ownerUnavailableMessage, readOwner, waitOwnerLockFree } from "./session-owner.mjs";
 import { externalLiveOwners } from "./external-sessions.mjs";
 import { HttpError, Registry } from "./registry.mjs";
 import { ownerConflict, setHubBaseUrl } from "./pi-session.mjs";
@@ -1309,15 +1309,24 @@ async function resolveTarget(registry, sessionId) {
  * @param {{file?:string}|null} entry 会话库索引行
  * @returns {{pid:number, alive:boolean, mode:"owner"|"viewer"}|null}
  */
-function peekHolder(live, entry) {
+function ownerPeek(live, entry) {
   const file = live?.sessionFile ?? entry?.file ?? null;
-  if (!file) return null;
+  if (!file) return { holder: null, ownerUnavailable: false };
   // 本 hub 自己的写者不算「外部持有者」：只排除 LiveSession 的 pi 子进程 pid。
   // AttachedSession 的 `owner` 是**别人**（桌面那个写者），必须照实报出去。
   const childPid = live?.child?.pid ?? null;
   const plan = livePlan(readOwner(file), { childPid });
-  if (plan.kind === "spawn") return null;
-  return { pid: plan.owner.pid, alive: true, mode: plan.mode };
+  if (plan.kind === "spawn") {
+    // 判据不可用只对「外部归属未知」的已有会话上报；本 hub 自有子进程（LiveSession）、
+    // 确认无指针/死指针（ownerUnavailable=false）与子会话都不走这里。
+    const ownLive = Boolean(childPid) || Boolean(live && live.mode !== "attached");
+    return { holder: null, ownerUnavailable: plan.ownerUnavailable && !ownLive };
+  }
+  return { holder: { pid: plan.owner.pid, alive: true, mode: plan.mode }, ownerUnavailable: false };
+}
+
+function peekHolder(live, entry) {
+  return ownerPeek(live, entry).holder;
 }
 
 // pi 的 abort RPC 要等当前工具退出才会回包。工具自己调 /abort 时，HTTP 只能等到写入，
@@ -4110,7 +4119,9 @@ export function createHubServer({
           const { live, entry } = await resolveTarget(registry, sessionId);
           // peek-mode-r1（只增字段）：有人活生生地拿着这份会话（`mode` = owner 或 viewer）时
           // 告诉客户端它打开了 —— 没有指针 / 不活 / 就是本 hub 的子进程 ⇒ 不给这个字段。
-          const holder = peekHolder(live, entry);
+          // LIVE-1R：外部归属判据不可用时只增顶层 `ownerUnavailable:true`，发送前就明确未知归属，
+          // 不冒充「未运行/发送即启动」（不改协议代、不新增事件或写权限）。
+          const { holder, ownerUnavailable } = ownerPeek(live, entry);
           // attach-rewind（REVIEW P1-1）：冷 hub 首次 peek（registry 还没有 AttachedSession ⇒ `session:null`）
           // 但会话 attach-eligible 且 relay 已启动时，只增顶层 `relay:{connected,ops}`（与 session.relay 同形，
           // 不透出 epoch）⇒ 客户端首次打开即可判 attachRewind，不必等 `/events` 建连/二次 peek。
@@ -4121,7 +4132,7 @@ export function createHubServer({
               : null;
           // 交接血缘也挂在单条会话上（插件/客户端从详情页也能看出「谁交棒给谁」）。
           // `lineage` 是嵌套聚合（hub 优先，其次 pi 的 `parentSession`）；平铺字段保留给老客户端。
-          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(holder ? { viewer: holder } : {}), ...(coldRelay ? { relay: coldRelay } : {}), ...lineageForRow(sessionId) });
+          return json(res, 200, { session: live ? live.snapshot() : null, index: entry ? { ...entry, file: undefined } : null, live: Boolean(live), ...(ownerUnavailable ? { ownerUnavailable: true } : {}), ...(holder ? { viewer: holder } : {}), ...(coldRelay ? { relay: coldRelay } : {}), ...lineageForRow(sessionId) });
         }
 
         // GET /v1/sessions/:id/history?limit=N&before=<entryId>[&around=<entryId>]
@@ -4533,8 +4544,12 @@ export function createHubServer({
             invalidateSessionScan();
             const entry = findSession(sessionId);
             if (!entry) throw new HttpError(404, `unknown session ${sessionId}`, "unknown_session");
-            if (ownerLockHeld(entry.file) || peekHolder(null, entry)) {
+            const peek = ownerPeek(null, entry);
+            if (ownerLockHeld(entry.file) || peek.holder) {
               throw new HttpError(409, `session ${sessionId} is held by another process`, "session_locked");
+            }
+            if (peek.ownerUnavailable) {
+              throw new HttpError(409, ownerUnavailableMessage(sessionId), "session_locked");
             }
             saveSessionName(nameCheckpoint(sessionId, entry.file, name));
           }
@@ -4583,9 +4598,8 @@ export function createHubServer({
           assertWritableSession(sessionId);
           const live = registry.get(sessionId);
           const isDelete = url.searchParams.get("delete") === "1";
-          // `closed` 的 reason 必须分清两条路径：真删除发 `deleted`（会话没了），只 stop 发 `stopped`
-          //（会话还能续）。以前两条都发 `deleted`，客户端得多打一次 /state 才敢显示。
-          if (live) live.stop(isDelete ? "deleted" : "stopped");
+          // 真删除先做完所有权/判据检查再停子进程、删文件、广播：任何拒绝都不得先 stop 或毁数据，
+          // 且 ownerConflict 传会话 ID（不把主机文件路径回显到错误里）。
           if (isDelete) {
             // 先失效：刚建不到 3 s 的会话还不在扫描快照里，`findSession` 命中旧缓存就会「假删」
             //（回 `file:false` 但文件还在，3 s 后复活）。
@@ -4593,7 +4607,8 @@ export function createHubServer({
             const entry = findSession(sessionId);
             if (entry) {
               // 只读判活：其它活进程（桌面 TUI / 别的 hub）正写这个会话时，删文件 = 不可恢复的数据丢失。
-              const conflict = ownerConflict(entry.file);
+              // 本 hub 自己 LiveSession 的子进程 pid 不算外部冲突；AttachedSession/外部 owner 照旧拦。
+              const conflict = ownerConflict(entry.file, { childPid: live?.child?.pid ?? null, sessionId });
               if (conflict) {
                 throw new HttpError(
                   409,
@@ -4601,12 +4616,15 @@ export function createHubServer({
                   "session_locked",
                 );
               }
-              fs.rmSync(entry.file, { force: true });
             }
+            // `closed` 的 reason 必须分清两条路径：真删除发 `deleted`（会话没了），只 stop 发 `stopped`
+            //（会话还能续）。以前两条都发 `deleted`，客户端得多打一次 /state 才敢显示。
+            if (live) live.stop("deleted");
+            if (entry) fs.rmSync(entry.file, { force: true });
             // 删完再失效：紧接着的 GET /v1/sessions、/v1/workspaces（客户端删后必刷）必须读到真相，
             // 不许回放删除前的 3 s 快照（否则网页抽屉把死行原样画回来，只能等缓存过期 + F5）。
             invalidateSessionScan();
-            // 真删除成功 ⇒ 清掉会话不活跃标记（会话已不存在，别留幽灵标记）。
+            // 真删除成功 => 清掉会话不活跃标记（会话已不存在，别留幽灵标记）。
             writeSessionInactive(sessionId, false);
             forgetSessionName(sessionId);
             // 广播放在 return 之前、失效之后：其它客户端的抽屉据此摘行（file:false 也发 ——
@@ -4614,6 +4632,7 @@ export function createHubServer({
             broadcastSessionDeleted(sessionId);
             return json(res, 200, { deleted: true, file: Boolean(entry) });
           }
+          if (live) live.stop("stopped");
           return json(res, 200, { stopped: Boolean(live) });
         }
 

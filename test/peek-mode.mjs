@@ -198,6 +198,7 @@ try {
     const { status, body } = await req("GET", `/v1/sessions/${id}`);
     check("detail：200 且带 viewer:{pid,alive,mode}", status === 200 && body.viewer?.pid === LIVE_PID && body.viewer?.alive === true && body.viewer?.mode === "viewer", JSON.stringify(body.viewer));
     check("detail：viewer 指针下 live=false（详情不 attach 也不 spawn）", body.live === false, String(body.live));
+    check("detail：viewer 不得标 ownerUnavailable（判据可用且归主已知）", body.ownerUnavailable === undefined, JSON.stringify(body.ownerUnavailable));
   }
   const events = await req("GET", `/v1/sessions/${id}/events`);
   check("GET /events：viewer ⇒ 404 not_live（不 spawn）", events.status === 404 && events.body?.error?.code === "not_live", `${events.status} ${JSON.stringify(events.body)}`);
@@ -248,6 +249,7 @@ try {
     writePointer(viewerFile, { mode: "owner", pid: childPid, startTime: core.procStartTime(childPid) });
     const owned = await req("GET", `/v1/sessions/${id}`);
     check("接管之后：指针归本 hub 子进程 ⇒ 不再给 viewer 字段", owned.body.viewer === undefined, JSON.stringify(owned.body.viewer));
+    check("接管之后：自有子进程不得标 ownerUnavailable", owned.body.ownerUnavailable === undefined, JSON.stringify(owned.body.ownerUnavailable));
   }
   {
     // 写前判定必须**现读**指针（不许缓存 owner pid）：hub 已经有 live 会话，指针被别人升级成
@@ -283,6 +285,10 @@ try {
 
   // ---- 3d) 死 viewer 指针：可接管（照旧 spawn）----
   {
+    const plainFile = writeSessionFixture("peek-no-pointer", TMP, "确认无指针夹具");
+    const plainDetail = await req("GET", "/v1/sessions/peek-no-pointer");
+    check("确认无指针：detail 不给 viewer/ownerUnavailable（判据可用时仍允许发送启动）", plainDetail.status === 200 && plainDetail.body.viewer === undefined && plainDetail.body.ownerUnavailable === undefined, JSON.stringify({ viewer: plainDetail.body.viewer, ownerUnavailable: plainDetail.body.ownerUnavailable }));
+    check("确认无指针夹具仍在（未被读取 spawn）", fs.existsSync(plainFile));
     const file = writeSessionFixture("peek-viewer-dead", TMP, "死指针夹具");
     writePointer(file, { mode: "viewer", pid: 999_999, startTime: "1" });
     const before = spawnCount();

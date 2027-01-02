@@ -17,10 +17,13 @@ export let PEEK_NOTE_VIEWER = t("model.peekViewer");
 export let PEEK_NOTE_DESKTOP = t("model.peekDesktop");
 /** 进程没运行时的提示：这条消息发出去会把 pi 拉起来（不是接管别人的）。 */
 export let PEEK_NOTE_IDLE = t("model.peekIdle");
+/** 归属判据不可用：绝不能冒充「未运行/发送即启动」，要说明已禁止自动接管并给 doctor 修复入口。 */
+export let PEEK_NOTE_OWNER_UNAVAILABLE = t("model.peekOwnerUnavailable");
 onLocaleChange(() => {
   PEEK_NOTE_VIEWER = t("model.peekViewer");
   PEEK_NOTE_DESKTOP = t("model.peekDesktop");
   PEEK_NOTE_IDLE = t("model.peekIdle");
+  PEEK_NOTE_OWNER_UNAVAILABLE = t("model.peekOwnerUnavailable");
 });
 
 /**
@@ -121,6 +124,7 @@ const SESSION_RUNTIME_LABEL_KEYS = {
   notRunning: "modelStatus.notRunning",
   viewer: "modelStatus.viewer",
   desktop: "modelStatus.desktop",
+  ownerUnavailable: "modelStatus.ownerUnavailable",
 };
 
 /** 顶栏运行态点样式（生成中=绿、空闲=中性、待唤醒=琥珀、只读/桌面=accent、未运行/不活跃=灰）。 */
@@ -132,6 +136,7 @@ const SESSION_RUNTIME_DOT_CLASS = {
   notRunning: "dot off",
   viewer: "dot attached",
   desktop: "dot attached",
+  ownerUnavailable: "dot parked",
 };
 
 function sessionBusyOf(session) {
@@ -152,10 +157,11 @@ function sessionBusyOf(session) {
  * - parked：live 且 liveness=parked（待唤醒）；
  * - idle：live 且非忙非待唤醒（进程活着但空闲）；
  * - viewer / desktop：非 live 但别处有活写者（只读打开 / 桌面正在写）；
+ * - ownerUnavailable：非 live 且服务端明确 owner 判据不可用（归属未知，不等于可发送/空闲）；
  * - inactive：非 live 且会话带 inactive:true 标记；
  * - notRunning：其余（没有活写者，不冒充运行中）。
  * @param {{streaming?:boolean, row?:any, session?:any, peek?:any}} [input]
- * @returns {"generating"|"parked"|"idle"|"viewer"|"desktop"|"inactive"|"notRunning"}
+ * @returns {"generating"|"parked"|"idle"|"viewer"|"desktop"|"ownerUnavailable"|"inactive"|"notRunning"}
  */
 export function sessionRuntimeStatus({ streaming = false, row = null, session = null, peek = null } = {}) {
   if (streaming === true || rowIsBusy(row) || sessionBusyOf(session)) return "generating";
@@ -164,6 +170,7 @@ export function sessionRuntimeStatus({ streaming = false, row = null, session = 
     if (liveness === "parked" || (!liveness && row?.parked === true)) return "parked";
     return "idle";
   }
+  if (peek?.ownerUnavailable === true) return "ownerUnavailable";
   const viewer = peek?.viewer && peek.viewer.alive === true ? peek.viewer : null;
   if (viewer) return viewer.mode === "viewer" ? "viewer" : "desktop";
   if (row?.inactive === true || session?.inactive === true) return "inactive";

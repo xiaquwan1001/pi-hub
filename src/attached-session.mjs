@@ -27,7 +27,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { UPLOAD_DIR } from "./config.mjs";
 import { HttpError } from "./registry.mjs";
 import { PREVIEW_MAX, activeHistoryMessages, advanceCounters, countersFromMessages, countThinkingBlocks, firstUserPreview, lastTreeLeafId, projectMessageBlocks, readHistory, readSessionRecords, sanitizeTreeEntryForWire, sessionSelection, modelChangeAlias, turnPending } from "./sessions-index.mjs";
-import { readOwner, sendMailboxMessage } from "./session-owner.mjs";
+import { ownerUnavailableMessage, readOwner, sendMailboxMessage } from "./session-owner.mjs";
 import { CONNECTION } from "./protocol.mjs";
 import { attachmentsOf } from "./attachments.mjs";
 import { noteContentEvent } from "./pi-session.mjs";
@@ -144,6 +144,9 @@ export class AttachedSession {
     this.model = opts.model ?? null;
     this.sessionFile = opts.sessionFile;
     this.owner = opts.owner;
+    /** owner 判据临时不可用（core+CLI 均不可用）：不宣称主人已停，不按旧 PID 转发，恢复后继续跟随。 */
+    this.ownerUnavailable = false;
+    this.ownerReason = null;
     this.mode = "attached";
     /** attach relay server 引用（server.mjs 在 onSession 注入）；只经 status() 暴露 connected/ops。 */
     this.attachRelay = null;
@@ -323,13 +326,24 @@ export class AttachedSession {
   #tick() {
     if (this.closed) return;
     const ownerState = readOwner(this.sessionFile);
-    if (!ownerState.alive) {
+    if (ownerState.ownerUnavailable) {
+      // 判据不可用 ≠ 确认主人已停：保持跟随/已发状态，不发 settled/owner_gone，不按旧 PID 转发。
+      if (!this.ownerUnavailable) this.log("attach owner unavailable", this.id, ownerState.reason);
+      this.ownerUnavailable = true;
+      this.ownerReason = ownerState.reason;
+    } else if (!ownerState.alive) {
+      this.ownerUnavailable = false;
+      this.ownerReason = ownerState.reason;
       this.log("attach owner gone", this.id, ownerState.reason);
       this.emit({ type: "settled", aborted: false, status: "idle" });
       this.stop("owner_gone");
       return;
+    } else {
+      if (this.ownerUnavailable) this.log("attach owner recovered", this.id, ownerState.reason);
+      this.ownerUnavailable = false;
+      this.ownerReason = ownerState.reason;
+      this.owner = ownerState.owner ?? this.owner;
     }
-    this.owner = ownerState.owner ?? this.owner;
 
     let stat;
     try {
@@ -640,6 +654,26 @@ export class AttachedSession {
    * 坏条目/写盘失败只降级成 `skipped`（不 500、不静默丢：返回体里数得出来）。
    */
   #forward(type, payload, deliverAs) {
+    // 写前现读归属：判据不可用 ⇒ 409 session_locked（不按缓存/过时的 PID 投信箱）；
+    // 确认主人已不活也拒绝（交给 tail 收口），绝不用过时 PID 转发。
+    const ownerState = readOwner(this.sessionFile);
+    if (ownerState.ownerUnavailable) {
+      this.ownerUnavailable = true;
+      this.ownerReason = ownerState.reason;
+      throw new HttpError(409, ownerUnavailableMessage(this.id), "session_locked");
+    }
+    if (!ownerState.alive || !ownerState.owner) {
+      this.ownerUnavailable = false;
+      this.ownerReason = ownerState.reason;
+      // 会话文件尚不存在（离线打包探针/未落盘夹具）不把缓存 owner 当「过时 PID」；
+      // 已有文件但判据确认无主/已死才拒绝转发，交给 tail 收口。
+      if (fs.existsSync(this.sessionFile)) {
+        throw new HttpError(409, `session ${this.id} owner is no longer active (${ownerState.reason})`, "session_locked");
+      }
+    }
+    this.ownerUnavailable = false;
+    this.ownerReason = ownerState.reason;
+    this.owner = ownerState.owner ?? this.owner;
     const text = typeof payload?.message === "string" ? payload.message : typeof payload?.text === "string" ? payload.text : "";
     const attachments = [];
     let skipped = 0;
