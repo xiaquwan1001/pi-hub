@@ -7386,6 +7386,21 @@ html.pihub-shell .session-item:active {
   }
 }
 
+/* 薄壳抽屉跟手横滑（仅窄屏薄壳）：候选区域只放开纵向平移给浏览器（保住列表/消息纵滚与选择），
+   横向拖动由 pointer 事件接管，避免 WebView 在可滚容器里先启动平移并派发 pointercancel；
+   横向可滚动的代码/表格保留自身横滑，不因祖先的 pan-y 被禁掉。浏览器直连/宽屏不变。 */
+@media (max-width: 899px) {
+  html.pihub-shell .messages,
+  html.pihub-shell .session-list,
+  html.pihub-shell .scrim {
+    touch-action: pan-y;
+  }
+  html.pihub-shell .messages pre,
+  html.pihub-shell .messages .table-wrap {
+    touch-action: pan-x pan-y;
+  }
+}
+
 /* ---------- 移动端视觉 R1-D：薄壳轻量过渡动画（仅 html.pihub-shell；浏览器/桌面不变） ----------
    节奏统一 140–220ms + cubic-bezier(0.2, 0.7, 0.2, 1)；只动 transform/opacity 等合成属性，
    不改布局尺寸/滚动锚定；关闭动画的 JS 兜底在 dialogs.js#closeDrawer（animationend + 超时收敛）。 */

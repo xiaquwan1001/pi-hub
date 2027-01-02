@@ -148,7 +148,8 @@ function bindShellDrawerSwipe() {
   };
   const ignored = (target, startedOpen) => {
     if (!target || typeof target.closest !== "function") return true;
-    if (target.closest("input, textarea, select, [contenteditable], .group-tabs, .modal, .menu, .ctx-menu")) return true;
+    // 输入/控件与横向滚动区（代码块、宽表、分组标签、子代理横列、进度条等）不抢抽屉手势。
+    if (target.closest("input, textarea, select, [contenteditable], .group-tabs, .modal, .menu, .ctx-menu, pre, .table-wrap, .subagent-list, .thinking-chips, .select-text-body, .scroll-progress")) return true;
     if (target.closest("#drawer") || target.closest(".drawer") || target.closest("#scrim")) return false;
     if (startedOpen) return false;
     return Boolean(target.closest("button, a, label, .composer-row, #slash, .composer-panel-items, .attach-preview, .image-viewer"));
