@@ -11,6 +11,7 @@ pi-hub-server/src/cli/serve.mjs  # 前台起 hub：停信号按平台选（SIGIN
 pi-hub-server/src/cli/status.mjs  # `pi-hub status`：打印 platform/arch/version 诊断行
 pi-hub-server/src/cli/web.mjs  # `pi-hub web`：spawn 平台浏览器打开器 + 平台参数选择
 pi-hub-server/src/hub-front.mjs  # blue/green 前门 TCP 泵：信号表按平台选（win32 SIGBREAK）
+pi-hub-server/src/hotupdate.mjs  # 热切换编排：spawn 候选/新旧色进程 + 验证后按 pid 身份停止
 pi-hub-server/src/open-browser.mjs  # 打开系统默认浏览器：openerFor/openerArgs 的平台分支（不 spawn，只给命令口径）
 pi-hub-server/src/pi-session.mjs  # pi 会话快照子进程：spawn 一次性 pi 取 sessionFile/状态
 pi-hub-server/src/pi-spawn.mjs  # 跨平台启动/终止 pi 子进程：execFile + Windows 特判（platform 参数）

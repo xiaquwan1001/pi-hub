@@ -19,10 +19,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "$HERE/lib.sh"
 
-# maintenance-slim-r2 T5：blue/green 热更新业务路径冻结；未显式解冻时看门狗不做任何事（oneshot 恒 0）。
+# D32：热更新默认启用；显式 0/false/off 才停用（oneshot 恒 0）。
 case "${PI_HUB_ENABLE_FROZEN_HOTUPDATE:-}" in
-	1|true|on) ;;
-	*) exit 0 ;;
+	0|false|off|FALSE|OFF) exit 0 ;;
 esac
 
 STATE_DIR="${PI_HUB_WATCHDOG_STATE:-$HOME/.local/share/pi-hub-watchdog}"
@@ -94,6 +93,20 @@ if [ "$cool" -gt "$NOW" ]; then
 	exit 0
 fi
 
+# 切换进行中（switch.sh flock 或 runHotUpdate 写 pid 锁）：不抢占、不重启，等切换自己收尾。
+SWITCH_LOCK="$BG_DIR/.switch.lock"
+if [ -e "$SWITCH_LOCK" ]; then
+	if command -v flock >/dev/null 2>&1 && ! flock -n "$SWITCH_LOCK" -c true 2>/dev/null; then
+		log "切换进行中（flock 锁），跳过探活/重启"
+		exit 0
+	fi
+	lock_pid="$(tr -dc '0-9' <"$SWITCH_LOCK" 2>/dev/null | head -c 12)"
+	if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+		log "切换进行中（pid $lock_pid），跳过探活/重启"
+		exit 0
+	fi
+fi
+
 # ---------- 1. 前门 :6768 的归属 ----------
 front_main="$(unit_main_pid "$FRONT_UNIT")"
 front_listen="$(listener_pid "$FRONT_PORT")"
@@ -148,7 +161,28 @@ if healthy "$COLOUR"; then
 	log "接管 $COLOUR_UNIT 后仍不健康，继续走失败流程"
 fi
 
-# ---------- 3. 恢复：重启 active 色 ----------
+# ---------- 3. 恢复：先看另一色是否仍健康（可回退上一可用版本）；不反复抢占/重启 ----------
+OTHER=$([ "$COLOUR" = "blue" ] && echo green || echo blue)
+rollback_ok=0
+if unit_active "${UNIT_PREFIX}${OTHER}"; then
+	other_pr=$(probe "$OTHER"); other_code=$(health_code "$other_pr")
+	if [ "$other_code" = "200" ] || [ "$other_code" = "401" ]; then rollback_ok=1; fi
+fi
+if [ "$rollback_ok" = 1 ]; then
+	last_rb="$(getnum last_rollback)"
+	if [ $(( NOW - last_rb )) -lt 900 ]; then
+		log "active=$COLOUR 不健康，$OTHER 健康但 15 分钟冷却中：不反复抢占/重启，等人工或下次探活"
+		exit 0
+	fi
+	log "active=$COLOUR 探活失败（unit state=$(systemctl --user is-active "$COLOUR_UNIT" 2>/dev/null)）；$OTHER 健康 → 恢复 ACTIVE=$OTHER（不重启不抢占）"
+	printf '%s\n' "$OTHER" >"$ACTIVE.tmp" && mv "$ACTIVE.tmp" "$ACTIVE"
+	setnum last_rollback "$NOW"
+	setnum consec_fail 0
+	setnum notified 0
+	log "已恢复 ACTIVE=$OTHER；后续由下一轮探活确认"
+	exit 0
+fi
+
 state="$(systemctl --user is-active "$COLOUR_UNIT" 2>/dev/null)"
 log "探活失败（colour=$COLOUR unit=$COLOUR_UNIT state=${state:-unknown} port=$(port_of "$COLOUR")），执行恢复"
 systemctl --user reset-failed "$COLOUR_UNIT" >/dev/null 2>&1 || true

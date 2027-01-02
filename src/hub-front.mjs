@@ -19,7 +19,6 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 /** 两色后端端口。MV：`PI_HUB_BLUE_PORT` / `PI_HUB_GREEN_PORT`。 */
@@ -90,17 +89,45 @@ export function createFrontProxy(options = {}) {
     conn.lastTraffic = Date.now();
   };
 
-  /** 单方向泵：读 src 写 dst，背压靠 pause/drain；静默时刻只在这里与反向泵里刷新。 */
-  async function pump(src, dst, conn) {
-    try {
-      for await (const chunk of src) {
+  /** 单方向泵：读 src 写 dst，背压靠 pause/drain；EOF 只结束 dst 的写侧（半关闭），不销毁对端。 */
+  function pump(src, dst, conn) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onDrain = () => src.resume();
+      const cleanup = () => {
+        src.off("data", onData);
+        src.off("end", onEnd);
+        src.off("error", onError);
+        src.off("close", onClose);
+        dst.off("drain", onDrain);
+      };
+      const done = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const onData = (chunk) => {
         touch(conn);
-        if (!dst.write(chunk)) await once(dst, "drain");
-      }
-      dst.end();
-    } catch {
-      // 对端 reset / 本端被销毁：收尾由 close 事件统一做
-    }
+        if (!dst.write(chunk)) {
+          src.pause();
+          dst.once("drain", onDrain);
+        }
+      };
+      const onEnd = () => {
+        dst.end();
+        done();
+      };
+      const onError = (error) => done(error);
+      const onClose = () => {
+        if (!settled && !src.readableEnded) done(new Error("premature close"));
+      };
+      src.on("data", onData);
+      src.on("end", onEnd);
+      src.on("error", onError);
+      src.on("close", onClose);
+    });
   }
 
   function handleConnection(client) {
@@ -111,27 +138,43 @@ export function createFrontProxy(options = {}) {
       return;
     }
     const port = ports[colour];
-    const upstream = net.connect({ host: backendHost, port, highWaterMark: BUFFER });
-    const conn = { client, upstream, colour, lastTraffic: Date.now() };
+    // allowHalfOpen：HTTP 客户端会先半关闭再等应答；默认 false 会在上游收到 FIN 时提前收尾，
+    // 把后端还没转发的最后一段应答吞掉（air-gap 半关闭用例红）。两端都保持半关闭，EOF 由两个
+    // 方向的 pump 一一对应传递。
+    const upstream = net.connect({ host: backendHost, port, highWaterMark: BUFFER, allowHalfOpen: true });
+    const conn = { client, upstream, colour, lastTraffic: Date.now(), ended: 0 };
     conns.add(conn);
     touch(conn);
 
-    const finish = () => {
+    const fail = () => {
       if (!conns.delete(conn)) return;
       client.destroy();
       upstream.destroy();
     };
-    client.on("error", finish);
+    const release = () => {
+      if (!conns.has(conn)) return;
+      conn.ended += 1;
+      if (conn.ended >= 2) conns.delete(conn);
+    };
+    client.on("error", fail);
     upstream.on("error", (error) => {
       if (conns.has(conn)) log(`${colour}:${port} 后端出错（${error.code ?? error.message}）；断开该连接`);
-      finish();
+      fail();
     });
-    client.on("close", finish);
-    upstream.on("close", finish);
+    // 任何一侧非正常关闭（RST/超时销毁）都立刻收口；正常半关闭由两个 pump 各自传递 EOF 后 release。
+    client.on("close", () => {
+      if (conns.has(conn)) fail();
+    });
+    upstream.on("close", () => {
+      if (conns.has(conn)) fail();
+    });
 
     upstream.once("connect", () => {
       touch(conn);
-      void Promise.all([pump(client, upstream, conn), pump(upstream, client, conn)]).then(finish, finish);
+      void Promise.all([
+        pump(client, upstream, conn).then(release, fail),
+        pump(upstream, client, conn).then(release, fail),
+      ]);
     });
   }
 
@@ -202,12 +245,7 @@ export function createFrontProxy(options = {}) {
 }
 
 async function main() {
-  // maintenance-slim-r2 T5：blue/green 热更新业务路径冻结（工厂仍可被 import/测试；起真进程默认拒绝）。
-  const { frozenEnabled, FROZEN_REASON } = await import("./frozen.mjs");
-  if (!frozenEnabled("hotupdate")) {
-    console.error(`${LOG_PREFIX} ${FROZEN_REASON.hotupdate}`);
-    process.exit(1);
-  }
+  // D32：热更新前门默认启用（不再走 T5 冻结门）。
   const ports = portsFromEnv();
   const activeFile = process.env.PI_HUB_ACTIVE_FILE ?? DEFAULT_ACTIVE_FILE;
   const host = process.env.PI_HUB_FRONT_HOST ?? "127.0.0.1";

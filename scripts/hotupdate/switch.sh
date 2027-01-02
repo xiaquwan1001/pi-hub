@@ -77,14 +77,18 @@ done
 
 case "$FORCE_COLOUR" in ""|blue|green) ;; *) die "--colour 只接受 blue|green（收到 $FORCE_COLOUR）" ;; esac
 
-# maintenance-slim-r2 T5：blue/green 热更新业务路径冻结；只有显式开关才恢复旧行为（--help/--status 仍可用）。
+# D32：热更新默认启用；显式 0/false/off 才停用（--help/--status 始终可用）。
 case "${PI_HUB_ENABLE_FROZEN_HOTUPDATE:-}" in
-	1|true|on) ;;
-	*) die "blue/green 热更新已冻结（maintenance-slim-r2 T5）：默认停用；旧部署可显式设 PI_HUB_ENABLE_FROZEN_HOTUPDATE=1" ;;
+	0|false|off|FALSE|OFF) die "blue/green 热更新已显式停用（PI_HUB_ENABLE_FROZEN_HOTUPDATE=0）" ;;
 esac
 
 if [ "$DRY_RUN" != 1 ]; then
 	mkdir -p "$BG_DIR"
+	# runHotUpdate（JS）在同一文件写活 pid；它持有时不并发切色
+	if [ -s "$BG_DIR/.switch.lock" ]; then
+		lock_pid="$(tr -dc '0-9' <"$BG_DIR/.switch.lock" | head -c 12)"
+		[ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null && die "另一个热切换/runHotUpdate 正在进行（$BG_DIR/.switch.lock pid $lock_pid）"
+	fi
 	exec 9>"$BG_DIR/.switch.lock"
 	flock -n 9 || die "另一个 switch.sh 正在跑（$BG_DIR/.switch.lock）"
 fi
@@ -144,12 +148,15 @@ else
 	printf '%s\n' "$TARGET" >"$ACTIVE.tmp" && mv "$ACTIVE.tmp" "$ACTIVE"
 fi
 
-# ---------- 5. 排空旧色 ----------
+# ---------- 5. 排空旧色（超时不杀旧任务：保留旧色继续服务） ----------
+DEFERRED=0
 if [ -z "$OLD" ]; then
 	log "没有旧色要排空"
 elif [ "$DRY_RUN" = 1 ]; then
-	printf '[dry-run] ss -Htn state established "( sport = :%s )" | wc -l   # 循环直到 0 或 %ss 到点\n' "$(port_of "$OLD")" "$DRAIN"
-	printf '[dry-run] systemctl --user stop %s%s\n' "$UNIT_PREFIX" "$OLD"
+	printf '[dry-run] ss -Htn state established "( sport = :%s )" | wc -l   # 循环直到 0 或 %ss 到点；到点保留旧色不杀任务
+' "$(port_of "$OLD")" "$DRAIN"
+	printf '[dry-run] systemctl --user stop %s%s   # 仅在排空归零后
+' "$UNIT_PREFIX" "$OLD"
 elif ! systemctl --user is-active --quiet "${UNIT_PREFIX}${OLD}"; then
 	log "${UNIT_PREFIX}${OLD} 本来就没在跑；跳过排空"
 else
@@ -158,11 +165,17 @@ else
 		n=$(conns "$OLD")
 		[ "$n" -eq 0 ] && break
 		if [ $(( $(date +%s) - started )) -ge "$DRAIN" ]; then
-			log "$OLD 在 ${DRAIN}s 内还有 $n 条在途连接 —— 仍然停它（v1 边界：长流会被断，客户端靠 replay 补帧）"
+			log "$OLD 在 ${DRAIN}s 内还有 $n 条在途连接 —— 保留旧色继续服务（deferred，不杀在途任务；下次再排空）"
+			DEFERRED=1
 			break
 		fi
 		sleep 2
 	done
+	if [ "$DEFERRED" = 1 ]; then
+		log "切换完成（旧色保留）: :${FRONT_PORT} → $TARGET"
+		status
+		exit 0
+	fi
 	log "排空 $OLD 用了 $(( $(date +%s) - started ))s（剩余在途 $(conns "$OLD") 条），停它"
 	run systemctl --user stop "${UNIT_PREFIX}${OLD}"
 fi

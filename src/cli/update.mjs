@@ -16,7 +16,10 @@ import { compareVersions, localChangelogEntries } from "../update-check.mjs";
 import { notesForVersion, parseChangelog } from "../changelog.mjs";
 import { checkVersions, updateCachePath } from "../update-cache.mjs";
 import {
+  acquireUpdateLock,
   companionUpdateLine,
+  releaseUpdateLock,
+  runHotUpdate,
   updateTimeoutMs,
   installedVersionAt,
   installPrefixOf,
@@ -37,7 +40,6 @@ import {
   shouldRunBoot,
   writePromptState,
 } from "../auto-update.mjs";
-import { frozenEnabled } from "../frozen.mjs";
 import { HEALTH_TIMEOUT_MS, restartHub, unitNameOf } from "../cli-control.mjs";
 import { readToken } from "../config.mjs";
 import { resolveAllowSelfUpdate, resolveResumeAfterRestart } from "../settings.mjs";
@@ -420,7 +422,17 @@ export async function autoBoot(
   }
   const timeoutMs = autoBootTimeoutMs(env);
   out.log(`自动更新（开机）：执行 ${plan.commandLabel}（硬超时 ${Math.round(timeoutMs / 1000)}s）`);
-  const result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs });
+  const bootLock = acquireUpdateLock(configDir, { owner: "auto-boot", env });
+  if (!bootLock.ok) {
+    out.log("自动更新（开机）：另一个更新/安装正在进行中，跳过");
+    return 0;
+  }
+  let result;
+  try {
+    result = await runUpdateCommandImpl({ env: plan.installEnv, command: plan.command, timeoutMs });
+  } finally {
+    releaseUpdateLock(bootLock.handle);
+  }
   if (!result.ok) {
     const error = result.timedOut ? `timeout after ${timeoutMs} ms` : result.error ?? `exit ${result.exitCode ?? "?"}`;
     patchAutoUpdateState(configDir, {
@@ -607,6 +619,12 @@ async function upgrade(ctx) {
 
   const timeoutMs = updateTimeoutMs(installEnv);
   const timeoutLabel = timeoutMs >= 60000 ? `${Math.round((timeoutMs / 60000) * 10) / 10} 分钟` : `${Math.max(1, Math.round(timeoutMs / 1000))} 秒`;
+  const updateLock = acquireUpdateLock(ctx.CONFIG_DIR, { owner: "cli", env: process.env });
+  if (!updateLock.ok) {
+    const holder = updateLock.holder ? `（${updateLock.holder.owner ?? "?"} pid ${updateLock.holder.pid ?? "?"}）` : "";
+    console.error(`另一个更新/安装正在进行中${holder}；本次未执行。`);
+    return 1;
+  }
   console.log(`执行中（硬超时 ${timeoutLabel}）：${commandLabel} —— 输出实时显示；卡住会在超时后自动终止`);
   const startedAt = Date.now();
   const heartbeatMs = Math.max(1000, Number(process.env.PI_HUB_UPDATE_HEARTBEAT_MS) || 10_000);
@@ -614,8 +632,13 @@ async function upgrade(ctx) {
     console.error(`… 仍在执行（已 ${Math.round((Date.now() - startedAt) / 1000)}s）：${commandLabel}`);
   }, heartbeatMs);
   heartbeat.unref?.();
-  const result = await runUpdateCommand({ env: installEnv, command, timeoutMs });
-  clearInterval(heartbeat);
+  let result;
+  try {
+    result = await runUpdateCommand({ env: installEnv, command, timeoutMs });
+  } finally {
+    clearInterval(heartbeat);
+    releaseUpdateLock(updateLock.handle);
+  }
   const elapsedSec = Math.round((result.durationMs ?? Date.now() - startedAt) / 1000);
   if (!result.ok) {
     if (result.interrupted) {
@@ -697,15 +720,34 @@ async function upgrade(ctx) {
   const front = await frontMode({ env: process.env });
   if (front.on) {
     console.log(frontLine(front));
-    if (!frozenEnabled("hotupdate")) {
-      console.log("前门/blue-green 热更新已冻结（maintenance-slim-r2 T5）：不自动重启；请手工重启新进程（docs/DEPLOYMENT.md）。");
+    console.log("前门模式：不重启 hub；执行热切换（候选验证 → 翻 ACTIVE → 排空/保留旧色）…");
+    const installed = installedVersionAt(ctx.SELF_ENTRY) ?? info.npm;
+    const hot = await runHotUpdate({
+      updateId: null,
+      targetVersion: installed,
+      configDir: ctx.CONFIG_DIR,
+      entry: ctx.SELF_ENTRY,
+      skipInstall: true,
+      canSwitch: async () => {
+        try {
+          const liveNow = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });
+          return liveNow.count === 0 ? { ok: true, generation: liveNow.count } : { ok: false, reasonCode: "busy" };
+        } catch {
+          return { ok: false, reasonCode: "busy" };
+        }
+      },
+      onPhase: (phase) => console.log(`  · phase=${phase}`),
+    });
+    if (hot.ok) {
+      console.log(`热切换完成：运行 v${hot.versions?.running ?? installed}${hot.drain?.deferred ? "（旧色保留继续服务在途任务）" : ""}`);
       return 0;
     }
-    console.log("前门模式：不重启 hub（在途流不该被一次 restart 断掉）。让新版本生效：");
-    console.log("  scripts/hotupdate/switch.sh --dry-run    # 先看会执行什么（零动作）");
-    console.log("  scripts/hotupdate/switch.sh              # 起空闲色 → /v1/health 断言版本 → 翻 ACTIVE → 排空 → 停旧色");
-    console.log("  scripts/hotupdate/switch.sh --status     # 现在哪个色、版本、在途连接数");
-    return 0;
+    if (hot.errorCode === "busy") {
+      console.log("存在活跃任务或切换忙（busy）：旧服务保持运行，稍后重试或由客户端按 updateId 继续查单。");
+      return 0;
+    }
+    console.error(`热切换失败（${hot.errorCode ?? "unknown"}）：旧服务/上一可用版本已保留。`);
+    return 1;
   }
   return restartAfterUpgrade(ctx, shadow.entryVersion ?? info.npm, { resume: gate.resume, selection });
 }
