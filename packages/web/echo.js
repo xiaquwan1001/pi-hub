@@ -15,6 +15,12 @@
 export const USER_ECHO_WINDOW_MS = 120_000;
 /** 回显匹配的反向扫描上限（条）：只看最近这么多条，避免长会话里整表回溯。 */
 export const USER_ECHO_SCAN_MAX = 200;
+/**
+ * attach 转送的信箱投递层（pi-mailbox → pi-plugin-kit#tagMessage）给正文加的唯一前缀：
+ * `【pi:mailbox】 ` + 原文（一个半角空格；原文已在投递前 trim）。只在回显对账时比较用：
+ * 不用于渲染、不改写用户正文，也不剥用户手打的其它前缀或连续多个前缀。
+ */
+export const MAILBOX_ECHO_PREFIX = "【pi:mailbox】 ";
 
 /** 时间戳归一成毫秒（服务端 ts 是 ISO 串，乐观气泡也写 ISO；数字照收）。解析不了 → NaN。 */
 function tsMs(ts) {
@@ -24,6 +30,26 @@ function tsMs(ts) {
 }
 
 const normText = (value) => String(value ?? "").trim();
+
+/** 只用于回显对账：剥掉一层信箱投递前缀后的原文；不是信箱前缀返回 null（不无条件裁前缀）。 */
+export function mailboxRelayBody(text) {
+  const raw = normText(text);
+  return raw.startsWith(MAILBOX_ECHO_PREFIX) ? normText(raw.slice(MAILBOX_ECHO_PREFIX.length)) : null;
+}
+
+/** attach 模式 `user_message` 的信箱投递原文（source 非 attach 或缺前缀返回 null）。 */
+export function echoRelayBodyOf(ev) {
+  if (ev?.source !== "attach") return null;
+  return mailboxRelayBody(ev?.text);
+}
+
+/** 回显正文与乐观气泡原文是否同一句：精确相等，或 attach 信箱投递只包了一层 `【pi:mailbox】 `。 */
+export function echoTextMatches(itemText, evText, source = null) {
+  const want = normText(itemText);
+  const got = normText(evText);
+  if (want === got) return true;
+  return source === "attach" && mailboxRelayBody(got) === want;
+}
 
 let liveUserSeq = 0;
 
@@ -46,31 +72,44 @@ export function nextLiveUserKey() {
  *        本地附件清单（attachment-cross-client-visibility-r1 方案 A）：图片带 data URL 缩略图（`path:null`）、
  *        文档带已上传路径；服务端回显确认时由 `app.js` 换成服务端清单（UPLOAD_DIR 路径）。
  */
-export function optimisticUserItem(text, ts = new Date().toISOString(), attachments = []) {
+export function optimisticUserItem(text, ts = new Date().toISOString(), attachments = [], sessionId = null) {
   const item = { role: "user", key: nextLiveUserKey(), text: text ?? "", ts, el: null, refs: null, live: true, pending: true };
   if (Array.isArray(attachments) && attachments.length) item.attachments = attachments;
+  if (sessionId) item.sessionId = sessionId;
   return item;
 }
 
 /**
  * 一条服务端 `user_message` 该落到哪：认领乐观气泡（confirm）还是新增一条（append）。
  * @param {Array<{role?: string, text?: string, ts?: string|number, pending?: boolean}>} items 渲染项（`state.items`）
- * @param {{text?: string, ts?: string|number}} ev 服务端事件
- * @param {{nowMs?: number, windowMs?: number, scanMax?: number}} [opts]
+ * @param {{text?: string, ts?: string|number, source?: string, sessionId?: string}} ev 服务端事件
+ * @param {{nowMs?: number, windowMs?: number, scanMax?: number, sessionId?: string|null}} [opts]
  * @returns {{action: "confirm", index: number} | {action: "append"}}
  */
-export function planUserEcho(items, ev, { nowMs = Date.now(), windowMs = USER_ECHO_WINDOW_MS, scanMax = USER_ECHO_SCAN_MAX } = {}) {
+export function planUserEcho(items, ev, { nowMs = Date.now(), windowMs = USER_ECHO_WINDOW_MS, scanMax = USER_ECHO_SCAN_MAX, sessionId = null } = {}) {
   const list = Array.isArray(items) ? items : [];
-  const text = normText(ev?.text);
+  const got = normText(ev?.text);
+  const evSession = typeof ev?.sessionId === "string" && ev.sessionId ? ev.sessionId : null;
+  if (sessionId && evSession && evSession !== sessionId) return { action: "append" };
   const start = Math.max(0, list.length - scanMax);
+  const candidates = [];
   for (let index = list.length - 1; index >= start; index -= 1) {
     const item = list[index];
     if (item?.role !== "user" || item.pending !== true) continue;
-    if (normText(item.text) !== text) continue;
+    if (sessionId && item.sessionId && item.sessionId !== sessionId) continue;
     const at = tsMs(item.ts);
     // 时间戳不可解析的乐观气泡不认领（宁可多一条气泡，也不把早先那句吞掉）。
     if (!Number.isFinite(at) || Math.abs(nowMs - at) > windowMs) continue;
-    return { action: "confirm", index };
+    if (normText(item.text) === got) return { action: "confirm", index };
+    candidates.push(index);
+  }
+  // 第二轮只看 attach 信箱转送：只剥**一层** `【pi:mailbox】 ` 与仍待确认的一条对齐。
+  // 精确匹配优先（用户手打的同形前缀不会被当成别人）；一次事件最多认领一条。
+  const relayBody = echoRelayBodyOf(ev);
+  if (relayBody !== null) {
+    for (const index of candidates) {
+      if (normText(list[index].text) === relayBody) return { action: "confirm", index };
+    }
   }
   return { action: "append" };
 }

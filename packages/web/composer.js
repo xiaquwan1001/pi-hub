@@ -390,7 +390,7 @@ export async function send() {
         ...images.map((img, index) => ({ type: "image", name: t("composer.imageName", { index: index + 1 }), src: `data:${img.mimeType};base64,${img.data}`, path: null })),
         ...docs.map((doc) => ({ type: "doc", name: doc.name, path: doc.path })),
       ];
-      echoItem = optimisticUserItem(finalText, undefined, optimisticAttachments);
+      echoItem = optimisticUserItem(finalText, undefined, optimisticAttachments, id);
       state.items.push(echoItem);
       appendItemEl(echoItem);
       renderSessionTopbar();
@@ -446,15 +446,15 @@ export async function send() {
       // 本端刚发出 prompt（流式开始的本地信号）：立刻驱动工作区组头蓝转圈，不等服务端 status/整表重拉。
       applyLocalLiveStatus({ id: state.sessionId, status: "running", streaming: true, compacting: false });
     } catch (err) {
-      // 发送失败：乐观气泡必须删掉（服务端没收到这条，留着就是假消息）
-      if (echoItem) removeItem(echoItem);
-      input.value = text;
-      saveDraft(state.draftKey, text);
-      // 附件也还回去：`ensureSession()` 可能已经把键换成新会话 id，视图曾被清空过
-      state.images = images;
-      state.docs = docs;
-      renderAttachments();
-      toast(t("composer.sendFailed", { message: tError(err) }));
+      // 仅删仍待确认的气泡；已被回显认领 = 服务端已落盘，不删也不回填草稿（防丢/防重发）。
+      if (echoItem?.pending !== false) {
+        if (echoItem) removeItem(echoItem);
+        input.value = text; saveDraft(state.draftKey, text);
+        state.images = images;
+        state.docs = docs;
+        renderAttachments();
+        toast(t("composer.sendFailed", { message: tError(err) }));
+      }
     }
   } finally {
     sendInFlight = false;

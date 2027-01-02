@@ -33,16 +33,16 @@ export function handleEvent(ev) {
       if (ev.source === "custom_message") { messages.appendCustomNotice(ev); sessions.noteCurrentRead(); break; }
       state.activeAssistant = null;
       sessions.noteCurrentRead();
-      // attach 回显（source:"attach"）命中本机乐观气泡 ⇒ 确认（DOM 不动），否则新增；判据 web/echo.js。
-      const echo = planUserEcho(state.items, ev, { nowMs: Date.now() });
+      const echo = planUserEcho(state.items, ev, { nowMs: Date.now(), sessionId: state.sessionId });
       // 结构化附件：ev.attachments 路径清单（非 base64）；R9 additive entryId（非空才写）。
       const evAttachments = Array.isArray(ev.attachments) ? ev.attachments : [];
       const evEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : null;
-      if (echo.action === "confirm") {
+      const dupEntry = evEntryId !== null && state.items.some((it) => it?.role === "user" && it.messageType !== "custom_message" && it.entryId === evEntryId);
+      if (!dupEntry && echo.action === "confirm") {
         const item = state.items[echo.index];
         item.pending = false; item.queued = false; item.ts = ev.ts; if (evEntryId) item.entryId = evEntryId; // 服务端 ts 才是真时间（本地时钟只用于时间窗）
         if (evAttachments.length) { item.attachments = evAttachments; messages.patchItem(item); }
-      } else {
+      } else if (!dupEntry) {
         state.items.push({ role: "user", key: nextLiveUserKey(), text: ev.text ?? "", ts: ev.ts, attachments: evAttachments, el: null, refs: null, live: true, ...(evEntryId ? { entryId: evEntryId } : {}) });
         messages.appendItemEl(state.items[state.items.length - 1]);
       }

@@ -12,6 +12,7 @@ import { refreshJumpRow } from "./jump-row.js";
 import { renderMessages } from "./messages.js";
 import { prependHistoryItems } from "./scroll-prepend.js";
 import { AUTO_LOAD_COOLDOWN_MS } from "./model-view.js";
+import { mailboxRelayBody } from "./echo.js";
 import {
   HISTORY_CACHE_PREFIX,
   historyCacheExpired,
@@ -173,6 +174,7 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
   const historyKeys = new Set();
   const historyEntryIds = new Set();
   const historyUserTexts = new Map();
+  const historyUserRelays = new Map();
   const historySigs = new Map();
   for (const it of historyItems ?? []) {
     if (!it) continue;
@@ -181,6 +183,8 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
     if (it.role === "user" && it.messageType !== "custom_message") {
       const text = String(it.text ?? "").trim();
       historyUserTexts.set(text, (historyUserTexts.get(text) ?? 0) + 1);
+      const body = mailboxRelayBody(text);
+      if (body !== null) historyUserRelays.set(body, (historyUserRelays.get(body) ?? 0) + 1);
     }
     if (it.role === "assistant") {
       const sig = itemContentSig(it);
@@ -200,6 +204,11 @@ export function dropLiveCoveredByHistory(liveItems, historyItems) {
       const left = historyUserTexts.get(text) ?? 0;
       if (left > 0) {
         historyUserTexts.set(text, left - 1);
+        continue;
+      }
+      const relayLeft = historyUserRelays.get(text) ?? 0;
+      if (relayLeft > 0) {
+        historyUserRelays.set(text, relayLeft - 1);
         continue;
       }
     }

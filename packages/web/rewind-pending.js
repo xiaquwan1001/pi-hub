@@ -8,6 +8,7 @@
 "use strict";
 
 import { onLocaleChange, t } from "./i18n.js";
+import { mailboxRelayBody } from "./echo.js";
 
 /**
  * 流式 abort 失败/等待超时的降级提示文案（D1 后正常路径会先 abort→等 settled→再 /tree，不再直接拒绝；
@@ -88,7 +89,8 @@ export function planLiveEntryIds(items, historyMessages) {
       if (!msg || msg.role !== "user") continue;
       const id = String(msg.entryId ?? "");
       if (!id || used.has(id)) continue;
-      if (String(msg.text ?? "").trim() !== text) continue;
+      const msgText = String(msg.text ?? "").trim();
+      if (msgText !== text && mailboxRelayBody(msgText) !== text) continue;
       used.add(id);
       matches.push({ item, entryId: id });
       break;

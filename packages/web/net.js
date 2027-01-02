@@ -6,6 +6,7 @@ import { historyTsFloor } from "./model-view.js";
 import { createStream } from "./stream.js";
 import { endpointPath } from "./protocol-path.js";
 import { PROTOCOL_VERSION } from "./protocol.generated.js";
+import { echoRelayBodyOf } from "./echo.js";
 import {
   DEFAULT_RETRY_AFTER_MS,
   capabilitiesOf,
@@ -411,11 +412,21 @@ export function consumeReplayFrames(frames) {
         passthrough.push(ev);
         continue;
       }
+      const replayEntryId = typeof ev.entryId === "string" && ev.entryId ? ev.entryId : "";
+      if (replayEntryId && state.items.some((it) => it?.role === "user" && it.entryId === replayEntryId)) continue;
       const text = String(ev.text ?? "").trim();
-      const left = userCounts.get(text) ?? 0;
+      let left = userCounts.get(text) ?? 0;
       if (left > 0) {
         userCounts.set(text, left - 1);
         continue;
+      }
+      const relayBody = echoRelayBodyOf(ev);
+      if (relayBody !== null) {
+        left = userCounts.get(relayBody) ?? 0;
+        if (left > 0) {
+          userCounts.set(relayBody, left - 1);
+          continue;
+        }
       }
       // 活动路径历史里没有这句、且时间早于水位 ⇒ 被回滚掉的旧分支回放，丢弃
       if (staleByFloor(ev.ts)) continue;
