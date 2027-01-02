@@ -192,6 +192,12 @@ export function dropLiveCoveredByHistory(liveItems, historyItems, previousItems 
       if (sig !== "assistant\u0000\u0000\u0000") historySigs.set(sig, (historySigs.get(sig) ?? 0) + 1);
     }
   }
+  const consumeUserText = (text) => {
+    const left = historyUserTexts.get(text) ?? 0;
+    if (!left) return false;
+    historyUserTexts.set(text, left - 1);
+    return true;
+  };
   const kept = [];
   const seenLiveKeys = new Set();
   for (const it of liveItems ?? []) {
@@ -202,13 +208,7 @@ export function dropLiveCoveredByHistory(liveItems, historyItems, previousItems 
     if (it.entryId && historyEntryIds.has(it.entryId)) continue;
     if (it.role === "user" && !it.entryId && it.messageType !== "custom_message") {
       const text = String(it.echoText ?? it.text ?? "").trim();
-      // 裸正文和带前缀原文共用同一份库存，禁止一条历史抵两条 live。
-      const match = it.pending && !historyUserTexts.get(text) ? MAILBOX_ECHO_PREFIX + text : text;
-      const left = historyUserTexts.get(match) ?? 0;
-      if (left > 0) {
-        historyUserTexts.set(match, left - 1);
-        continue;
-      }
+      if (consumeUserText(text)) continue;
     }
     if (!it.key && it.role === "assistant") {
       const sig = itemContentSig(it);
@@ -221,7 +221,11 @@ export function dropLiveCoveredByHistory(liveItems, historyItems, previousItems 
     if (it.key) seenLiveKeys.add(it.key);
     kept.push(it);
   }
-  return kept;
+  // 与实时回显一致：先匹配所有精确正文，只拿剩余历史对账信箱转送。
+  return kept.filter((it) => {
+    if (!it.pending || it.entryId || it.role !== "user" || it.messageType === "custom_message") return true;
+    return !consumeUserText(MAILBOX_ECHO_PREFIX + String(it.text ?? "").trim());
+  });
 }
 
 /** 重画历史但保留流式/live 追加项（用户上翻时可能在生成），并可用 keepScroll 保住阅读位置；`keepLive=false`：回滚刷新时连 live 旧项一并丢弃。 */

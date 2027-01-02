@@ -482,6 +482,13 @@ const addPending = (text, sessionId = state.sessionId, ts = new Date().toISOStri
   check("重画：一条历史不可同时匹配带前缀和裸正文两项", state.items.length === 2 && state.items.some(it => it.pending && it.text === "重连"));
 
   resetChain();
+  const bare = addPending("重连");
+  addPending("【pi:mailbox】 重连");
+  state.historyRaw = [{ role: "user", ...frame("typed-first") }];
+  timeline.renderHistoryPreservingLive();
+  check("重画：裸正文先发送也不能抢走手打前缀项的精确匹配", state.items.length === 2 && state.items.includes(bare));
+
+  resetChain();
   const active = state.activeAssistant = { role: "assistant" };
   app.handleEvent({ ...frame("elsewhere"), sessionId: "other" });
   check("其他会话的回显不进入本页，不中断当前回答", state.items.length === 0 && state.activeAssistant === active);
@@ -503,10 +510,13 @@ const addPending = (text, sessionId = state.sessionId, ts = new Date().toISOStri
   input.value = "响应丢失重试";
   let releasePrompt;
   const promptSeen = new Promise((resolve) => { releasePrompt = resolve; });
+  const posted = [];
   let rejectPrompt = null;
   globalThis.fetch = async (urlPath, opts = {}) => {
     const url = String(urlPath);
     if (url.includes("/prompt")) {
+      posted.push(JSON.parse(opts.body).clientMessageId);
+      if (posted.length > 1) throw new Error("offline");
       releasePrompt();
       return await new Promise((_resolve, reject) => { rejectPrompt = () => reject(new Error("network lost")); });
     }
@@ -522,6 +532,56 @@ const addPending = (text, sessionId = state.sessionId, ts = new Date().toISOStri
   rejectPrompt();
   await sending;
   check("链 G2 回显已确认后 POST 响应丢失：不误删气泡、不回填草稿、不双显", state.items.length === 1 && opt.pending === false && opt.text === "响应丢失重试" && opt.entryId === "e-g1" && input.value === "" && userMsgs().length === 1, JSON.stringify({ n: state.items.length, pending: opt?.pending, text: opt?.text, value: input.value }));
+  input.value = "响应丢失重试";
+  await composer.send();
+  check("链 G3 已回显但 POST 响应丢失后，同文新发送不能复用旧幂等键", posted.length === 2 && posted[1] && posted[0] && posted[0] !== posted[1]);
+  check("链 G4 第二条没收到回显且发送失败，仍应还原草稿", input.value === "响应丢失重试" && state.items.length === 1);
+  await composer.send();
+  check("链 G5 未确认的失败重试仍复用第二条的幂等键", posted.length === 3 && posted[1] === posted[2]);
+
+  resetChain();
+  input.value = "带附件";
+  state.docs = [{ name: "sample.txt", path: "/tmp/sample.txt" }];
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).includes("/prompt")) return fetchBefore(url, opts);
+    app.handleEvent({ type: "user_message", text: MAILBOX_ECHO_PREFIX + JSON.parse(opts.body).text,
+      ts: new Date().toISOString(), source: "attach", entryId: "e-g6" });
+    throw new Error("network lost");
+  };
+  await composer.send();
+  check("链 G6 丢响应但已回显的附件不残留在下一条消息中",
+    state.items.length === 1 && state.items[0].entryId === "e-g6" && state.docs.length === 0 && !input.value);
+  check("链 G7 回显不能代替响应宣告正在生成", !state.streaming);
+
+  resetChain();
+  input.value = "已切换";
+  const otherDoc = { name: "other.txt", path: "/tmp/other.txt" };
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).includes("/prompt")) return fetchBefore(url, opts);
+    app.handleEvent({ type: "user_message", text: "已切换", ts: new Date().toISOString(), entryId: "e-g8" });
+    resetChain("other-session");
+    input.value = "下一句";
+    state.docs = [otherDoc];
+    throw new Error("network lost");
+  };
+  await composer.send();
+  check("链 G8 回显后切换会话才丢响应，不破坏新会话草稿和附件",
+    state.draftKey === "other-session" && state.docs[0] === otherDoc && input.value === "下一句");
+  resetChain("queue-source");
+  input.value = "排队";
+  state.docs = [{ name: "queued.txt", path: "/tmp/queued.txt" }];
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).includes("/prompt")) return fetchBefore(url, opts);
+    resetChain("other-session");
+    state.docs = [otherDoc];
+    return { ok: true, text: async () => JSON.stringify({ disposition: "queued" }) };
+  };
+  await composer.send();
+  check("链 G9 切走后收到排队回执，附件仍登记在发送会话，不清新会话",
+    state.queuedAttachments.get("queue-source")?.[0]?.docs[0]?.name === "queued.txt" &&
+    state.docs[0] === otherDoc && state.draftKey === "other-session" && !state.streaming);
+  globalThis.fetch = fetchBefore;
 }
 
 console.log(failures === 0 ? "\nWEB-ECHO: OK" : `\nWEB-ECHO: ${failures} FAIL`);

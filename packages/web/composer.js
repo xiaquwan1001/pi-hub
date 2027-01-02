@@ -404,14 +404,20 @@ export async function send() {
       const promptKey = promptMessageId(promptAttempt, `${id}\n${finalText}\n${body.streamingBehavior ?? ""}`);
       body.clientMessageId = promptKey;
       const selected = explicitModel(id);
-      const data = await api(endpointPath("session-prompt", { id }), { method: "POST", body });
+      // 回显先于 POST 失败到达：已投递，仍须清理幂等键和附件；不推断队列、接管或流式状态。
+      const data = await api(endpointPath("session-prompt", { id }), { method: "POST", body }).catch((err) => {
+        if (echoItem.pending !== false) throw err;
+        return null;
+      });
       clearModelChoice(selected);
       clearPromptMessageId(promptAttempt, promptKey);
-      // 首次发出后收起模型/强度选择器，为输入腾空间并防误触（顶栏模型标签可再展开）。
-      if (state.sessionId === id) setModelSelectorsExpanded(false);
+      // 队列帧只带文本，先按发送会话登记；即使等回包时已切走，也能撤回并编辑附件。
+      if (data?.disposition === "queued") recordQueuedAttachments(id, { text: finalText, images, docs });
       // 真的发出去才清附件（失败路径要原样还回去）：写字时那个键 + 现在这个键都清，
       // 因为 ensureSession 新建会话时键会从 `n:<cwd>` 换成新会话 id（两边都不能残留）。
       state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, sentDraftKey);
+      if (state.sessionId !== id) return; // 不能清新会话附件或切回旧草稿。
+      setModelSelectorsExpanded(false);
       state.attachmentsByKey = dropAttachmentsKey(state.attachmentsByKey, state.draftKey);
       state.images = [];
       state.docs = [];
@@ -421,16 +427,15 @@ export async function send() {
       // 不调 switchDraft：那会 clearQueue()，把其它排队条误清。
       const homeDraftKey = draftKeyOf(id, null);
       if (state.draftKey !== homeDraftKey) state.draftKey = homeDraftKey;
+      if (!data) return;
       // 执行中发送（F9 + r11 契约 B）：服务端按上面声明的方式插队/排队，UI 只提示一句，不改 streaming 也不清流
       if (data?.disposition === "queued") {
         // queued：这句话还在服务端队列里（pi 直到真正执行才发 user_message），只在上方排队条展示；
         // 对话区不能把「尚未发出」的它当已发送气泡留着（真正执行时服务端会发 user_message 再落气泡）。
-        // 队列帧只带文本 ⇒ 附件在这里按会话登记；撤回并编辑时只回填文本与文档附件，图片不回填（N3 分支 B）。
         if (echoItem) {
           if (echoItem.pending !== false) removeItem(echoItem);
           echoItem = null;
         }
-        recordQueuedAttachments(id, { text: finalText, images, docs });
         toast(t("composer.queued"));
       }
       // 只读会话里发送 = 自己接管（peek-mode-r1）：服务端把 owner 指针升级成 owner 并回 claimed，
@@ -446,7 +451,6 @@ export async function send() {
       // 本端刚发出 prompt（流式开始的本地信号）：立刻驱动工作区组头蓝转圈，不等服务端 status/整表重拉。
       applyLocalLiveStatus({ id: state.sessionId, status: "running", streaming: true, compacting: false });
     } catch (err) {
-      // 仅删仍待确认的气泡；已被回显认领 = 服务端已落盘，不删也不回填草稿（防丢/防重发）。
       if (echoItem?.pending !== false) {
         if (echoItem) removeItem(echoItem);
         input.value = text; saveDraft(state.draftKey, text);
