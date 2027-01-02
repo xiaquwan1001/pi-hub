@@ -715,6 +715,16 @@ const readInbox = (pid) =>
     ? fs.readdirSync(inboxOf(pid)).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(inboxOf(pid), f), "utf8")))
     : [];
 
+await awaitTest("跟随时会话文件与归属指针一同消失：不得沿用旧 PID 投递", async () => {
+  const file = sessionFileFixture();
+  const session = new AttachedSession({ id: "s-removed", cwd: TMP, sessionFile: file, owner: writePointer(file) });
+  const before = readInbox(LIVE_PID).length;
+  dropPointer(file);
+  fs.unlinkSync(file);
+  await assert.rejects(session.command("prompt", { message: "must not forward" }), { code: "session_locked" });
+  assert.equal(readInbox(LIVE_PID).length, before);
+});
+
 await awaitTest("prompt → inbox/<ownerPid>/*.json（deliverAs=steer，0600）", async () => {
   fs.rmSync(inboxOf(LIVE_PID), { recursive: true, force: true });
   const data = await attached.command("prompt", { message: "手机插一句" });

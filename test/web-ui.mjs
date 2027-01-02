@@ -1960,7 +1960,9 @@ if (process.argv.includes("--selftest")) {
     "index.html：#peek-note 在 footer.composer 内（流内行，空串 hidden）",
     /<footer class="composer">(?:[\s\S]*?)<p id="peek-note" class="peek-note" hidden><\/p>(?:[\s\S]*?)<\/footer>/.test(html),
   );
-  check("applyPeek 落文案：底部只留只读/桌面 attach 提示，未运行不留底（空串就 hidden）", peekFn.includes('peek?.live === false && peek?.viewer?.alive === true') && peekFn.includes("note.textContent = noteText") && peekFn.includes("note.hidden = !noteText"));
+  check("applyPeek 落文案：只读/桌面 attach 或归属未知才显示底部提示，未运行不留底（空串就 hidden）",
+    peekFn.includes('peek?.live === false && (peek?.viewer?.alive === true || peek?.ownerUnavailable === true)') &&
+    peekFn.includes("note.textContent = noteText") && peekFn.includes("note.hidden = !noteText"));
   check("css 有 .peek-note 规则", /\.peek-note\s*\{[^}]*font-size:\s*12px/.test(css));
 
   // 4) 发送即接管：claimed:true ⇒ toast + 切回 live；409 session_locked 不自吞

@@ -665,15 +665,11 @@ export class AttachedSession {
     if (!ownerState.alive || !ownerState.owner) {
       this.ownerUnavailable = false;
       this.ownerReason = ownerState.reason;
-      // 会话文件尚不存在（离线打包探针/未落盘夹具）不把缓存 owner 当「过时 PID」；
-      // 已有文件但判据确认无主/已死才拒绝转发，交给 tail 收口。
-      if (fs.existsSync(this.sessionFile)) {
-        throw new HttpError(409, `session ${this.id} owner is no longer active (${ownerState.reason})`, "session_locked");
-      }
+      throw new HttpError(409, `session ${this.id} owner is no longer active`, "session_locked");
     }
     this.ownerUnavailable = false;
     this.ownerReason = ownerState.reason;
-    this.owner = ownerState.owner ?? this.owner;
+    this.owner = ownerState.owner;
     const text = typeof payload?.message === "string" ? payload.message : typeof payload?.text === "string" ? payload.text : "";
     const attachments = [];
     let skipped = 0;

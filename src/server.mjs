@@ -1307,7 +1307,7 @@ async function resolveTarget(registry, sessionId) {
  * 这里是**纯信息**，不随 `PI_HUB_ATTACH` 回退开关变（那个开关只影响 `registry.open` 的 spawn/attach 决策）。
  * @param {object|null} live registry 里的会话（LiveSession 或 AttachedSession）
  * @param {{file?:string}|null} entry 会话库索引行
- * @returns {{pid:number, alive:boolean, mode:"owner"|"viewer"}|null}
+ * @returns {{holder:{pid:number, alive:boolean, mode:"owner"|"viewer"}|null, ownerUnavailable:boolean}}
  */
 function ownerPeek(live, entry) {
   const file = live?.sessionFile ?? entry?.file ?? null;
@@ -1323,10 +1323,6 @@ function ownerPeek(live, entry) {
     return { holder: null, ownerUnavailable: plan.ownerUnavailable && !ownLive };
   }
   return { holder: { pid: plan.owner.pid, alive: true, mode: plan.mode }, ownerUnavailable: false };
-}
-
-function peekHolder(live, entry) {
-  return ownerPeek(live, entry).holder;
 }
 
 // pi 的 abort RPC 要等当前工具退出才会回包。工具自己调 /abort 时，HTTP 只能等到写入，

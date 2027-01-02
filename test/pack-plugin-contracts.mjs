@@ -25,9 +25,15 @@ assert.deepEqual(contracts.CONTRACT_STATUSES, { mailbox: "ok(v2)", integrityCore
 assert.equal(contracts.writeMessage, fromAgent("pi-mailbox/contract").writeMessage);
 assert.equal(contracts.sessionKey, fromAgent("pi-session-integrity/core").sessionKey);
 const { AttachedSession } = await import(pathToFileURL(path.join(pkg, "src/attached-session.mjs")));
-const session = new AttachedSession({ id: "pack", cwd: home, sessionFile: path.join(home, "test.jsonl"), owner: { pid: 424242 } });
+// 用隔离插件契约生成可核实的活指针；不能靠失效的缓存 PID 通过投递门。
+const sessionFile = path.join(home, "test.jsonl");
+fs.writeFileSync(sessionFile, "");
+const claim = fromAgent("pi-session-integrity/core").tryClaimOwner(sessionFile,
+  { pid: process.ppid, cwd: home, token: "fixture-token" }, { agentDir: agent });
+assert.equal(claim.ok, true);
+const session = new AttachedSession({ id: "pack", cwd: home, sessionFile, owner: claim.owner });
 const sent = await session.command("prompt", { message: "pack probe" });
-assert.equal(path.dirname(sent.file), path.join(process.env.PI_MAILBOX_DIR, "inbox", "424242"));
+assert.equal(path.dirname(sent.file), path.join(process.env.PI_MAILBOX_DIR, "inbox", String(process.ppid)));
 const msg = JSON.parse(fs.readFileSync(sent.file, "utf8"));
 assert.equal(msg.text, "pack probe");
 assert.equal(msg.deliverAs, "steer");
