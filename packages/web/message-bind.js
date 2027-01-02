@@ -43,6 +43,27 @@ function isFoldElement(el) {
 const USER_BUBBLE_COLLAPSE_CHARS = 120;
 const collapsedUserKeys = new Set();
 
+// 折叠只显示 Markdown 首行的可选文字。Range 不触发布局，历史消息在离屏片段中重建时也能用。
+function syncUserPreview(bubble, collapsed) {
+  const top = bubble.firstElementChild;
+  if (!top) return;
+  if (top.classList.contains("user-preview")) {
+    if (!collapsed) top.remove();
+    return;
+  }
+  if (!collapsed) return;
+  const block = bubble.querySelector(":scope > :not(hr)") ?? top;
+  const first = block.querySelector("li, pre, tr") ?? block;
+  const line = document.createRange();
+  line.selectNodeContents(first);
+  const br = first.querySelector("br");
+  if (br) line.setEndBefore(br);
+  const summary = document.createElement("div");
+  summary.className = "user-preview";
+  summary.textContent = line.toString().trim().split(/[\r\n]/, 1)[0] + "…";
+  bubble.prepend(summary);
+}
+
 /**
  * 按 `userBubbleCollapsed` 把折叠态刷到用户气泡上（`messages.js#patchUserItem` 每次重建后调用，折叠态不丢）。
  * @param {HTMLElement} wrapper `.msg.user` 容器
@@ -55,6 +76,7 @@ export function applyUserBubbleCollapse(wrapper, { key = "", text = "", multisel
   const collapsed = userBubbleCollapsed(key, collapsedUserKeys, multiselect === true, longText);
   bubble.classList.toggle("user-collapsible", longText && multiselect !== true);
   bubble.classList.toggle("user-collapsed", collapsed);
+  syncUserPreview(bubble, collapsed);
 }
 
 /** 点用户气泡：折叠/展开（key = 渲染项身份，存在 `.msg.user[data-user-key]`）。 */
@@ -110,7 +132,10 @@ export function bindMessageInteractions(box, { foldKeyPrefix = "", foldedAll = (
     }
     // B-28：点用户气泡（长文本且非多选态才有 user-collapsible）切换折叠，不与 [data-copy] / 多选冲突
     const bubble = event.target?.closest?.(".msg.user > .bubble");
-    if (bubble && bubble.classList.contains("user-collapsible")) {
+    if (bubble?.classList.contains("user-collapsible") && !event.target.closest("a, button")) {
+      // 鼠标拖选释放后也会派发 click；只忽略与当前气泡相交的选区，不影响其他消息。
+      const selection = bubble.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed && selection.containsNode(bubble, true)) return;
       toggleUserBubble(bubble.parentElement);
       return;
     }

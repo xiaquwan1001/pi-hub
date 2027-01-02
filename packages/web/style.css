@@ -1245,14 +1245,14 @@ body.creating-session .group-new {
 .msg.user .bubble.user-collapsible {
   cursor: pointer;
 }
-.msg.user .bubble.user-collapsed {
-  max-height: 1.7em;
+/* 只截断内层单行，外框高度由行高、内边距和边框自然撑开。 */
+.msg.user .bubble.user-collapsed > :not(.user-preview) {
+  display: none;
+}
+.user-preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.msg.user .bubble.user-collapsed::after {
-  content: "…";
 }
 
 /* B-29 正文文件引用 chip（`findFileRefs` → `/v1/files` 下载链接；与安卓 FileLinks 同判据） */

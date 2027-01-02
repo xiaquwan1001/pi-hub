@@ -266,9 +266,12 @@ async function render(url, { waitMs = 6000, steps = [], prefs = [] } = {}) {
             const r = document.querySelector(${JSON.stringify(expression.pointerClick)}).getBoundingClientRect();
             return JSON.stringify([Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]);
           })()`));
+          const dx = expression.dragBy ?? 0;
           await send("input.performActions", { context, actions: [{
             type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
-              { type: "pointerMove", x, y }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 },
+              { type: "pointerMove", x, y }, { type: "pointerDown", button: 0 },
+              ...(dx ? [{ type: "pointerMove", x: x + dx, y, duration: 200 }] : []),
+              { type: "pointerUp", button: 0 },
             ],
           }] });
           stepValues.push(expression);
@@ -6251,7 +6254,7 @@ function prependRenderChecks(obs) {
 // 真 DOM：历史 → renderMessages → 助手尾行 5 个按钮只有 SVG（无可见文字），保留 data-act/aria-label/title；
 // 朗读态切 Stop 图标+aria+active；末轮空正文 rewind aria=撤回本轮；用户气泡 copy/rewind 走同一 icon 表。
 const N5_HISTORY = [
-  { role: "user", entryId: "n5-u1", text: "第一问", ts: 1 },
+  { role: "user", entryId: "n5-u1", text: "**第一问拖动选取文字**\n" + "后续正文".repeat(36) + "\n\n末段", ts: 1 },
   { role: "assistant", entryId: "n5-a1", model: "n5-model", ts: 2, usage: { totalTokens: 120, inputTokens: 80, outputTokens: 40 }, blocks: [{ type: "text", index: 0, text: "回答一" }] },
   { role: "user", entryId: "n5-u2", text: "第二问", ts: 3 },
   { role: "assistant", entryId: "n5-a2", model: "n5-model", ts: 4, blocks: [{ type: "text", index: 0, text: "" }] },
@@ -6263,6 +6266,8 @@ const SCENARIO_N5 = `(async () => {
     const mb = await import(modUrl("model-blocks.js"));
     const { state } = await import(modUrl("state.js"));
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (!document.getElementById("first-run").hidden) document.getElementById("first-run-close").click();
+    (await import(modUrl("dialogs.js"))).closeDrawer();
     const history = ${JSON.stringify(N5_HISTORY)};
     state.sessionId = "n5-render-session";
     state.streaming = false;
@@ -6282,6 +6287,9 @@ const SCENARIO_N5 = `(async () => {
     const actions = [...document.querySelectorAll("#messages .turn-actions")];
     const rows = actions.map(rowInfo);
     const userTools = [...document.querySelectorAll("#messages .msg.user .msg-tools")].map(rowInfo);
+    const question = state.items[0].refs.bubble;
+    question.scrollIntoView({ block: "center" });
+    question.addEventListener("click", () => { question.dataset.clicked = "1"; }, { once: true });
     const firstRow = actions[0];
     const secondRow = actions[1];
     const firstReplyItem = state.items[1];
@@ -6326,6 +6334,32 @@ const SCENARIO_N5 = `(async () => {
     return { __error: String(err && err.stack ? err.stack : err) };
   }
 })()`;
+
+// 鼠标拖选结束时浏览器仍会派发 click；既要保住选区，也要验证真正单击后的行盒。
+const N5_BUBBLE = `(() => {
+  const bubble = document.querySelector("#messages .user-collapsible");
+  const folded = () => bubble.classList.contains("user-collapsed");
+  const selection = getSelection();
+  const dragged = bubble.dataset.clicked === "1" && !folded() && selection.toString().length > 0;
+  // 别处的选区不能阻止正常折叠。
+  selection.selectAllChildren(document.querySelector("#messages .user > .bubble:not(.user-collapsible)"));
+  if (!folded()) bubble.click();
+  selection.removeAllRanges();
+  const rect = bubble.getBoundingClientRect();
+  const css = getComputedStyle(bubble);
+  const contentHeight = rect.height - parseFloat(css.paddingBlockStart) - parseFloat(css.paddingBlockEnd)
+    - parseFloat(css.borderBlockStartWidth) - parseFloat(css.borderBlockEndWidth);
+  const range = document.createRange();
+  range.selectNodeContents(bubble);
+  const line = range.getClientRects()[0];
+  const delta = line.top + line.height / 2 - (rect.top + rect.height / 2);
+  const oneLine = folded() && bubble.innerText === "第一问拖动选取文字…"
+    && Math.abs(contentHeight - parseFloat(css.lineHeight)) < 1 && Math.abs(delta) < 2;
+  bubble.click();
+  return { __n5Bubble: true, dragged, oneLine, contentHeight, delta, expanded: !folded() && bubble.innerText.includes("末段") };
+})()`;
+
+const N5_STEPS = [SCENARIO_N5, { pointerClick: "#messages .user-collapsible strong", dragBy: 42 }, N5_BUBBLE];
 
 function n5RenderChecks(obs) {
   const results = [];
@@ -6375,6 +6409,9 @@ function n5RenderChecks(obs) {
       r?.secondRevAria === "撤回本轮" && String(r?.secondRevTitle).includes("撤回这一轮"),
     err(r) || `first=${r?.firstRevAria}/「${r?.firstRevTitle}」 second=${r?.secondRevAria}/「${r?.secondRevTitle}」`,
   );
+  const bubble = obs.steps.find((step) => step?.__n5Bubble);
+  add("场景 N5（I7）：鼠标拖选用户发言后保留选区、不折叠", bubble?.dragged, JSON.stringify(bubble));
+  add("场景 N5（I8）：单击折叠仅占完整一行、首行居中，再点恢复全文", bubble?.oneLine && bubble.expanded, JSON.stringify(bubble));
   return results;
 }
 
@@ -7285,7 +7322,7 @@ const RUNTIME_STEPS = [
   // 场景 P（web-scroll-top-jitter-r1 T1–T5）：上翻加载更早的回拉/级联/整屏重建/触发闸/保锚回归
   ...P_STEPS,
   // 场景 N5（user-todo-20261220-r2）：每轮 5 键 icon + 用户气泡 icon（真 DOM）
-  SCENARIO_N5,
+  ...N5_STEPS,
   // 场景 RW（rewind-any-point-r1 N6）：选择器/直达/系统条/流式拦截/旧分支开关（真 DOM）
   SCENARIO_RW_SETUP,
   { viewport: { width: 320, height: 640 } }, SCENARIO_TREE,
@@ -8213,7 +8250,7 @@ const LOCALE_EMPTY_EN_ROOT = SELFTEST
 // `webRoot` 是每请求现读的（src/static.mjs#pickWebRoot），所以同一个 server 就能换 root。
 // 阴性控制（user-todo-20261220-r2 N4，P2-3）：提交成功路径不写 localWorkspaces ⇒ 场景 N4 必红。
 const N4_NO_LOCAL_SAVE_ROOT = SELFTEST
-  ? doctoredWebRoot("group-add-dialog.js", "  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));\n", "")
+  ? doctoredWebRoot("session-prefs.js", "  store(SETTINGS_STORE_KEYS.localWorkspaces, serializePathList(local));\n", "")
   : null;
 // 阴性控制（user-todo-20261220-r2 N5）：每轮操作按钮改回文字 label / 朗读不切 Stop / 撤回本轮 aria 不更新 ⇒ 场景 N5 必红。
 const N5_TEXT_LABEL_BUG_ROOT = SELFTEST
@@ -8324,8 +8361,8 @@ const SINGLE_MSG_N_BUG_ROOT = SELFTEST
 const PER_MSG_META_BUG_ROOT = SELFTEST
   ? doctoredWebRoot(
     "messages.js",
-    "    if (it === tail) {",
-    "    if (true) {",
+    "    if (it === tail) patchTurnMeta(it);",
+    "    if (true) patchTurnMeta(it);",
   )
   : null;
 
@@ -9687,7 +9724,7 @@ if (ORCHESTRATE) {
     if (!wantControl(c.unit)) continue;
     let run = { obs: null, error: "" };
     try {
-      run = await renderWith(c.root, { waitMs: 6000, steps: [SCENARIO_N5] });
+      run = await renderWith(c.root, { waitMs: 6000, steps: N5_STEPS });
     } catch (err) {
       run.error = err.message;
     }
