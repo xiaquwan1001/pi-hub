@@ -114,6 +114,9 @@ if auto_update_boot_enabled; then
 	die "主机开启自动更新 boot：拒绝用共享单元起候选（ExecStartPre 会触发自动安装/代管）"
 fi
 
+# 服务管理只允许显式受信 runner；缺失时失败关闭（不偷偷退回其它命令）。
+command -v "$SYSTEMCTL" >/dev/null 2>&1 || die "缺少服务管理命令（$SYSTEMCTL），拒绝热切换"
+
 # ---------- 1. 前门必须在 ----------
 if [ "$("$SYSTEMCTL" --user is-active "$FRONT_UNIT" 2>/dev/null || true)" != "active" ]; then
 	note "起前门 systemctl --user start $FRONT_UNIT（:${FRONT_PORT}）"
@@ -135,10 +138,44 @@ fi
 EXPECT="$(expected_version)"
 [ -n "$EXPECT" ] || die "不知道期望版本：给 --expect-version，或让 $HUB_ROOT/package.json 可读（断言 version 的这步不能省）"
 
+# ---------- 1.5 备用色必须可用且未被占用（先验证，再动任何单元/进程） ----------
+if [ "$DRY_RUN" != 1 ]; then
+	target_state=$(unit_state "$TARGET")
+	if [ "$target_state" = "active" ]; then
+		die "备用色 $TARGET 单元已 active（可能仍有在途任务/归属不明）：拒绝改动"
+	fi
+	target_conns=$(conns "$TARGET")
+	if [ "$target_conns" != "0" ]; then
+		die "备用色 $TARGET 端口 $(port_of "$TARGET") 连接数不可确认空闲（conns=$target_conns）：拒绝改动"
+	fi
+	target_listener=$(listener_pid "$(port_of "$TARGET")")
+	if [ -n "${target_listener:-}" ]; then
+		die "备用色 $TARGET 端口 $(port_of "$TARGET") 已有监听进程（pid=$target_listener）：归属不明，拒绝改动"
+	fi
+	target_pr=$(probe "$TARGET"); target_code=$(health_code "$target_pr")
+	target_live=$(live_sessions "$TARGET")
+	if [[ "${target_live:-}" =~ ^[0-9]+$ ]] && [ "$target_live" -gt 0 ]; then
+		die "备用色 $TARGET 仍有 $target_live 个活会话：未排空，拒绝改动"
+	fi
+	if [ "$target_code" = "200" ] && [ "$target_live" = "unknown" ]; then
+		die "备用色 $TARGET 健康应答但 liveSessions 未知：无法确认未被占用，拒绝改动"
+	fi
+fi
+
 # ---------- 2. 起空闲色 ----------
 log "起 ${UNIT_PREFIX}${TARGET}（端口 $(port_of "$TARGET")，期望版本 $EXPECT）"
-run "$SYSTEMCTL" --user reset-failed "${UNIT_PREFIX}${TARGET}"
-run "$SYSTEMCTL" --user start "${UNIT_PREFIX}${TARGET}"
+STARTED_TARGET=0
+if [ "$DRY_RUN" = 1 ]; then
+	printf '[dry-run] %s --user reset-failed %s\n' "$SYSTEMCTL" "${UNIT_PREFIX}${TARGET}"
+	printf '[dry-run] %s --user start %s\n' "$SYSTEMCTL" "${UNIT_PREFIX}${TARGET}"
+else
+	"$SYSTEMCTL" --user reset-failed "${UNIT_PREFIX}${TARGET}" >/dev/null 2>&1 || true
+	if "$SYSTEMCTL" --user start "${UNIT_PREFIX}${TARGET}"; then
+		STARTED_TARGET=1
+	else
+		die "起 ${UNIT_PREFIX}${TARGET} 失败；未翻转 ACTIVE"
+	fi
+fi
 
 # ---------- 3. 健康 + 版本断言（不一致就不翻） ----------
 if [ "$DRY_RUN" = 1 ]; then
@@ -156,8 +193,10 @@ else
 	if [ "$ok" != 1 ]; then
 		hint=""
 		[ -z "${TOKEN:-}" ] && hint="（$CFG_DIR/token 不存在：/v1/health 要鉴权，补上令牌或 PI_HUB_CONFIG_DIR）"
-		log "候选 $TARGET 未就绪（$code/${ver:-?}）：停止候选，保留旧色"
-		run "$SYSTEMCTL" --user stop "${UNIT_PREFIX}${TARGET}" >/dev/null 2>&1 || true
+		log "候选 $TARGET 未就绪（$code/${ver:-?}）：停止本次起的候选，保留旧色"
+		if [ "$STARTED_TARGET" = 1 ]; then
+			"$SYSTEMCTL" --user stop "${UNIT_PREFIX}${TARGET}" >/dev/null 2>&1 || true
+		fi
 		die "$TARGET 没有变成 health=200 + version=$EXPECT（最后一次 $code/${ver:-?}）—— **没有翻转**$hint；看 journalctl --user -u ${UNIT_PREFIX}${TARGET}"
 	fi
 	log "$TARGET 就绪：health=200 version=$ver"

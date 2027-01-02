@@ -474,6 +474,26 @@ function loopbackHost(host) {
   return null;
 }
 
+/** 支持保留的监听范围：回环与通配（通配经回环探活，但新进程必须按原 host 监听）；其余具名外网卡延后。 */
+function bindingSupport(host) {
+  const h = String(host ?? "").trim().replace(/^\[|\]$/g, "");
+  if (!h || h === "127.0.0.1" || h === "localhost" || h === "::1") return { ok: true, host: h || "127.0.0.1" };
+  if (h === "0.0.0.0") return { ok: true, host: "0.0.0.0" };
+  if (h === "::") return { ok: true, host: "::" };
+  return { ok: false, host: h };
+}
+
+function tlsConfigured(configDir, env = {}) {
+  if (String(env.PI_HUB_TLS_CERT ?? "").trim() || String(env.PI_HUB_TLS_KEY ?? "").trim()) return true;
+  try {
+    return (
+      fs.existsSync(path.join(configDir, "tls", "cert.pem")) && fs.existsSync(path.join(configDir, "tls", "key.pem"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function loopbackBase(host, port) {
   const h = loopbackHost(host);
   if (!h) return null;
@@ -662,7 +682,8 @@ function serviceModeOf(options, hooks) {
 function makeSystemctlRunner(hooks, options) {
   const impl = hooks?.systemctlImpl ?? options?.systemctlImpl;
   if (typeof impl === "function") return impl;
-  return async (args) => execFileAsync("systemctl", ["--user", ...args]);
+  // 服务管理只允许调用方显式注入的受信 runner；缺失时失败关闭，不偷偷调用真实 systemctl。
+  return null;
 }
 
 async function runSystemctl(runner, args) {
@@ -675,11 +696,11 @@ async function runSystemctl(runner, args) {
   }
 }
 
-function baseEnvForChild(env, configDir, port) {
+function baseEnvForChild(env, configDir, port, host = "127.0.0.1") {
   const out = { ...env };
   for (const key of ["PI_HUB_WAIT_PORT_FREE", "PI_HUB_RESTART_ID", "INVOCATION_ID", "JOURNAL_STREAM"]) delete out[key];
   out.PI_HUB_CONFIG_DIR = configDir;
-  out.PI_HUB_HOST = "127.0.0.1";
+  out.PI_HUB_HOST = host || "127.0.0.1";
   out.PI_HUB_PORT = String(port);
   return out;
 }
@@ -719,11 +740,12 @@ function spyVerifyPid(pid, { starttime, entry, port, cmdline }) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   const stat = readProcStat(pid);
   if (!stat) return false;
-  if (starttime && stat.starttime !== starttime) return false;
+  if (!starttime || stat.starttime !== starttime) return false;
   const line = cmdline ?? pidCmdline(pid) ?? "";
   if (!line) return false;
+  if (port != null && !line.includes(String(port))) return false;
   if (entry && line.includes(entry)) return true;
-  if (line.includes("pi-hub") && (port == null || line.includes(String(port)))) return true;
+  if (line.includes("pi-hub") && line.includes("serve")) return true;
   return false;
 }
 
@@ -756,6 +778,15 @@ async function freePort() {
   });
 }
 
+/** 显式受信的服务管理 runner：只供调用方显式传给 runHotUpdate({systemctlImpl})；内部不隐式调用。 */
+export function systemctlRunner(args) {
+  return new Promise((resolve) => {
+    execFile("systemctl", ["--user", ...args], { timeout: 8000 }, (error, stdout, stderr) => {
+      resolve({ ok: !error, code: error?.code ?? 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+
 function execFileAsync(file, args, { timeout = 8000, env = process.env } = {}) {
   return new Promise((resolve) => {
     execFile(file, args, { timeout, env }, (error, stdout, stderr) => {
@@ -770,8 +801,9 @@ function openLog(file) {
   return fd;
 }
 
-function spawnDetached({ spawnImpl, entry, port, childEnv, logFile, args = ["serve", "--port", String(port), "--host", "127.0.0.1"] }) {
+function spawnDetached({ spawnImpl, entry, port, host = "127.0.0.1", childEnv, logFile, args }) {
   const spawn = spawnImpl ?? spawnDefault;
+  if (!args) args = ["serve", "--port", String(port), "--host", host];
   const out = openLog(logFile);
   let child;
   try {
@@ -928,9 +960,10 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       // 回调异常不能截断切换/回退
     }
   };
-  const finish = (nextPhase, extra = {}) => {
+  let pendingTerminal = null;
+  const applyTerminal = (nextPhase, extra = {}) => {
     phase = nextPhase;
-    terminal = "terminal" in extra ? extra.terminal === true : ["succeeded", "failed", "rolled_back", "unconfirmed"].includes(nextPhase);
+    terminal = "terminal" in extra ? extra.terminal === true : ["succeeded", "failed", "rolled_back"].includes(nextPhase);
     errorCode = extra.errorCode ?? null;
     if (extra.mode) mode = extra.mode;
     if (extra.restartId) restartId = extra.restartId;
@@ -943,12 +976,34 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     }
     return { ok: phase === "succeeded", updateId, ...sanitizeFacts(facts()) };
   };
+  // 终态先暂存：必须等写入栅栏真正释放成功后才能对外报成功；释放失败只报非终态 unconfirmed。
+  const finish = (nextPhase, extra = {}) => {
+    pendingTerminal = { nextPhase, extra };
+    const provisionalTerminal =
+      "terminal" in extra ? extra.terminal === true : ["succeeded", "failed", "rolled_back"].includes(nextPhase);
+    const snapshot = sanitizeFacts({
+      phase: nextPhase,
+      terminal: provisionalTerminal,
+      errorCode: extra.errorCode ?? null,
+      mode: extra.mode ?? mode,
+      versions,
+      rollback,
+      drain: extra.drain ? { ...drain, ...extra.drain } : drain,
+      restartId: extra.restartId ?? restartId,
+    });
+    return { ok: nextPhase === "succeeded", updateId, ...snapshot };
+  };
   const defer = (phaseName, reason = "busy") => {
     // 非终态等待/延后：journal 与返回值同一份事实。
     phase = phaseName;
     terminal = false;
     errorCode = safeReason(reason, "busy");
     writeFacts();
+    try {
+      onPhase(phase, sanitizeFacts(facts()));
+    } catch {
+      // ignore
+    }
     return { ok: false, updateId, ...sanitizeFacts(facts()), terminal: false };
   };
 
@@ -959,16 +1014,19 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   let fenceHeld = false;
   let fenceReleaseFailed = false;
   const runtime = { fenceTransferred: false, restartId: null };
+  let postRelease = null;
 
   const releaseFence = async () => {
-    if (!fenceHeld || runtime.fenceTransferred || !fence) return;
+    if (!fenceHeld || runtime.fenceTransferred || !fence) return true;
     fenceHeld = false;
     const f = fence;
     fence = null;
     try {
       await f.release();
+      return true;
     } catch {
       fenceReleaseFailed = true;
+      return false;
     }
   };
   const releaseLocks = () => {
@@ -1028,12 +1086,14 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     let oldInstalledVersion = null;
     const backupDir = path.join(paths.stateDir, "backup");
     const rollbackDisk = (reason) => {
-      if (!didInstall) return { ok: true, restored: false };
+      const backupHas = fs.existsSync(path.join(backupDir, "package.json"));
+      if (!didInstall && !backupHas) return { ok: true, restored: false };
       rollback.attempted = true;
+      const expectedPrev = oldInstalledVersion ?? packageVersionAt(backupDir);
       try {
         const ok = restoreInstallDir(backupDir, installDir);
         versions.installed = packageVersionAt(installDir);
-        if (ok && (oldInstalledVersion === null || versions.installed === oldInstalledVersion)) {
+        if (ok && (expectedPrev === null || versions.installed === expectedPrev)) {
           versions.webAssetsVersion = webAssetsVersionAt(installDir) ?? versions.webAssetsVersion;
           rollback.restoredVersion = versions.installed;
           rollback.reasonCode = reason;
@@ -1086,6 +1146,11 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
         return (finish("failed", { errorCode: rb.ok ? "version_mismatch" : "rollback_failed" }));
       }
     }
+    if (currentInstalled === targetVersion && oldInstalledVersion === null) {
+      // 已装未切后的重试：沿用上一次安装前留下的备份，失败时仍能恢复上一版。
+      const backupVersion = packageVersionAt(backupDir);
+      if (backupVersion && backupVersion !== targetVersion) oldInstalledVersion = backupVersion;
+    }
     const expectedWebAssets = webAssetsVersionAt(installDir);
     versions.webAssetsVersion = expectedWebAssets ?? null;
     if (!expectedWebAssets) {
@@ -1097,29 +1162,32 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
 
     // 5) 模式/旧服务健康（在安装后判定；未知不让后续动作发生，延后保留旧服务）。
     const oldColour = readActiveColour(paths.activeFile);
+    const inferredListen =
+      options.fixedPort != null
+        ? await inferFixedPort({ configDir, env, fallback: Number(options.fixedPort) })
+        : await inferFixedPort({ configDir, env, fallback: paths.ports.front });
     const fixed =
       options.fixedPort != null
-        ? { port: Number(options.fixedPort), host: options.fixedHost ?? "127.0.0.1" }
-        : await inferFixedPort({ configDir, env, fallback: paths.ports.front });
+        ? { port: Number(options.fixedPort), host: options.fixedHost ?? inferredListen.host }
+        : inferredListen;
     const frontBase = loopbackBase("127.0.0.1", paths.ports.front);
     const fixedBase = loopbackBase(fixed.host, fixed.port);
     if (!fixedBase) return (defer("installed", "busy"));
     const oldFixedBase = oldColour ? frontBase : fixedBase;
     if (!oldFixedBase) return (defer("installed", "busy"));
     const oldFixed = await fetchHealth(oldFixedBase, token);
-    if (!oldColour && oldFixed.status !== 0 && !oldFixed.ok) {
-      // 旧服务存在但探活未知/异常：不当空闲，不切。
-      return (defer("installed", "busy"));
-    }
-    if (oldColour) {
+    if (!oldColour) {
+      // 默认单实例：探活失败/status=0/旧实例归属不明时禁止替换（不能当成空闲连起两次）。
+      if (!oldFixed.ok) return defer("installed", "busy");
+      mode = "reexec";
+      versions.running = oldFixed.body?.version ?? null;
+      if (!versions.running) return defer("installed", "busy");
+    } else {
       if (!oldFixed.ok || typeof oldFixed.body?.version !== "string" || !oldFixed.body.version) {
-        return (defer("installed", "busy"));
+        return defer("installed", "busy");
       }
       mode = "bluegreen";
       versions.running = oldFixed.body.version;
-    } else {
-      mode = "reexec";
-      versions.running = oldFixed.ok ? (oldFixed.body?.version ?? null) : null;
     }
 
     // 已在运行目标版本（含 web 构建证）⇒ 幂等成功，不重复起色/翻转。
@@ -1129,6 +1197,11 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets;
       return (finish("succeeded", { errorCode: null, mode, drain: { drained: true, deferred: false } }));
     }
+
+    // 不支持的 TLS / 具名外网卡绑定：可靠延后，不降级成仅 127.0.0.1 或明文冒充原服务。
+    if (tlsConfigured(configDir, env)) return defer("installed", "busy");
+    if (mode === "reexec" && !bindingSupport(fixed.host).ok) return defer("installed", "busy");
+    if (serviceMode === "systemd" && typeof runner !== "function") return defer("installed", "busy");
 
     // 共享 config 有未完成重启/更新恢复态时，不在这里起新色触发恢复/代管。
     if (pendingRecoveryState(configDir)) return defer("installed", "busy");
@@ -1158,6 +1231,7 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
       healthTimeoutMs,
       drainTimeoutMs,
       pollMs,
+      mode,
       serviceMode,
       runner,
       token,
@@ -1179,6 +1253,9 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
         generation = g;
       },
       snapshot: () => sanitizeFacts(facts()),
+      setPostRelease: (fn) => {
+        postRelease = fn;
+      },
       acquireFence: async () => {
         const r = await acquireWriteFence(options.acquireWriteFence ?? hooks.acquireWriteFence, ctx);
         if (r.ok) {
@@ -1196,11 +1273,20 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   } catch {
     outcome = finish("failed", { errorCode: "switch_failed", terminal: true });
   } finally {
-    await releaseFence();
+    const releasedOk = await releaseFence();
     // 普通退出/失败统一在这里释放锁：失败后同进程可再取得；self-reexec 交棒后 owned=false 不放开重抢。
     releaseLocks();
-    if (fenceReleaseFailed && outcome?.ok) {
-      outcome = finish("unconfirmed", { terminal: true, errorCode: "unconfirmed" });
+    if (!releasedOk) {
+      outcome = applyTerminal("unconfirmed", { terminal: false, errorCode: "unconfirmed" });
+    } else if (pendingTerminal) {
+      outcome = applyTerminal(pendingTerminal.nextPhase, pendingTerminal.extra);
+    }
+    if (postRelease && outcome?.phase === "succeeded") {
+      try {
+        await postRelease();
+      } catch {
+        // 旧色收尾失败不抹掉已验证的切换结果
+      }
     }
   }
   return outcome;
@@ -1208,22 +1294,47 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
 
 async function inferFixedPort({ configDir, env, fallback }) {
   const envPort = Number.parseInt(env.PI_HUB_PORT ?? "", 10);
-  if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) return { port: envPort, host: env.PI_HUB_HOST || "127.0.0.1" };
+  const envHost = typeof env.PI_HUB_HOST === "string" ? env.PI_HUB_HOST.trim() : "";
+  let listen = null;
   try {
-    const listen = JSON.parse(fs.readFileSync(path.join(configDir, "listen.json"), "utf8"));
-    if (Number.isInteger(listen?.port) && listen.port > 0) return { port: listen.port, host: listen.host || "127.0.0.1" };
+    listen = JSON.parse(fs.readFileSync(path.join(configDir, "listen.json"), "utf8"));
   } catch {
-    // fall through
+    listen = null;
   }
-  try {
-    for (const name of fs.readdirSync(configDir).filter((f) => /^hub-\d+\.json$/.test(f))) {
-      const port = Number(name.match(/^hub-(\d+)\.json$/)[1]);
-      if (port > 0) return { port, host: "127.0.0.1" };
+  let port = Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : null;
+  let host = envHost || (typeof listen?.host === "string" && listen.host.trim() ? listen.host.trim() : "");
+  if (!port && Number.isInteger(listen?.port) && listen.port > 0) port = listen.port;
+  if (!port) {
+    try {
+      for (const name of fs.readdirSync(configDir).filter((f) => /^hub-\d+\.json$/.test(f))) {
+        const candidate = Number(name.match(/^hub-(\d+)\.json$/)[1]);
+        if (candidate > 0) {
+          port = candidate;
+          if (!host) {
+            try {
+              const pidfile = JSON.parse(fs.readFileSync(path.join(configDir, name), "utf8"));
+              if (typeof pidfile?.host === "string" && pidfile.host.trim()) host = pidfile.host.trim();
+            } catch {
+              // ignore
+            }
+          }
+          break;
+        }
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
-  return { port: fallback, host: "127.0.0.1" };
+  if (!port) port = fallback;
+  if (!host) {
+    try {
+      const pidfile = JSON.parse(fs.readFileSync(path.join(configDir, `hub-${port}.json`), "utf8"));
+      if (typeof pidfile?.host === "string" && pidfile.host.trim()) host = pidfile.host.trim();
+    } catch {
+      // ignore
+    }
+  }
+  return { port, host: host || "127.0.0.1" };
 }
 
 function findVerifiedPidFile({ configDir, entry, port, selfPid = null }) {
@@ -1295,7 +1406,6 @@ async function runBlueGreen(ctx) {
     env,
     paths,
     entry,
-    updateId,
     targetVersion,
     expectedWebAssets,
     healthTimeoutMs,
@@ -1313,7 +1423,6 @@ async function runBlueGreen(ctx) {
     backupDir,
     acquireFence,
     oldColour,
-    oldFixed,
     oldRunningVersion,
   } = ctx;
   const newColour = oldColour === "blue" ? "green" : "blue";
@@ -1323,54 +1432,131 @@ async function runBlueGreen(ctx) {
   const newBase = loopbackBase("127.0.0.1", newPort);
   const frontBase = loopbackBase("127.0.0.1", paths.ports.front);
   if (!oldBase || !newBase || !frontBase) return defer("installed", "busy");
-
-  // A) 候选先在隔离配置 + 临时回环端口验证（不碰共享 config/会话/恢复态）。
-  const probe = await probeCandidate({
-    paths,
-    configDir,
-    entry,
-    env,
-    token,
-    targetVersion,
-    expectedWebAssets,
-    healthTimeoutMs,
-    pollMs,
-    probePort: options.probePort,
-    hooks,
-  });
-  if (!probe.ok) {
-    const code = probe.reasonCode === "version_mismatch" ? "version_mismatch" : probe.reasonCode === "timeout" ? "timeout" : "switch_failed";
-    const rb = rollbackDisk(code);
-    return finish("failed", { errorCode: rb.ok ? code : "rollback_failed", mode: "bluegreen" });
+  let colourHost = typeof env.PI_HUB_HOST === "string" && env.PI_HUB_HOST.trim() ? env.PI_HUB_HOST.trim() : "";
+  if (!colourHost) {
+    try {
+      const listen = JSON.parse(fs.readFileSync(path.join(configDir, "listen.json"), "utf8"));
+      if (typeof listen?.host === "string" && listen.host.trim()) colourHost = listen.host.trim();
+    } catch {
+      // ignore
+    }
   }
-  versions.webAssetsVersion = probe.health?.body?.webAssetsVersion ?? expectedWebAssets;
+  colourHost = colourHost || "127.0.0.1";
+  const binding = bindingSupport(colourHost);
+  if (!binding.ok) return defer("installed", "busy");
 
-  // B) 写入栅栏（HU-1 契约）+ 最后判忙：先持栅栏再查，缺栅栏/不允许一律延后旧服务。
+  const countConnections = (port) => {
+    try {
+      const raw = typeof hooks.countConnections === "function" ? hooks.countConnections(port) : procConnections(port);
+      return Number.isInteger(raw) && raw >= 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  };
+  const standbyOccupied = async () => {
+    const conns = countConnections(newPort);
+    if (conns === null || conns > 0) return true;
+    const h = await fetchHealth(newBase, token, 500);
+    if (h.ok || (h.status && h.status !== 0)) return true;
+    const info = readColourPid(paths, newColour);
+    if (info && spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: newPort })) return true;
+    return false;
+  };
+
+  // A) 写入栅栏（HU-1 契约）先拿到；缺栅栏/拒绝一律延后旧服务，不动备用色。
   const fence = await acquireFence();
   if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
-  const finalCheck = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
-  if (!finalCheck.ok) return defer("installed", finalCheck.reasonCode ?? "busy");
-  ctx.setGeneration(finalCheck.generation ?? null);
+  if (tlsConfigured(configDir, env)) return defer("installed", "busy");
 
-  // C) 同步提交：翻 ACTIVE + 起生产新色（中间无 await）。
+  // B) 验证备用色确实可用且未被占用；已有未排空/未知归属的备用色一律不碰（不发任何单元/进程操作）。
+  if (await standbyOccupied()) return defer("installed", "busy");
+
+  // C) 起实际候选色（不翻 ACTIVE，不用临时探针冒充）；核验直连端口健康 + 目标 + Web 构建证。
   emit("switching", { errorCode: null, mode: "bluegreen" });
-  writeActive(paths.activeFile, newColour);
-  let newInfo = null;
+  let createdNew = null;
   let spawnError = null;
-  if (serviceMode === "process") {
+  if (serviceMode === "systemd") {
+    await runSystemctl(runner, ["reset-failed", `pi-hub@${newColour}`]);
+    const started = await runSystemctl(runner, ["start", `pi-hub@${newColour}`]);
+    if (!started.ok) spawnError = "start_failed";
+    else createdNew = { kind: "systemd" };
+  } else {
     try {
-      newInfo = spawnDetached({
+      const info = spawnDetached({
         spawnImpl: hooks.spawnImpl,
         entry,
         port: newPort,
-        childEnv: { ...baseEnvForChild(env, configDir, newPort), PI_HUB_RESUME_AFTER_RESTART: "0" },
+        host: binding.host,
+        childEnv: { ...baseEnvForChild(env, configDir, newPort, binding.host), PI_HUB_RESUME_AFTER_RESTART: "0" },
         logFile: path.join(paths.stateDir, `colour-${newColour}.log`),
       });
-      writeColourPid(paths, newColour, { pid: newInfo.pid, port: newPort, colour: newColour, starttime: newInfo.starttime, startedAt: new Date().toISOString() });
+      writeColourPid(paths, newColour, {
+        pid: info.pid,
+        port: newPort,
+        colour: newColour,
+        starttime: info.starttime,
+        startedAt: new Date().toISOString(),
+      });
+      createdNew = { kind: "process", info };
     } catch (err) {
       spawnError = String(err?.message ?? err);
     }
   }
+
+  const stopCreatedNew = async () => {
+    if (!createdNew) return;
+    const created = createdNew;
+    createdNew = null;
+    if (created.kind === "process" && created.info) {
+      const verified = spyVerifyPid(created.info.pid, {
+        starttime: created.info.starttime ?? null,
+        entry,
+        port: newPort,
+      });
+      if (verified) await stopVerifiedPid(created.info.pid, created.info.starttime, { group: true });
+      try {
+        const cur = readColourPid(paths, newColour);
+        if (cur && cur.pid === created.info.pid) fs.unlinkSync(path.join(paths.bgDir, `${newColour}.pid`));
+      } catch {
+        // ignore
+      }
+    } else if (created.kind === "systemd" && serviceMode === "systemd") {
+      // 只回收本次经显式受信 runner 启动的单元。
+      await runSystemctl(runner, ["stop", `pi-hub@${newColour}`]);
+    }
+  };
+
+  const direct = spawnError
+    ? { ok: false, reasonCode: "switch_failed" }
+    : await waitForHealth(newBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), {
+        timeoutMs: healthTimeoutMs,
+        pollMs,
+      });
+  if (!direct.ok) {
+    const code =
+      direct.reasonCode === "version_mismatch" ? "version_mismatch" : direct.reasonCode === "timeout" ? "timeout" : "switch_failed";
+    await stopCreatedNew();
+    const rb = rollbackDisk(code);
+    return finish("failed", { errorCode: rb.ok ? code : "rollback_failed", mode: "bluegreen" });
+  }
+  versions.webAssetsVersion = direct.health?.body?.webAssetsVersion ?? expectedWebAssets;
+
+  // D) 持栅栏做最后判忙；拒绝/异常则回收本次已起候选并延后（磁盘保留已装版本，备份留给重试）。
+  const finalCheck = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
+  if (!finalCheck.ok) {
+    await stopCreatedNew();
+    return defer("installed", finalCheck.reasonCode ?? "busy");
+  }
+  ctx.setGeneration(finalCheck.generation ?? null);
+
+  // E) 同步翻 ACTIVE（判忙后到写文件之间无 await）；旧色保持不动。
+  writeActive(paths.activeFile, newColour);
+
+  // F) 原入口仍要复查：经固定前门的新连接确实到达目标版本 + Web 构建证。
+  const switched = await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), {
+    timeoutMs: healthTimeoutMs,
+    pollMs,
+  });
 
   const rollbackColour = async (code) => {
     rollback.attempted = true;
@@ -1382,36 +1568,30 @@ async function runBlueGreen(ctx) {
       ok = false;
     }
     const rb = rollbackDisk(code);
-    if (ctx.didInstall && !rb.ok) ok = false;
-    if (serviceMode === "systemd" && newInfo === null) {
-      await runSystemctl(runner, ["stop", `pi-hub@${newColour}`]);
-    }
-    if (newInfo) {
-      await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
-      // 新色 pid 文件也不可信地留着旧 pid：清掉以免后续误认
-      try {
-        const cur = readColourPid(paths, newColour);
-        if (cur && cur.pid === newInfo.pid) fs.unlinkSync(path.join(paths.bgDir, `${newColour}.pid`));
-      } catch {
-        // ignore
-      }
-    }
+    if (!rb.ok) ok = false;
+    await stopCreatedNew();
     // 旧色健康 + 固定入口回旧版本
     let oldHealth = await fetchHealth(oldBase, token);
     if (!oldColourServing(oldHealth, oldRunningVersion)) {
       if (serviceMode === "systemd") await runSystemctl(runner, ["start", `pi-hub@${oldColour}`]);
       else if (serviceMode === "process" && readVerifiedOldPid(paths, oldColour, entry) === null) {
-        // 旧色已不在：按磁盘（已恢复备份）重新拉起旧色（仅当磁盘版本确实是旧版本）
         if (oldRunningVersion && packageVersionAt(ctx.installDir) === oldRunningVersion) {
           try {
             const info = spawnDetached({
               spawnImpl: hooks.spawnImpl,
               entry,
               port: oldPort,
-              childEnv: { ...baseEnvForChild(env, configDir, oldPort), PI_HUB_RESUME_AFTER_RESTART: "0" },
+              host: binding.host,
+              childEnv: { ...baseEnvForChild(env, configDir, oldPort, binding.host), PI_HUB_RESUME_AFTER_RESTART: "0" },
               logFile: path.join(paths.stateDir, `colour-${oldColour}.log`),
             });
-            writeColourPid(paths, oldColour, { pid: info.pid, port: oldPort, colour: oldColour, starttime: info.starttime, startedAt: new Date().toISOString() });
+            writeColourPid(paths, oldColour, {
+              pid: info.pid,
+              port: oldPort,
+              colour: oldColour,
+              starttime: info.starttime,
+              startedAt: new Date().toISOString(),
+            });
           } catch {
             ok = false;
           }
@@ -1419,9 +1599,15 @@ async function runBlueGreen(ctx) {
           ok = false;
         }
       }
-      oldHealth = await waitForHealth(oldBase, token, (h) => oldColourServing(h, oldRunningVersion), { timeoutMs: healthTimeoutMs, pollMs });
+      oldHealth = await waitForHealth(oldBase, token, (h) => oldColourServing(h, oldRunningVersion), {
+        timeoutMs: healthTimeoutMs,
+        pollMs,
+      });
     }
-    const restored = await waitForHealth(frontBase, token, (h) => oldColourServing(h, oldRunningVersion), { timeoutMs: healthTimeoutMs, pollMs });
+    const restored = await waitForHealth(frontBase, token, (h) => oldColourServing(h, oldRunningVersion), {
+      timeoutMs: healthTimeoutMs,
+      pollMs,
+    });
     if (!ok || !restored.ok) {
       rollback.restoredVersion = null;
       rollback.reasonCode = "rollback_failed";
@@ -1434,31 +1620,26 @@ async function runBlueGreen(ctx) {
     return finish("rolled_back", { errorCode: code, mode: "bluegreen" });
   };
 
-  if (serviceMode === "systemd") {
-    await runSystemctl(runner, ["reset-failed", `pi-hub@${newColour}`]);
-    await runSystemctl(runner, ["start", `pi-hub@${newColour}`]);
-  }
-
-  // D) 经固定前门验证新连接真的到目标版本（含 web 构建证）
-  const switched =
-    spawnError && serviceMode === "process"
-      ? { ok: false, reasonCode: "switch_failed" }
-      : await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), { timeoutMs: healthTimeoutMs, pollMs });
   if (!switched.ok) {
-    const code = switched.reasonCode === "version_mismatch" ? "version_mismatch" : switched.reasonCode === "timeout" ? "timeout" : "switch_failed";
+    const code =
+      switched.reasonCode === "version_mismatch" ? "version_mismatch" : switched.reasonCode === "timeout" ? "timeout" : "switch_failed";
     return rollbackColour(code);
   }
   versions.running = switched.health.body?.version ?? targetVersion;
   versions.installed = switched.health.body?.installedVersion ?? versions.installed;
   versions.webAssetsVersion = switched.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
 
-  // E) 排空旧色：未知探活/未知连接数/未知任务都不当空闲，不杀旧任务；到点保留旧色并 deferred。
+  // G) 排空旧色：未知探活/未知连接数/未知任务都不当空闲，不杀旧任务；到点保留旧色并 deferred。
   const drainRes = await drainOldColour(ctx, oldPort, oldBase);
   Object.assign(drain, { drained: drainRes.drained, deferred: !drainRes.drained });
-
-  // 先落终态事实再停旧色（旧色若是调用者自身，进程会在停它时退出；journal 已保存）。
-  const outcome = finish("succeeded", { errorCode: null, mode: "bluegreen", drain: { drained: drainRes.drained, deferred: !drainRes.drained } });
-  if (drainRes.drained) {
+  const outcome = finish("succeeded", {
+    errorCode: null,
+    mode: "bluegreen",
+    drain: { drained: drainRes.drained, deferred: !drainRes.drained },
+  });
+  // 终态必须先等栅栏成功释放再落盘/通知；旧色停止放到成功之后，避免停到自身进程时丢终态记录。
+  ctx.setPostRelease(async () => {
+    if (!drainRes.drained) return;
     const info = readColourPid(paths, oldColour);
     if (serviceMode === "systemd" || (info && spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: oldPort }))) {
       await stopColour({ paths, colour: oldColour, serviceMode, runner, entry, processInfo: info });
@@ -1468,10 +1649,7 @@ async function runBlueGreen(ctx) {
     } catch {
       // ignore
     }
-  }
-  void oldFixed;
-  void updateId;
-  void targetVersion;
+  });
   return outcome;
 }
 
@@ -1525,7 +1703,11 @@ async function runReexec(ctx) {
     acquireFence,
   } = ctx;
 
-  // A) 隔离候选探测
+  // A) 写入栅栏先取得（缺栅栏/拒绝不启动任何候选）
+  const fence = await acquireFence();
+  if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
+
+  // B) 隔离候选预检（临时回环端口，不碰共享 config/会话）；随后实际固定入口仍要复查。
   const probe = await probeCandidate({
     paths,
     configDir,
@@ -1546,9 +1728,7 @@ async function runReexec(ctx) {
   }
   versions.webAssetsVersion = probe.health?.body?.webAssetsVersion ?? expectedWebAssets;
 
-  // B) 写入栅栏 + 最后判忙
-  const fence = await acquireFence();
-  if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
+  // C) 持栅栏做最后判忙
   const finalCheck = await checkCanSwitch(options.canSwitch, ctx.getGeneration());
   if (!finalCheck.ok) return defer("installed", finalCheck.reasonCode ?? "busy");
   ctx.setGeneration(finalCheck.generation ?? null);
@@ -1565,10 +1745,14 @@ async function runReexec(ctx) {
   const logFile = path.join(paths.stateDir, `reexec-${targetVersion}.log`);
 
   const spawnServer = (expectedVersionForEnv = targetVersion) => {
-    const childEnv = { ...baseEnvForChild(env, configDir, fixed.port), PI_HUB_WAIT_PORT_FREE: "1", PI_HUB_RESTART_ID: restartId };
+    const childEnv = {
+      ...baseEnvForChild(env, configDir, fixed.port, fixed.host),
+      PI_HUB_WAIT_PORT_FREE: "1",
+      PI_HUB_RESTART_ID: restartId,
+    };
     if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
     if (expectedVersionForEnv === oldRunningVersion) childEnv.PI_HUB_RESUME_AFTER_RESTART = "0";
-    return spawnDetached({ spawnImpl: hooks.spawnImpl, entry, port: fixed.port, childEnv, logFile });
+    return spawnDetached({ spawnImpl: hooks.spawnImpl, entry, port: fixed.port, host: fixed.host, childEnv, logFile });
   };
 
   // self-reexec：调用者就是旧 hub 进程，交棒给脱离进程组的 worker（锁/切换权转移，不放开重抢）。
@@ -1630,14 +1814,17 @@ async function runReexec(ctx) {
         cleanupWorkerLocks({ configDir, paths, workerPid });
         return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
       }
-      // 锁已交给 worker：本进程不释放、不重抢；栅栏也由旧进程存活期持有（旧进程被停即释放）。
-      ctx.transferToWorker();
       // 写 go 信号：worker 收到后再起新色/停旧进程，调用者有机会先返回 switching。
+      // 写失败/交棒失败必须回收 worker 与它接手的锁，再按失败收尾（不能让 worker 缺 go 继续跑）。
       try {
         fs.writeFileSync(goFile, `${Date.now()}\n`, { mode: 0o600 });
       } catch {
-        // ignore
+        await stopVerifiedPid(workerPid, workerStart, { group: true });
+        cleanupWorkerLocks({ configDir, paths, workerPid });
+        return finish("failed", { errorCode: "switch_failed", mode: "reexec" });
       }
+      // 锁已交给 worker：本进程不释放、不重抢；栅栏也由旧进程存活期持有（旧进程被停即释放）。
+      ctx.transferToWorker();
       const snap = ctx.snapshot();
       return { ok: false, updateId, ...snap, phase: "switching", terminal: false };
     } catch {
@@ -1716,6 +1903,7 @@ async function waitForLockAdoption({ configDir, paths, workerPid, timeoutMs }) {
     const swRaw = readRaw(paths.switchLockFile);
     const swPid = Number.parseInt((swRaw ?? "").trim(), 10);
     if (lock && Number(lock.pid) === workerPid && swPid === workerPid) return true;
+    if (workerPid && !readProcStat(workerPid)) return false;
     if (Date.now() >= deadline) return false;
     await sleep(25);
   }
@@ -1831,21 +2019,34 @@ async function runReexecWorkerPlan(plan) {
   const token = readConfigToken(configDir);
   const fixed = { port: plan.fixedPort, host: plan.fixedHost ?? "127.0.0.1" };
   const fixedBase = loopbackBase(fixed.host, fixed.port);
-  if (!fixedBase) {
-    save("failed", { terminal: true, errorCode: "switch_failed" });
+  if (!fixedBase || !bindingSupport(fixed.host).ok || tlsConfigured(configDir, env)) {
+    save("installed", { terminal: false, errorCode: "busy" });
     cleanup();
     return 1;
   }
   const logFile = path.join(paths.stateDir, `reexec-${plan.targetVersion}.log`);
   const spawnServer = () => {
-    const childEnv = { ...baseEnvForChild(env, configDir, fixed.port), PI_HUB_WAIT_PORT_FREE: "1", PI_HUB_RESTART_ID: plan.restartId ?? "" };
+    const childEnv = {
+      ...baseEnvForChild(env, configDir, fixed.port, fixed.host),
+      PI_HUB_WAIT_PORT_FREE: "1",
+      PI_HUB_RESTART_ID: plan.restartId ?? "",
+    };
     if (fixed.host) childEnv.PI_HUB_HOST = fixed.host;
-    return spawnDetached({ spawnImpl: undefined, entry: plan.entry, port: fixed.port, childEnv, logFile });
+    return spawnDetached({ spawnImpl: undefined, entry: plan.entry, port: fixed.port, host: fixed.host, childEnv, logFile });
   };
-  // 等调用者收到 switching 结果并把响应/输出发出去，再停旧进程/换新。
-  for (let i = 0; i < 100; i += 1) {
-    if (readRaw(plan.goFile) !== null) break;
+  // 等调用者收到 switching 结果并把响应/输出发出去，再停旧进程/换新；缺 go 不得继续。
+  let gotGo = false;
+  for (let i = 0; i < 150; i += 1) {
+    if (readRaw(plan.goFile) !== null) {
+      gotGo = true;
+      break;
+    }
     await sleep(20);
+  }
+  if (!gotGo) {
+    save("installed", { terminal: false, errorCode: "busy" });
+    cleanup();
+    return 1;
   }
   await sleep(200);
 
@@ -1858,9 +2059,19 @@ async function runReexecWorkerPlan(plan) {
     return 1;
   }
   if (plan.oldPid) {
-    // self-reexec：oldPid 是交出 plan 的调用者自身；核对 /proc starttime（pid 复用即拒）后发信号。
+    // self-reexec：oldPid 是交出 plan 的调用者自身；核对 pid/端口归属 + /proc starttime（pid 复用即拒）后发信号。
     const stat = readProcStat(plan.oldPid);
-    if (!stat || !plan.oldStarttime || stat.starttime !== plan.oldStarttime) {
+    let owned = false;
+    if (stat && plan.oldStarttime && stat.starttime === plan.oldStarttime) {
+      try {
+        const pf = JSON.parse(fs.readFileSync(path.join(configDir, `hub-${fixed.port}.json`), "utf8"));
+        if (Number(pf?.pid) === Number(plan.oldPid) && Number(pf?.port) === Number(fixed.port)) owned = true;
+      } catch {
+        // try cmdline below
+      }
+      if (!owned) owned = spyVerifyPid(plan.oldPid, { starttime: plan.oldStarttime, entry: plan.entry, port: fixed.port });
+    }
+    if (!owned) {
       await stopVerifiedPid(newInfo.pid, newInfo.starttime, { group: true });
       save("failed", { terminal: true, errorCode: "switch_failed" });
       cleanup();

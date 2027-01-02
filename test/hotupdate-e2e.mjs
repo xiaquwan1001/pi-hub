@@ -64,10 +64,16 @@ function packVersion(name, version, mutate) {
 }
 
 const VERSION_A = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
-const VERSION_B = "0.93.21";
+function nextPatchVersion(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(String(version));
+  if (!m) return `${version}.1`;
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}${m[4].startsWith("-") ? m[4] : ""}`;
+}
+const VERSION_B = nextPatchVersion(VERSION_A);
 ensureWebDist();
 const verA = packVersion("A", VERSION_A);
 const verB = packVersion("B", VERSION_B);
+check("双包分列且版本可升级（A != B）", VERSION_A !== VERSION_B && fs.existsSync(verA) && fs.existsSync(verB), `${VERSION_A} -> ${VERSION_B}`);
 const verBadStart = packVersion("B-bad-start", VERSION_B, (dir) => {
   const entry = path.join(dir, "bin", "pi-hub.mjs");
   fs.writeFileSync(entry, "#!/usr/bin/env node\nprocess.exit(1);\n", { mode: 0o755 });
@@ -79,7 +85,7 @@ function patchHealthCounter(dir, mode, fixedPort = 0) {
   if (!src.includes(needle)) throw new Error("health route needle missing");
   const guard =
     mode === "count"
-      ? `if (!String(process.env.PI_HUB_CONFIG_DIR ?? "").includes("probe-cfg")) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`
+      ? `let __activeGreen = false; try { __activeGreen = fs.readFileSync(String(process.env.PI_HUB_ACTIVE_FILE ?? ""), "utf8").trim() === "green"; } catch {} if (__activeGreen) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`
       : `if (String(process.env.PI_HUB_PORT ?? "") === "${fixedPort}") { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } })); return; }`;
   fs.writeFileSync(file, src.replace(needle, `${needle} ${guard}`));
 }
@@ -499,9 +505,20 @@ try {
   fs.writeFileSync(
     caller,
     `import fs from "node:fs";
+import http from "node:http";
 import { runHotUpdate } from ${JSON.stringify(new URL("../src/update-install.mjs", import.meta.url).href)};
 const cfg = process.env.PI_HUB_CONFIG_DIR;
 const port = Number(process.env.E2E_FIXED_PORT);
+const oldSrv = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ ok: true, version: ${JSON.stringify(VERSION_A)}, installedVersion: ${JSON.stringify(VERSION_A)}, versionSkew: false, webAssetsVersion: "web-a", webAssetsSkew: false, liveSessions: 0 }));
+    return;
+  }
+  res.writeHead(404, { "content-type": "application/json", connection: "close" });
+  res.end("{}");
+});
+await new Promise((resolve) => oldSrv.listen(port, "127.0.0.1", resolve));
 fs.writeFileSync(process.env.E2E_PIDFILE, JSON.stringify({ pid: process.pid, port, host: "127.0.0.1" }));
 const res = await runHotUpdate({ updateId: "u-self", targetVersion: ${JSON.stringify(VERSION_B)}, configDir: cfg, entry: process.env.E2E_ENTRY, env: process.env, fixedPort: port, fixedHost: "127.0.0.1", healthTimeoutMs: 10000, pollMs: 100, canSwitch: async () => ({ ok: true, generation: "s1" }), acquireWriteFence: async () => ({ ok: true, release: async () => {} }) }, { entry: process.env.E2E_ENTRY, installDir: process.env.E2E_INSTALL_DIR });
 process.stdout.write("RESULT " + JSON.stringify(res) + "\\n");

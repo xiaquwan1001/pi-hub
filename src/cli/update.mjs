@@ -29,7 +29,9 @@ import {
   npmPrefixOfEntry,
   npmVersionAt,
   pathShadowing,
+  pinnedUpdateCommand,
   runUpdateCommand,
+  systemctlRunner,
   whichNpm,
   whichPiHub,
 } from "../update-install.mjs";
@@ -331,17 +333,17 @@ async function refreshCache(ctx) {
 }
 
 /** 安装命令/前缀上下文（升级、开机自动更新、首次 start 提示共用同一份前缀选择）。 */
-export async function resolveInstallCommand({ entry, configDir, env = process.env } = {}) {
+export async function resolveInstallCommand({ entry, configDir, env = process.env, targetVersion = null } = {}) {
   const runningFrom = installPrefixOf(entry);
   const installNpmPrefix = npmPrefixOfEntry(entry);
   const pathNpm = whichNpm();
   const pathNpmPrefix = pathNpm ? path.dirname(path.dirname(pathNpm)) : null;
   const prefixNpm = npmAtPrefix(installNpmPrefix);
   const { updateCommandOf } = await import("../admin.mjs");
-  let command = updateCommandOf(env, configDir);
+  let command = pinnedUpdateCommand(updateCommandOf(env, configDir), targetVersion);
   let installEnv = env;
   if (command.kind === "npm" && prefixNpm) {
-    command = { ...command, command: prefixNpm };
+    command = { ...command, command: prefixNpm, label: `${prefixNpm} ${command.args.join(" ")}` };
     // 光指到前缀内的 npm 不够：它的 shebang 是 `#!/usr/bin/env node`，npm 的 globalPrefix
     // 跟着「跑它的那个 node」走。把前缀自带的 node 放到 PATH 最前，才真的装进这个前缀。
     installEnv = npmEnvFor(installNpmPrefix, env);
@@ -423,7 +425,7 @@ export async function autoBoot(
   out.log(`自动更新（开机）：有新版 v${info.local} → v${info.npm}，开始安装…`);
   let plan;
   try {
-    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env, targetVersion: info.npm });
   } catch (err) {
     const error = String(err?.message ?? err).slice(0, 200);
     patchAutoUpdateState(configDir, { ...bootFields, lastBootStatus: "failed", error });
@@ -523,7 +525,7 @@ export async function offerUpdateBeforeStart(
   }
   let plan;
   try {
-    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env });
+    plan = await resolveInstallCommand({ entry: ctx.SELF_ENTRY, configDir, env, targetVersion: info.npm });
   } catch (err) {
     out.error(`准备升级命令失败：${err?.message ?? err}`);
     return { action: "failed", error: String(err?.message ?? err) };
@@ -578,6 +580,7 @@ async function upgrade(ctx) {
     entry: ctx.SELF_ENTRY,
     configDir: ctx.CONFIG_DIR,
     env: process.env,
+    targetVersion: info.npm ?? null,
   });
   const notice = prefixNoticeLines({
     ack: readPrefixAck(ctx.CONFIG_DIR),
@@ -765,6 +768,7 @@ async function upgrade(ctx) {
       skipInstall: true,
       heldLock: { handle: updateLock.handle },
       serviceMode: frontPrecheck.enabled ? "systemd" : "process",
+      systemctlImpl: systemctlRunner,
       canSwitch: async () => {
         try {
           const liveNow = await probeLiveSessions({ port: Number(ctx.flag("--port", ctx.PORT)), token: readToken() });

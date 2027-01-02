@@ -50,10 +50,18 @@ const server = http.createServer((req, res) => {
     }
     const failFile = env.FAKE_HUB_FAIL_FILE;
     const isProbe = String(configDir).includes("probe-cfg");
+    let failActive = false;
+    if (env.FAKE_HUB_FAIL_ACTIVE && env.PI_HUB_ACTIVE_FILE) {
+      try {
+        failActive = fs.readFileSync(env.PI_HUB_ACTIVE_FILE, "utf8").trim() === env.FAKE_HUB_FAIL_ACTIVE;
+      } catch {
+        failActive = false;
+      }
+    }
     const failNonProbe = env.FAKE_HUB_FAIL_NON_PROBE === "1" && !isProbe;
     const failByVersion = Boolean(env.FAKE_HUB_FAIL_VERSION) && version === env.FAKE_HUB_FAIL_VERSION && !isProbe;
     const failWeb = env.FAKE_HUB_WRONG_WEB === "1";
-    if (env.FAKE_HUB_HEALTH_500 === "1" || failNonProbe || failByVersion || (failFile && fs.existsSync(failFile))) {
+    if (env.FAKE_HUB_HEALTH_500 === "1" || failNonProbe || failByVersion || failActive || (failFile && fs.existsSync(failFile))) {
       res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { code: "synthetic_unhealthy" } }));
       return;

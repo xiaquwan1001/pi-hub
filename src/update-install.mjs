@@ -26,6 +26,7 @@ export {
   readHotUpdateJournal,
   hotupdatePaths,
   journalPath,
+  systemctlRunner,
 } from "./hotupdate.mjs";
 
 /** 装包默认硬超时（与 admin 共用一份默认值：2 min；npm 卡住不能把 CLI 也无期限地挂着）。 */
@@ -53,6 +54,22 @@ function killProcessGroup(child, signal) {
   return group;
 }
 
+const SAFE_TARGET_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
+
+/**
+ * 把默认 npm 命令从可变的 `@latest` 收窄到已受理的精确目标版本；自定义命令原样保留
+ * （主机自定义命令自行读取 `PI_HUB_TARGET_VERSION`，装完仍按磁盘版本核对）。
+ * 仍然是 admin.updateCommandOf 的唯一命令出口，只在参数上钉死版本。
+ */
+export function pinnedUpdateCommand(command, targetVersion) {
+  if (!targetVersion || !SAFE_TARGET_VERSION.test(String(targetVersion))) return command;
+  if (command?.kind !== "npm") return command;
+  const spec = `pi-hub-server@${String(targetVersion)}`;
+  const args = (command.args ?? []).map((arg) => (arg === "pi-hub-server@latest" ? spec : arg));
+  if (!args.includes(spec)) return command;
+  return { ...command, args, label: `${command.command} ${args.join(" ")}` };
+}
+
 /** 失败诊断保留的输出尾巴长度。 */
 export const UPDATE_OUTPUT_TAIL_CHARS = 2000;
 
@@ -71,18 +88,20 @@ export function runUpdateCommand({
   timeoutMs = updateTimeoutMs(env),
   killGraceMs = UPDATE_INSTALL_KILL_GRACE_MS,
   forceKillWaitMs = 300,
-  command = updateCommandOf(env),
+  command = null,
+  targetVersion = null,
   writeOut = (chunk) => process.stdout.write(chunk),
   writeErr = (chunk) => process.stderr.write(chunk),
   outputTailChars = UPDATE_OUTPUT_TAIL_CHARS,
   signalTarget = process,
 } = {}) {
   const runEnv = nonInteractiveUpdateEnv(env);
+  const resolvedCommand = pinnedUpdateCommand(command ?? updateCommandOf(env), targetVersion);
   const startedAt = Date.now();
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(command.command, command.args, { stdio, env: runEnv, detached: process.platform !== "win32" });
+      child = spawnImpl(resolvedCommand.command, resolvedCommand.args, { stdio, env: runEnv, detached: process.platform !== "win32" });
     } catch (err) {
       resolve({ ok: false, exitCode: null, timedOut: false, signal: null, error: String(err?.message ?? err), durationMs: Date.now() - startedAt, outputTail: "" });
       return;
@@ -204,8 +223,16 @@ export async function runHotUpdate(options = {}, hooks = {}) {
     installDir,
     async runInstall({ targetVersion, configDir: cfg, env: runBaseEnv, timeoutMs }) {
       if (typeof hooks.runInstall === "function") return hooks.runInstall({ targetVersion, configDir: cfg, env: runBaseEnv, entry, timeoutMs });
-      const command = updateCommandOf(runBaseEnv, cfg);
-      const runEnv = { ...runBaseEnv, PI_HUB_TARGET_VERSION: targetVersion };
+      let command = pinnedUpdateCommand(updateCommandOf(runBaseEnv, cfg), targetVersion);
+      let runEnv = { ...runBaseEnv, PI_HUB_TARGET_VERSION: targetVersion };
+      if (command.kind === "npm" && entry) {
+        const prefix = npmPrefixOfEntry(entry);
+        const prefixNpm = npmAtPrefix(prefix);
+        if (prefixNpm) {
+          command = { ...command, command: prefixNpm, label: `${prefixNpm} ${command.args.join(" ")}` };
+          runEnv = npmEnvFor(prefix, runEnv);
+        }
+      }
       return runUpdateCommand({ env: runEnv, command, timeoutMs: timeoutMs ?? updateTimeoutMs(runEnv) });
     },
   };

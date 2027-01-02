@@ -23,7 +23,7 @@ const check = (name, ok, detail = "") => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const exists = (p) => fs.existsSync(p);
 
-const { runHotUpdate, acquireUpdateLock, releaseUpdateLock, readHotUpdateJournal, acquireSwitchLock } = await import("../src/update-install.mjs");
+const { runHotUpdate, acquireUpdateLock, releaseUpdateLock, readHotUpdateJournal, acquireSwitchLock, pinnedUpdateCommand } = await import("../src/update-install.mjs");
 const { liveProbeAllowsSwitch } = await import("../src/cli/update.mjs");
 
 // ---------- 清理：只按本次临时根路径核对 /proc cmdline + 进程组，避免宽杀 ----------
@@ -595,7 +595,7 @@ try {
     await sleep(250);
     check("切换成功：固定入口新连接运行/安装版本 B + web 构建证一致", r.ok === true && r.phase === "succeeded" && r.terminal === true && r.versions?.running === "1.1.0" && r.versions?.installed === "1.1.0" && r.versions?.webAssetsVersion === "wb-1.1.0" && front.body?.version === "1.1.0" && front.body?.installedVersion === "1.1.0" && front.body?.webAssetsVersion === "wb-1.1.0" && journalEqReturn(j, r), JSON.stringify({ r, front: front.body }));
     check("切换成功：排空归零后旧色停止，ACTIVE=green", r.drain?.drained === true && r.drain?.deferred === false && fs.readFileSync(c.activeFile, "utf8").trim() === "green" && !exists(`/proc/${c.oldHub.pid}`), JSON.stringify({ drain: r.drain, oldAlive: exists(`/proc/${c.oldHub.pid}`) }));
-    check("栅栏/判忙/锁顺序：fence 早于最终 canSwitch 且 ACTIVE 翻转前仍是 blue；锁 token 全程同一枚", fenceLog[0]?.startsWith("fence-acquire") && fenceLog.includes("fence-release") && fence.released === 1 && calls.length >= 2 && calls.every((x) => x.tok && x.tok === installToken) && calls.slice(0, 2).every((x) => x.active === "blue"), JSON.stringify({ fenceLog, calls, installToken }));
+    check("栅栏/判忙/锁顺序：fence 早于最终 canSwitch 且 ACTIVE 翻转前仍是 blue；锁 token 全程同一枚", fenceLog[0] === "fence-acquire:bluegreen" && fenceLog.includes("fence-release") && fence.released === 1 && calls.length >= 2 && calls.every((x) => x.tok && x.tok === installToken) && calls.slice(0, 2).every((x) => x.active === "blue"), JSON.stringify({ fenceLog, calls, installToken }));
     const retry = acquireUpdateLock(c.configDir, { owner: "retry", env: c.env });
     check("切换成功：锁已释放", retry.ok === true);
     if (retry.ok) releaseUpdateLock(retry.handle);
@@ -612,6 +612,7 @@ for (const mode of ["fence_refuse", "fence_throw", "fence_release_fail"]) {
   try {
     await setupBlueGreen(c);
     const calls = [];
+    const events = [];
     const fenceHook = async () => {
       calls.push("acquire");
       if (mode === "fence_throw") throw new Error("fence backend down");
@@ -625,7 +626,7 @@ for (const mode of ["fence_refuse", "fence_throw", "fence_release_fail"]) {
       };
     };
     const r = await runHotUpdate(
-      { updateId: `u-${mode}`, targetVersion: "1.1.0", configDir: c.configDir, entry: c.entry, env: c.env, canSwitch: async () => ({ ok: true, generation: "g1" }), acquireWriteFence: fenceHook },
+      { updateId: `u-${mode}`, targetVersion: "1.1.0", configDir: c.configDir, entry: c.entry, env: c.env, canSwitch: async () => ({ ok: true, generation: "g1" }), acquireWriteFence: fenceHook, onPhase: (p) => events.push(p) },
       { runInstall: c.installFrom(c.B) },
     );
     const j = readHotUpdateJournal(c.configDir, `u-${mode}`);
@@ -633,7 +634,7 @@ for (const mode of ["fence_refuse", "fence_throw", "fence_release_fail"]) {
     if (mode === "fence_refuse" || mode === "fence_throw") {
       check(`栅栏失败 ${mode}：非终态 installed busy 延后，旧服务保持 A`, r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && journalEqReturn(j, r) && front.body?.version === "1.0.0" && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`), JSON.stringify({ r, front: front.body }));
     } else {
-      check("栅栏释放失败：不误报 succeeded，降级 unconfirmed 终态且 journal 一致", r.ok === false && r.phase === "unconfirmed" && r.terminal === true && r.errorCode === "unconfirmed" && journalEqReturn(j, r) && calls.includes("release"), JSON.stringify({ r, j }));
+      check("栅栏释放失败：不误报 succeeded，降级非终态 unconfirmed 且 journal 一致", r.ok === false && r.phase === "unconfirmed" && r.terminal === false && r.errorCode === "unconfirmed" && journalEqReturn(j, r) && calls.includes("release") && !events.includes("succeeded") && events.at(-1) === "unconfirmed", JSON.stringify({ r, j, events }));
     }
   } catch (err) {
     check(`栅栏 ${mode} 未捕获异常`, false, String(err?.stack ?? err));
@@ -705,7 +706,7 @@ for (const mode of ["conns_unknown", "live_unknown", "old_health_unknown"]) {
     const fence = makeFence();
     let call = 0;
     const hooks = { runInstall: c.installFrom(c.B) };
-    if (mode === "conns_unknown") hooks.countConnections = () => null;
+    if (mode === "conns_unknown") hooks.countConnections = (port) => (port === c.ports.blue ? null : 0);
     const r = await runHotUpdate(
       {
         updateId: `u-drain-${mode}`,
@@ -741,7 +742,7 @@ for (const mode of ["rollback_ok", "rollback_fail"]) {
   const c = freshCase(`bg-post-${mode}`);
   try {
     await setupBlueGreen(c);
-    c.env.FAKE_HUB_FAIL_VERSION = "1.1.0";
+    c.env.FAKE_HUB_FAIL_ACTIVE = "green";
     const fence = makeFence();
     let call = 0;
     const r = await runHotUpdate(
@@ -864,9 +865,20 @@ try {
     fs.writeFileSync(
       caller,
       `import fs from "node:fs";
+import http from "node:http";
 import { runHotUpdate } from ${JSON.stringify(new URL("../src/update-install.mjs", import.meta.url).href)};
 const cfg = process.env.PI_HUB_CONFIG_DIR;
 const port = Number(process.env.E2E_FIXED_PORT);
+const oldSrv = http.createServer((req, res) => {
+  if (req.url === "/v1/health") {
+    res.writeHead(200, { "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ ok: true, version: "1.0.0", installedVersion: "1.0.0", versionSkew: false, webAssetsVersion: "wa-1.0.0", webAssetsSkew: false, liveSessions: 0 }));
+    return;
+  }
+  res.writeHead(404, { "content-type": "application/json", connection: "close" });
+  res.end("{}");
+});
+await new Promise((resolve) => oldSrv.listen(port, "127.0.0.1", resolve));
 fs.writeFileSync(process.env.E2E_PIDFILE, JSON.stringify({ pid: process.pid, port, host: "127.0.0.1" }));
 const res = await runHotUpdate({
   updateId: "u-self",
@@ -1057,24 +1069,24 @@ process.exit(0);
 const fs=require("fs");
 const args=process.argv.slice(2);
 const cfg=JSON.parse(fs.readFileSync(${JSON.stringify(ssFile)},"utf8"));
-if(cfg.mode==="fail") process.exit(1);
 if(args.includes("-ltnpH")){
   const m=/:(\\d+)/.exec(args[args.length-1]); const port=m?m[1]:"0";
   process.stdout.write(port==="16768"?"users:((\\"node\\",pid=4242,fd=1))\\n":"");
   process.exit(0);
 }
 const m=/:(\\d+)/.exec(args[args.length-1]); const port=m?m[1]:"0";
+if(cfg.mode==="fail" && String(port)!==String(cfg.failExcept)) process.exit(1);
 const n=(cfg.conns&&cfg.conns[port])||0;
 for(let i=0;i<n;i++) process.stdout.write("0 0 127.0.0.1:1 127.0.0.1:"+port+"\\n");
 process.exit(0);
 `,
       { mode: 0o755 },
     );
-    const resetShell = ({ mode = "ok", conns = { 16770: 0, 16771: 0 }, blueBody = { ok: true, version: "1.0.0", liveSessions: 0 }, greenBody = { ok: true, version: "2.0.0", liveSessions: 0 } } = {}) => {
+    const resetShell = ({ mode = "ok", failExcept = null, conns = { 16770: 0, 16771: 0 }, blueBody = { ok: true, version: "1.0.0", liveSessions: 0 }, greenBody = { ok: true, version: "2.0.0", liveSessions: 0 } } = {}) => {
       fs.writeFileSync(calls, "");
       fs.writeFileSync(unitsFile, JSON.stringify({ "pi-hub@blue": "active", "pi-hub@green": "inactive", "pi-hub-front": "active" }));
       fs.writeFileSync(healthFile, JSON.stringify({ 16768: { code: 200, body: { ok: true, version: "1.0.0", liveSessions: 0 } }, 16770: { code: 200, body: blueBody }, 16771: { code: 200, body: greenBody } }));
-      fs.writeFileSync(ssFile, JSON.stringify({ mode, conns }));
+      fs.writeFileSync(ssFile, JSON.stringify({ mode, failExcept, conns }));
       fs.writeFileSync(path.join(bgDir, "ACTIVE"), "blue\n");
       fs.writeFileSync(path.join(bgDir, "blue.env"), "PI_HUB_PORT=16770\n");
       fs.writeFileSync(path.join(bgDir, "green.env"), "PI_HUB_PORT=16771\n");
@@ -1109,7 +1121,12 @@ process.exit(0);
     let callText = fs.readFileSync(calls, "utf8");
     check("switch.sh 全零已知：翻转并停止旧色", out.status === 0 && fs.readFileSync(path.join(bgDir, "ACTIVE"), "utf8").trim() === "green" && /stop pi-hub@blue/.test(callText), `${out.status} ${callText.replaceAll("\n", " | ")}`);
 
-    resetShell({ mode: "fail" });
+    resetShell({ greenBody: { ok: true, version: "2.0.0", liveSessions: 3 } });
+    out = runSwitch();
+    callText = fs.readFileSync(calls, "utf8");
+    check("switch.sh 备用色仍有活会话：拒绝改动且不启停 green", out.status === 1 && fs.readFileSync(path.join(bgDir, "ACTIVE"), "utf8").trim() === "blue" && !/(reset-failed|start|stop|restart) .*@green/.test(callText), `${out.status} ${out.stderr} ${callText.replaceAll("\n", " | ")}`);
+
+    resetShell({ mode: "fail", failExcept: "16771" });
     out = runSwitch();
     callText = fs.readFileSync(calls, "utf8");
     check("switch.sh 连接数未知（ss 失败）：延后保留旧色不 stop", out.status === 0 && fs.readFileSync(path.join(bgDir, "ACTIVE"), "utf8").trim() === "green" && !/stop pi-hub@blue/.test(callText) && /deferred/.test(out.stdout + out.stderr), `${out.status} ${out.stdout}${out.stderr} ${callText.replaceAll("\n", " | ")}`);
@@ -1173,6 +1190,256 @@ process.exit(0);
   }
 } catch (err) {
   check("shell 测试 未捕获异常", false, String(err?.stack ?? err));
+}
+
+// ---------- N. HU-2S：备用色占用、重试备份恢复、TLS/绑定延后、worker 缺 go ----------
+try {
+  const c = freshCase("bg-occupied-standby");
+  try {
+    await setupBlueGreen(c);
+    const runnerCalls = [];
+    const fence = makeFence();
+    const r = await runHotUpdate(
+      {
+        updateId: "u-occupied",
+        targetVersion: "1.1.0",
+        configDir: c.configDir,
+        entry: c.entry,
+        env: c.env,
+        serviceMode: "systemd",
+        systemctlImpl: async (args) => {
+          runnerCalls.push(args.join(" "));
+          if (args[0] === "is-active") return { ok: false, code: 3, stdout: "inactive\n" };
+          return { ok: true, code: 0 };
+        },
+        canSwitch: async () => ({ ok: true, generation: "g1" }),
+        acquireWriteFence: fence.hook,
+      },
+      { runInstall: c.installFrom(c.B), countConnections: (port) => (port === c.ports.green ? 3 : 0) },
+    );
+    const j = readHotUpdateJournal(c.configDir, "u-occupied");
+    check(
+      "备用色占用：非终态 busy 延后，不动 green/旧色/ACTIVE",
+      r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && journalEqReturn(j, r) && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && fence.released === 1 && !runnerCalls.some((x) => /^(reset-failed|start|stop|restart) .*@green$/.test(x)),
+      JSON.stringify({ r, runnerCalls }),
+    );
+  } finally {
+    await cleanupCase(c);
+  }
+} catch (err) {
+  check("备用色占用未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const c = freshCase("retry-backup");
+  try {
+    await setupBlueGreen(c);
+    let calls = 0;
+    const fence = makeFence();
+    const first = await runHotUpdate(
+      {
+        updateId: "u-retry-1",
+        targetVersion: "1.1.0",
+        configDir: c.configDir,
+        entry: c.entry,
+        env: c.env,
+        canSwitch: async () => {
+          calls += 1;
+          return calls === 1 ? { ok: true, generation: "g1" } : { ok: false, reasonCode: "busy", generation: "g1" };
+        },
+        acquireWriteFence: fence.hook,
+      },
+      { runInstall: c.installFrom(c.B) },
+    );
+    const backupVer = JSON.parse(fs.readFileSync(path.join(c.configDir, "hotupdate", "backup", "package.json"), "utf8")).version;
+    check("已装未切：首次 busy 保留已装 B 与上一版备份 A", first.phase === "installed" && first.terminal === false && first.errorCode === "busy" && JSON.parse(fs.readFileSync(path.join(c.installDir, "package.json"), "utf8")).version === "1.1.0" && backupVer === "1.0.0", JSON.stringify({ first, backupVer }));
+    // 重试：已装 B，无需再安装；切后失败时必须用遗留备份恢复 A（不丢上一版）。
+    c.env.FAKE_HUB_FAIL_ACTIVE = "green";
+    let installRuns = 0;
+    const fence2 = makeFence();
+    const second = await runHotUpdate(
+      {
+        updateId: "u-retry-2",
+        targetVersion: "1.1.0",
+        configDir: c.configDir,
+        entry: c.entry,
+        env: c.env,
+        healthTimeoutMs: 900,
+        pollMs: 50,
+        canSwitch: async () => ({ ok: true, generation: "g2" }),
+        acquireWriteFence: fence2.hook,
+      },
+      { runInstall: async () => { installRuns += 1; return c.installFrom(c.B)(); } },
+    );
+    const disk = JSON.parse(fs.readFileSync(path.join(c.installDir, "package.json"), "utf8")).version;
+    check(
+      "已装未切后重试失败：不重复安装且用旧备份恢复上一版 A",
+      installRuns === 0 && second.ok === false && second.phase === "rolled_back" && second.rollback?.attempted === true && second.rollback?.restoredVersion === "1.0.0" && disk === "1.0.0" && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`),
+      JSON.stringify({ installRuns, second, disk }),
+    );
+  } finally {
+    await cleanupCase(c);
+  }
+} catch (err) {
+  check("重试备份恢复未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const c = freshCase("tls-defer");
+  try {
+    await setupBlueGreen(c);
+    c.env.PI_HUB_TLS_CERT = "/nonexistent/synthetic-cert.pem";
+    const fence = makeFence();
+    const r = await runHotUpdate(
+      { updateId: "u-tls", targetVersion: "1.1.0", configDir: c.configDir, entry: c.entry, env: c.env, canSwitch: async () => ({ ok: true, generation: "g1" }), acquireWriteFence: fence.hook },
+      { runInstall: c.installFrom(c.B) },
+    );
+    const j = readHotUpdateJournal(c.configDir, "u-tls");
+    check(
+      "TLS 配置：可靠延后 busy，不降级明文/不翻 ACTIVE",
+      r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && journalEqReturn(j, r) && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && !(await getHealth(c.ports.green, c.token)).ok,
+      JSON.stringify({ r, j }),
+    );
+  } finally {
+    await cleanupCase(c);
+  }
+} catch (err) {
+  check("TLS 延后未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const c = freshCase("bind-defer");
+  try {
+    await setupBlueGreen(c);
+    fs.writeFileSync(path.join(c.configDir, "listen.json"), JSON.stringify({ host: "192.0.2.10", port: c.ports.front }) + "\n", { mode: 0o600 });
+    const fence = makeFence();
+    const r = await runHotUpdate(
+      { updateId: "u-bind", targetVersion: "1.1.0", configDir: c.configDir, entry: c.entry, env: c.env, canSwitch: async () => ({ ok: true, generation: "g1" }), acquireWriteFence: fence.hook },
+      { runInstall: c.installFrom(c.B) },
+    );
+    check(
+      "不支持的具名外网卡绑定：可靠延后 busy，不降级成仅 127.0.0.1",
+      r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && !(await getHealth(c.ports.green, c.token)).ok,
+      JSON.stringify({ r }),
+    );
+  } finally {
+    await cleanupCase(c);
+  }
+} catch (err) {
+  check("绑定延后未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const root = fs.mkdtempSync(path.join(TMP, "worker-nogo-"));
+  try {
+    const configDir = path.join(root, "config");
+    const bgDir = path.join(root, "bg");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.mkdirSync(bgDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, "token"), "tok\n", { mode: 0o600 });
+    const oldStart = procInfo(process.pid)?.starttime ?? null;
+    fs.writeFileSync(path.join(configDir, "update.lock"), JSON.stringify({ owner: "old", pid: process.pid, token: "x", updateId: "w-nogo" }) + "\n", { mode: 0o600 });
+    fs.writeFileSync(path.join(bgDir, ".switch.lock"), `${process.pid}\n`, { mode: 0o600 });
+    const planFile = path.join(root, "plan.json");
+    const goFile = path.join(root, "missing-go.txt");
+    const plan = {
+      configDir,
+      updateId: "w-nogo",
+      targetVersion: "1.1.0",
+      expectedWebAssets: "wb-1.1.0",
+      healthTimeoutMs: 200,
+      pollMs: 20,
+      fixedPort: 9,
+      fixedHost: "127.0.0.1",
+      entry: path.join(root, "no-entry.mjs"),
+      installDir: path.join(root, "no-install"),
+      backupDir: path.join(root, "no-backup"),
+      oldPid: process.pid,
+      oldStarttime: oldStart,
+      previousVersion: "1.0.0",
+      restartId: "w-nogo",
+      goFile,
+      serviceMode: "process",
+      versions: { target: "1.1.0", installed: "1.1.0", running: "1.0.0", webAssetsVersion: "wb-1.1.0" },
+      rollback: { attempted: false, restoredVersion: null, reasonCode: null },
+      drain: { drained: false, deferred: false },
+    };
+    fs.writeFileSync(planFile, JSON.stringify(plan) + "\n", { mode: 0o600 });
+    const res = spawnSync(process.execPath, [path.join(ROOT, "src", "hotupdate.mjs"), "--run-plan", planFile], {
+      env: { ...baseEnv(root, configDir), PI_HUB_BG_DIR: bgDir },
+      timeout: 8000,
+      encoding: "utf8",
+    });
+    const j = readHotUpdateJournal(configDir, "w-nogo");
+    check(
+      "worker 缺 go：不继续切换，释放接手的锁并留非终态 installed busy",
+      res.status === 1 && j?.phase === "installed" && j?.terminal === false && j?.errorCode === "busy" && !exists(path.join(configDir, "update.lock")) && !exists(path.join(bgDir, ".switch.lock")),
+      JSON.stringify({ status: res.status, j, stderr: res.stderr }),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+} catch (err) {
+  check("worker 缺 go 未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const root = fs.mkdtempSync(path.join(TMP, "pin-"));
+  try {
+    const { updateCommandOf } = await import("../src/admin.mjs");
+    const cfg = path.join(root, "cfg");
+    fs.mkdirSync(cfg, { recursive: true });
+    const npmPinned = pinnedUpdateCommand(updateCommandOf({}, cfg), "1.2.3");
+    const custom = pinnedUpdateCommand(updateCommandOf({ PI_HUB_UPDATE_CMD: "echo custom" }, cfg), "1.2.3");
+    check(
+      "npm 默认命令钉到精确目标版本；主机自定义命令不被替换",
+      npmPinned.kind === "npm" && npmPinned.args.includes("pi-hub-server@1.2.3") && !npmPinned.args.includes("pi-hub-server@latest") && custom.kind === "custom" && custom.args[1] === "echo custom",
+      JSON.stringify({ npmPinned, custom }),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+} catch (err) {
+  check("安装命令钉版本未捕获异常", false, String(err?.stack ?? err));
+}
+
+try {
+  const c = freshCase("bg-host-preserve");
+  try {
+    await setupBlueGreen(c);
+    fs.writeFileSync(path.join(c.configDir, "listen.json"), JSON.stringify({ host: "0.0.0.0", port: c.ports.front }) + "\n", { mode: 0o600 });
+    const captured = [];
+    const fence = makeFence();
+    const r = await runHotUpdate(
+      {
+        updateId: "u-host",
+        targetVersion: "1.1.0",
+        configDir: c.configDir,
+        entry: c.entry,
+        env: c.env,
+        healthTimeoutMs: 200,
+        pollMs: 30,
+        canSwitch: async () => ({ ok: true, generation: "g1" }),
+        acquireWriteFence: fence.hook,
+      },
+      {
+        runInstall: c.installFrom(c.B),
+        spawnImpl: (_cmd, argv, opts) => {
+          captured.push({ argv: argv.slice(), host: opts?.env?.PI_HUB_HOST ?? null });
+          return { pid: 999999, unref() {} };
+        },
+      },
+    );
+    check(
+      "通配监听范围保留：新进程形参仍为原 host（不冒充仅 127.0.0.1）",
+      r.ok === false && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && captured.length === 1 && captured[0].host === "0.0.0.0" && captured[0].argv.includes("--host") && captured[0].argv[captured[0].argv.indexOf("--host") + 1] === "0.0.0.0",
+      JSON.stringify({ r, captured }),
+    );
+  } finally {
+    await cleanupCase(c);
+  }
+} catch (err) {
+  check("通配监听保留未捕获异常", false, String(err?.stack ?? err));
 }
 
 // 清理 B 留下的临时根（未被 case 清理到的）：扫描 TMP 下所有子根统一按 cmdline 清理
