@@ -739,7 +739,7 @@ for (const mode of ["conns_unknown", "live_unknown", "old_health_unknown"]) {
     );
     const j = readHotUpdateJournal(c.configDir, `u-drain-${mode}`);
     const front = await getHealth(c.ports.front, c.token);
-    check(`排空未知 ${mode}：成功但 deferred，旧色保留不被杀`, r.ok === true && r.drain?.drained === false && r.drain?.deferred === true && exists(`/proc/${c.oldHub.pid}`) && journalEqReturn(j, r), JSON.stringify({ drain: r.drain, oldAlive: exists(`/proc/${c.oldHub.pid}`), j }));
+    check(`排空未知 ${mode}：等待清退，旧色保留不被杀`, !r.ok && !r.terminal && r.phase === "switching" && r.errorCode === "busy" && r.drain?.drained === false && r.drain?.deferred === true && exists(`/proc/${c.oldHub.pid}`) && journalEqReturn(j, r), JSON.stringify({ drain: r.drain, oldAlive: exists(`/proc/${c.oldHub.pid}`), j }));
     check(`排空未知 ${mode}：ACTIVE 新色且固定入口 B`, fs.readFileSync(c.activeFile, "utf8").trim() === "green" && front.body?.version === "1.1.0" && fence.released === 1);
   } catch (err) {
     check(`排空未知 ${mode} 未捕获异常`, false, String(err?.stack ?? err));
@@ -1377,8 +1377,8 @@ try {
     );
     const j = readHotUpdateJournal(c.configDir, "u-tls");
     check(
-      "TLS 配置：可靠延后 busy，不降级明文/不翻 ACTIVE",
-      r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && journalEqReturn(j, r) && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && !(await getHealth(c.ports.green, c.token)).ok,
+      "TLS 配置：安装和明文探活前就延后 busy，不翻 ACTIVE",
+      r.ok === false && r.terminal === false && r.phase === "accepted" && JSON.parse(fs.readFileSync(path.join(c.installDir, "package.json"))).version === "1.0.0" && r.errorCode === "busy" && journalEqReturn(j, r) && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && !(await getHealth(c.ports.green, c.token)).ok,
       JSON.stringify({ r, j }),
     );
   } finally {
@@ -1652,8 +1652,8 @@ for (const [mode, makeRunner] of [
   }
 }
 
-try {
-  const c = freshCase("bg-proc-unknown");
+for (const missing of ["both", "tcp", "tcp6", "empty"]) {
+  const c = freshCase(`bg-proc-${missing}`);
   try {
     await setupBlueGreen(c);
     const runnerCalls = [];
@@ -1676,19 +1676,61 @@ try {
       {
         runInstall: c.installFrom(c.B),
         countConnections: () => 0,
-        procNetReader: () => { throw new Error("synthetic /proc unavailable"); },
+        procNetReader: (file) => {
+          if (missing === "empty") return "";
+          if (missing === "both" || path.basename(file) === missing) throw new Error("synthetic /proc unavailable");
+          return fs.readFileSync(file, "utf8");
+        },
       },
     );
     check(
-      "JS 备用色端口证据不可读：缺证安全延后，不启停 green 且不询问单元",
+      `JS 备用色端口缺证 ${missing}：延后，不启停 green 且不询问单元`,
       r.ok === false && r.terminal === false && r.phase === "installed" && r.errorCode === "busy" && fence.released === 1 && fs.readFileSync(c.activeFile, "utf8").trim() === "blue" && exists(`/proc/${c.oldHub.pid}`) && runnerCalls.length === 0,
       JSON.stringify({ r, runnerCalls }),
     );
   } finally {
     await cleanupCase(c);
   }
-} catch (err) {
-  check("JS /proc 未知未捕获异常", false, String(err?.stack ?? err));
+}
+
+for (const fault of ["stop_failed", "old_unknown"]) {
+  const c = freshCase(fault);
+  try {
+    await setupBlueGreen(c);
+    const events = [];
+    const stops = [];
+    let releaseInfo;
+    const opts = {
+      updateId: fault, targetVersion: "1.1.0", configDir: c.configDir, entry: c.entry, env: c.env,
+      serviceMode: "systemd", drainTimeoutMs: 500, pollMs: 60, healthTimeoutMs: 3000,
+      canSwitch: async () => ({ ok: true }),
+      acquireWriteFence: async () => ({ ok: true, release: async (info) => { releaseInfo = info; } }),
+      onPhase: (phase) => events.push(phase),
+      systemctlImpl: async ([op, unit]) => {
+        if (op === "is-active") {
+          if (unit === "pi-hub@green") return { ok: false, code: 3, stdout: "inactive" };
+          return fault === "old_unknown" ? { ok: false, code: 4, stdout: "unknown" } : { ok: true, code: 0, stdout: "active" };
+        }
+        if (op === "start" && unit === "pi-hub@green") {
+          spawnProcess(c.entry, ["serve", "--port", String(c.ports.green), "--host", "127.0.0.1"],
+            { ...c.env, PI_HUB_PORT: String(c.ports.green), PI_HUB_HOST: "127.0.0.1" }, path.join(c.root, "green.out.log"));
+        }
+        if (op === "stop") { stops.push(unit); return { ok: false, code: 1 }; }
+        return { ok: true, code: 0 };
+      },
+    };
+    const r = await runHotUpdate(opts, { runInstall: c.installFrom(c.B) });
+    const pending = (result) => !result.ok && !result.terminal && result.drain?.deferred && !result.drain.drained
+      && journalEqReturn(readHotUpdateJournal(c.configDir, fault), result) && !events.includes("succeeded")
+      && exists(path.join(c.configDir, "hotupdate", "backup", "package.json")) && exists(`/proc/${c.oldHub.pid}`);
+    check(`旧色 ${fault}：不删备份、不报成功，通知栅栏保留旧色停写`,
+      pending(r) && releaseInfo?.drain?.deferred && releaseInfo.activeColour === "green"
+      && stops.join() === (fault === "stop_failed" ? "pi-hub@blue" : ""));
+    const retry = await runHotUpdate(opts, { runInstall: () => { throw new Error("unexpected reinstall"); } });
+    check(`旧色 ${fault}：同版本重查不能绕过清退`, pending(retry) && retry.errorCode === "busy");
+  } finally {
+    await cleanupCase(c);
+  }
 }
 
 try {

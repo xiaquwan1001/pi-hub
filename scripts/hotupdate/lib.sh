@@ -58,33 +58,18 @@ conns() {
 	[[ "$n" =~ ^[0-9]+$ ]] || { echo unknown; return; }
 	echo "$n"
 }
-# 独立内核证据（Linux /proc/net/tcp + tcp6）：输出 "<listening> <established>" 或 unknown。
-# 监听态(0A)与 established(01)分列；任一连接表都读不到/无可用证据 => unknown（不得当成空闲）。
+# 与服务端共用同一份 TCP/TCP6 判据。运行时缺失、读取或解析失败都不能证明空闲。
 proc_port_counts() {
-	local port="$1" hex readable=0 listening=0 established=0 file out l e
-	[[ "$port" =~ ^[0-9]+$ ]] || { echo unknown; return; }
-	hex=$(printf '%04X' "$port" 2>/dev/null) || { echo unknown; return; }
-	for file in /proc/net/tcp /proc/net/tcp6; do
-		[ -r "$file" ] || continue
-		readable=$((readable + 1))
-		out=$(awk -v hp=":$hex" '
-			NR > 1 {
-				if (toupper($2) ~ (toupper(hp) "$")) {
-					st = toupper($4)
-					if (st == "0A") l++
-					else if (st == "01") e++
-				}
-			}
-			END { printf "%d %d\n", l + 0, e + 0 }
-		' "$file" 2>/dev/null) || continue
-		l=$(printf '%s' "$out" | awk '{print $1}')
-		e=$(printf '%s' "$out" | awk '{print $2}')
-		[[ "$l" =~ ^[0-9]+$ && "$e" =~ ^[0-9]+$ ]] || continue
-		listening=$((listening + l))
-		established=$((established + e))
-	done
-	[ "$readable" -gt 0 ] || { echo unknown; return; }
-	printf '%s %s\n' "$listening" "$established"
+	local counts
+	counts=$(node --input-type=module - "$HUB_ROOT/src/hotupdate.mjs" "$1" 2>/dev/null <<'NODE'
+import { pathToFileURL } from "node:url";
+const { procPortSnapshot } = await import(pathToFileURL(process.argv[2]));
+const snap = procPortSnapshot(process.argv[3]);
+if (!snap.known) process.exit(1);
+console.log(snap.listening, snap.established);
+NODE
+	) || { echo unknown; return; }
+	printf '%s\n' "$counts"
 }
 # 显式受信 runner 核实单元严格 inactive（is-active 输出 inactive 且退出码 3）；
 # active / 状态不明 / 错码一律返回非 0，调用方不得操作该单元。

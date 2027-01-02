@@ -3,7 +3,7 @@
 // D32 / HU-2：默认单实例与已有 blue/green 前门都由这一处编排（不各造一份）。
 // 约束：
 //   · 只交事实（phase/versions/rollback/errorCode/mode/drain/restartId），不把主机路径/命令/日志给客户端；
-//   · 候选先以**隔离配置**在临时回环端口验证（不碰共享 config/会话/恢复/代管），切换提交后才起生产新色；
+//   · 单实例先以隔离配置在临时回环端口验证；蓝绿先验实际新色，再翻 ACTIVE；
 //   · 切换前必须候选健康且 /v1/health 的 version/installedVersion/webAssetsVersion 与目标一致；缺 web 构建证不成功；
 //   · 先持更新锁 + 切换锁，再取 HU-1 写入栅栏，再作最后 canSwitch 判定；决议后到同步翻 ACTIVE/发信号之间无 await；
 //     两次采样不排除新请求，没有栅栏/栅栏拒绝一律非终态 busy 延后（旧服务保留）；
@@ -593,12 +593,12 @@ async function waitForHealth(url, token, predicate, { timeoutMs = 15000, pollMs 
 
 // ---------- 端口 / 连接 / 共用配置恢复态 ----------
 // 回环端口的独立内核证据（Linux /proc/net/tcp + tcp6）：监听态(0A)与 established(01)分列。
-// 任一连接表都读不到 / 无可用证据 ⇒ known=false（未知不得当成空闲）。
+// 两张表缺任一张都不能排除占用（包括双栈监听）。
 export function procPortSnapshot(port, { readFile = (file) => fs.readFileSync(file, "utf8") } = {}) {
   const num = Number(port);
   if (!Number.isInteger(num) || num <= 0 || num > 65535) return { known: false, listening: null, established: null };
   const hexPort = num.toString(16).toUpperCase().padStart(4, "0");
-  let readable = 0;
+  const unknown = { known: false, listening: null, established: null };
   let listening = 0;
   let established = 0;
   for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
@@ -606,20 +606,20 @@ export function procPortSnapshot(port, { readFile = (file) => fs.readFileSync(fi
     try {
       text = readFile(file);
     } catch {
-      continue;
+      return unknown;
     }
-    readable += 1;
-    for (const line of String(text).split("\n").slice(1)) {
+    const [header, ...rows] = String(text).trim().split("\n");
+    if (!/^sl\s+local_address\s+(?:rem|remote)_address\s+st\s/.test(header)) return unknown;
+    for (const line of rows) {
       const cols = line.trim().split(/\s+/);
-      if (cols.length < 4) continue;
-      const local = String(cols[1] ?? "").toUpperCase();
+      if (cols.length < 4 || !/^[a-f0-9]+:[a-f0-9]{4}$/i.test(cols[1]) || !/^[a-f0-9]{2}$/i.test(cols[3])) return unknown;
+      const local = cols[1].toUpperCase();
       if (!local.endsWith(`:${hexPort}`)) continue;
       const state = String(cols[3] ?? "").toUpperCase();
       if (state === "0A") listening += 1;
       else if (state === "01") established += 1;
     }
   }
-  if (readable === 0) return { known: false, listening: null, established: null };
   return { known: true, listening, established };
 }
 
@@ -702,8 +702,8 @@ function makeSystemctlRunner(hooks, options) {
 async function runSystemctl(runner, args) {
   try {
     const res = await runner(args);
-    if (res && typeof res === "object") return { ok: res.ok !== false, code: res.code ?? 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
-    return { ok: true, code: 0, stdout: "", stderr: "" };
+    const code = res?.code ?? null;
+    return { ok: code === 0 && res?.ok !== false, code, stdout: res?.stdout ?? "", stderr: res?.stderr ?? "" };
   } catch (err) {
     return { ok: false, code: 1, stdout: "", stderr: String(err?.message ?? err) };
   }
@@ -1025,7 +1025,6 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
   let swLockHeld = false;
   let fence = null;
   let fenceHeld = false;
-  let fenceReleaseFailed = false;
   const runtime = { fenceTransferred: false, restartId: null };
   let postFenceSuccessCleanup = null;
 
@@ -1035,10 +1034,10 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     const f = fence;
     fence = null;
     try {
-      await f.release();
+      // HU-1 结束本次互斥时仍须拒绝旧色写入，不能把释放临界区等同于两色恢复写权限。
+      await f.release({ activeColour: mode === "bluegreen" ? readActiveColour(paths.activeFile) : null, drain: { ...drain } });
       return true;
     } catch {
-      fenceReleaseFailed = true;
       return false;
     }
   };
@@ -1081,6 +1080,7 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
     // 3) 首次变更前查 canSwitch（锁已持有，避免预检与安装间被抢）。
     const pre = await checkCanSwitch(options.canSwitch);
     if (!pre.ok) return (defer("accepted", pre.reasonCode ?? "busy"));
+    if (tlsConfigured(configDir, env)) return defer("accepted", "busy");
     let generation = pre.generation ?? null;
 
     // 自替换运行时脚本：安装覆盖前先复制 hotupdate + frozen 到 configDir 运行时目录。
@@ -1205,14 +1205,18 @@ export async function runHotUpdateCore(options = {}, hooks = {}) {
 
     // 已在运行目标版本（含 web 构建证）⇒ 幂等成功，不重复起色/翻转。
     if (oldFixed.ok && healthMatches(oldFixed, { targetVersion, expectedWebAssets }).ok) {
+      // 前门已经是目标版不代表上一轮清退已完成。只查备用色，不凭同版本认领/停掉它。
+      if (oldColour && await standbyOccupied({ paths, hooks, serviceMode, runner }, oldColour === "blue" ? "green" : "blue")) {
+        drain.deferred = true;
+        return defer("switching", "busy");
+      }
       versions.running = oldFixed.body?.version ?? targetVersion;
       versions.installed = oldFixed.body?.installedVersion ?? targetVersion;
       versions.webAssetsVersion = oldFixed.body?.webAssetsVersion ?? expectedWebAssets;
       return (finish("succeeded", { errorCode: null, mode, drain: { drained: true, deferred: false } }));
     }
 
-    // 不支持的 TLS / 具名外网卡绑定：可靠延后，不降级成仅 127.0.0.1 或明文冒充原服务。
-    if (tlsConfigured(configDir, env)) return defer("installed", "busy");
+    // 不支持的具名外网卡绑定：可靠延后，不降级成仅 127.0.0.1。
     if (mode === "reexec" && !bindingSupport(fixed.host).ok) return defer("installed", "busy");
     if (serviceMode === "systemd" && typeof runner !== "function") return defer("installed", "busy");
 
@@ -1417,6 +1421,38 @@ async function drainOldColour(ctx, oldPort, oldBase) {
   return { drained, deferred: !drained, evidence };
 }
 
+async function standbyOccupied({ paths, hooks, serviceMode, runner }, colour) {
+  const port = colourPort(paths, colour);
+  const snap = procPortSnapshot(port, { readFile: hooks.procNetReader });
+  if (!snap.known || snap.listening || snap.established) return true;
+  if (typeof hooks.countConnections === "function") {
+    try {
+      if (hooks.countConnections(port) !== 0) return true;
+    } catch {
+      return true;
+    }
+  }
+  const info = readColourPid(paths, colour);
+  if (info && pidAlive(info.pid)) return true;
+  if (serviceMode !== "systemd") return false;
+  if (typeof runner !== "function") return true;
+  const state = await runSystemctl(runner, ["is-active", `pi-hub@${colour}`]);
+  return state.code !== 3 || String(state.stdout).trim() !== "inactive";
+}
+
+async function retireDrainedColour({ paths, oldColour: colour, serviceMode, runner, entry }) {
+  const port = colourPort(paths, colour);
+  const info = readColourPid(paths, colour);
+  if (serviceMode === "systemd") {
+    const state = await runSystemctl(runner, ["is-active", `pi-hub@${colour}`]);
+    if (!state.ok || String(state.stdout).trim() !== "active") return false;
+  } else if (!info || info.pid === process.pid || info.port !== port || !spyVerifyPid(info.pid, { starttime: info.starttime, entry, port })) {
+    return false;
+  }
+  const stopped = await stopColour({ paths, colour, serviceMode, runner, entry, processInfo: info });
+  return stopped.ok && stopped.stopped;
+}
+
 async function runBlueGreen(ctx) {
   const {
     options,
@@ -1454,43 +1490,12 @@ async function runBlueGreen(ctx) {
   // 蓝绿内部子端口只走回环：前门/单实例可保留原绑定，端口跨主机地址不得扩散给内部色。
   const colourBindHost = "127.0.0.1";
 
-  const countConnections = (port) => {
-    try {
-      const raw =
-        typeof hooks.countConnections === "function"
-          ? hooks.countConnections(port)
-          : procConnections(port, { readFile: hooks?.procNetReader });
-      return Number.isInteger(raw) && raw >= 0 ? raw : null;
-    } catch {
-      return null;
-    }
-  };
-  const standbyOccupied = async () => {
-    const conns = countConnections(newPort);
-    if (conns === null || conns > 0) return true;
-    // 独立内核证据：监听态与 established 分列；读不到/缺证一律按占用延后，不发任何鉴权探针。
-    const procState = procPortSnapshot(newPort, { readFile: hooks?.procNetReader });
-    if (!procState.known) return true;
-    if (procState.listening > 0 || procState.established > 0) return true;
-    const info = readColourPid(paths, newColour);
-    if (info && spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: newPort })) return true;
-    if (serviceMode === "systemd") {
-      if (typeof runner !== "function") return true;
-      const res = await runSystemctl(runner, ["is-active", `pi-hub@${newColour}`]);
-      const state = String(res.stdout ?? "").trim();
-      // 只有显式受信 runner 明确回报 inactive 且退出码 3 才算未运行；active/状态不明/错码不动。
-      if (state !== "inactive" || res.code !== 3) return true;
-    }
-    return false;
-  };
-
   // A) 写入栅栏（HU-1 契约）先拿到；缺栅栏/拒绝一律延后旧服务，不动备用色。
   const fence = await acquireFence();
   if (!fence.ok) return defer("installed", fence.reasonCode ?? "busy");
-  if (tlsConfigured(configDir, env)) return defer("installed", "busy");
 
   // B) 验证备用色确实可用且未被占用；已有未排空/未知归属的备用色一律不碰（不发任何单元/进程操作）。
-  if (await standbyOccupied()) return defer("installed", "busy");
+  if (await standbyOccupied(ctx, newColour)) return defer("installed", "busy");
 
   // C) 起实际候选色（不翻 ACTIVE，不用临时探针冒充）；核验直连端口健康 + 目标 + Web 构建证。
   emit("switching", { errorCode: null, mode: "bluegreen" });
@@ -1652,7 +1657,6 @@ async function runBlueGreen(ctx) {
 
   // G) 排空旧色：未知探活/未知连接数/未知任务都不当空闲，不杀旧任务；到点保留旧色并 deferred。
   const drainRes = await drainOldColour(ctx, oldPort, oldBase);
-  Object.assign(drain, { drained: drainRes.drained, deferred: !drainRes.drained });
 
   // 等待排空期间入口仍可能失效：收尾前按实际前门版本/Web 构建证复核，坏入口不得报成功。
   const stillServing = await waitForHealth(frontBase, token, (h) => healthMatches(h, { targetVersion, expectedWebAssets }), {
@@ -1668,38 +1672,14 @@ async function runBlueGreen(ctx) {
   versions.installed = stillServing.health.body?.installedVersion ?? versions.installed;
   versions.webAssetsVersion = stillServing.health.body?.webAssetsVersion ?? versions.webAssetsVersion;
 
-  // 只有排空确认归零才清退旧色，且清退仍在更新/切换锁与写入栅栏内完成；
-  // 只停身份/排空可核实的旧色：进程 pid/starttime/端口/入口，或显式受信 runner 下明确 active 的单元。
-  if (drainRes.drained) {
-    if (serviceMode === "systemd") {
-      const oldState = await runSystemctl(runner, ["is-active", `pi-hub@${oldColour}`]);
-      const state = String(oldState.stdout ?? "").trim();
-      if (state === "active" && oldState.code === 0) {
-        await stopColour({ paths, colour: oldColour, serviceMode, runner, entry });
-      }
-    } else {
-      const info = readColourPid(paths, oldColour);
-      if (info && spyVerifyPid(info.pid, { starttime: info.starttime ?? null, entry, port: oldPort })) {
-        await stopColour({ paths, colour: oldColour, serviceMode: "process", runner, entry, processInfo: info });
-      }
-    }
+  // 排空和清退都需确认。停止失败、身份不明或仍有长连接时，保留备份，不能发布成功。
+  if (!drainRes.drained || !(await retireDrainedColour(ctx))) {
+    drain.deferred = true;
+    return defer("switching", "busy");
   }
-  const outcome = finish("succeeded", {
-    errorCode: null,
-    mode: "bluegreen",
-    drain: { drained: drainRes.drained, deferred: !drainRes.drained },
-  });
-  // 备份只在成功且栅栏成功释放后清理（仍持锁），失败/释放异常/排空延后都保留可恢复版本。
-  if (drainRes.drained) {
-    ctx.setPostFenceSuccessCleanup(() => {
-      try {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-    });
-  }
-  return outcome;
+  drain.drained = true;
+  ctx.setPostFenceSuccessCleanup(() => fs.rmSync(backupDir, { recursive: true, force: true }));
+  return finish("succeeded", { errorCode: null, mode: "bluegreen" });
 }
 
 function didInstallOrBackup(backupDir) {

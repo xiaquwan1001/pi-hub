@@ -200,11 +200,12 @@ export function installPrefixOf(entry) {
  *   runHotUpdate({ updateId, targetVersion, configDir, onPhase, canSwitch, ... }, hooks)
  * - 依赖只在主机内注入/解析，不接受 HTTP 传入的命令、路径或回调；
  * - 先持更新锁 + 切换锁（.switch.lock），再取主机写入栅栏 `acquireWriteFence`（HU-1 提供：
- *   `async ({updateId,mode,targetVersion,configDir}) => ({ok,reasonCode?,release:async()=>void})`），
+ *   `async ({updateId,mode,targetVersion,configDir}) => ({ok,reasonCode?,release:async({activeColour,drain})=>void})`），
  *   再作最后 `canSwitch()` 判定；缺失/异常/false/generation 变化/无栅栏一律非终态 busy 延后
  *   （旧服务保留 + journal 与返回一致）；决议后到同步翻 ACTIVE/发信号之间无 await；
  * - `canSwitch()` 异步返回 `{ok, reasonCode, generation?}`，首次变更前与提交切换前各查一次；
  *   两次采样不排除新请求，提交竞态由写入栅栏与排空判据（未知探活/连接数不当空闲）负责；
+ *   释放本次互斥不等于恢复旧色写入；蓝绿须校验 ACTIVE，仅允许当前色写，drain.deferred 时仍需防双写；
  * - `onPhase(phase, detail)` 与返回值只含事实（versions/rollback/errorCode/mode/drain/restartId），
  *   同时写入 `configDir/hotupdate/journal-<updateId>.json`；
  * - 显式 `PI_HUB_ENABLE_FROZEN_HOTUPDATE=0/false/off` 在安装前拒绝（errorCode=disabled）；

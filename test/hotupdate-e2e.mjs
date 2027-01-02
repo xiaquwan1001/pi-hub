@@ -388,7 +388,7 @@ try {
     },
     { entry: ctx.entry, installDir: ctx.installDir },
   );
-  check("切换成功且记录目标运行版本", switched.ok === true && switched.phase === "succeeded" && switched.terminal === true && switched.versions.running === VERSION_B && switched.versions.installed === VERSION_B, JSON.stringify(switched));
+  check("已切新入口但尚未清退：不报终态成功，记录目标运行版本", switched.ok === false && switched.phase === "switching" && switched.errorCode === "busy" && switched.terminal === false && switched.versions.running === VERSION_B && switched.versions.installed === VERSION_B, JSON.stringify(switched));
   check("排空超时：旧色保留（deferred）不杀在途任务", switched.drain?.deferred === true && fs.existsSync(`/proc/${ctx.blue.pid}`), JSON.stringify(switched.drain));
   check("ACTIVE 已翻 green，固定入口新连接 = 新版本 B", fs.readFileSync(ctx.activeFile, "utf8").trim() === "green" && (await getHealth(ctx.ports.front, ctx.token)).body?.version === VERSION_B);
   const afterSwitch = await getHealth(ctx.ports.front, ctx.token);
@@ -405,7 +405,7 @@ try {
   const spawnCount2 = fs.readFileSync(ctx.env.FAKE_PI_SPAWN_LOG, "utf8").trim().split("\n").filter(Boolean).length;
   check("单写者：没有第二个 pi 被为同一会话拉起（spawn 计数稳定）", spawnCount === 1 && spawnCount2 === 1, `${spawnCount}/${spawnCount2}`);
   const journalSwitch = readHotUpdateJournal(ctx.configDir, "u-switch");
-  check("journal 终态 succeeded + drain.deferred，无任何主机路径", journalSwitch?.phase === "succeeded" && journalSwitch?.terminal === true && journalSwitch?.drain?.deferred === true && !JSON.stringify(journalSwitch).includes(ctx.root), JSON.stringify(journalSwitch));
+  check("journal 等待排空 switching/busy + drain.deferred，无任何主机路径", journalSwitch?.phase === "switching" && journalSwitch?.errorCode === "busy" && journalSwitch?.terminal === false && journalSwitch?.drain?.deferred === true && !JSON.stringify(journalSwitch).includes(ctx.root), JSON.stringify(journalSwitch));
   sse.close();
 } catch (err) {
   check("场景 1 未捕获异常", false, String(err?.stack ?? err));

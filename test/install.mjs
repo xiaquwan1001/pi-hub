@@ -483,7 +483,8 @@ const read = (file) => fs.readFileSync(file, "utf8");
   check(
     "两色模板：端口走 %i.env + ExecStart 用 ${PI_HUB_PORT}（不硬编码 6770/6771）",
     colourText.includes("EnvironmentFile=-%h/.pi-hub/bluegreen/%i.env") &&
-      colourText.includes("serve --port ${PI_HUB_PORT}") &&
+      colourText.includes("serve --port ${PI_HUB_PORT} --host 127.0.0.1") &&
+      colourText.indexOf("/hub.env") < colourText.indexOf("/bluegreen/%i.env") &&
       !/^Environment=PI_HUB_(BLUE|GREEN)_PORT=/m.test(colourText) &&
       !/--port 677[01]\b/.test(colourText),
   );

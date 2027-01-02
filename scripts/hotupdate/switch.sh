@@ -10,8 +10,7 @@
 #
 # 为什么不会断流：`pi-hub-front` 在 **accept 时**读一次 `$BG_DIR/ACTIVE` 并把这条连接终生绑到那个
 # 后端（语义照抄 ~/litellm/bluegreen/proxy.py）⇒ 翻文件只影响新连接，在途 SSE 继续由旧色答完。
-# 旧色什么时候停：等在旧色端口上的 established 连接归零，或 `--drain` 到点（到点后仍然停——v1 的
-# 边界，见 docs/archive/r8-hub-stability/HOTUPDATE-REPORT.md §3）。
+# 仅在旧色连接和活会话均确认归零时停止；`--drain` 到点未排空则保留旧色。
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
